@@ -195,6 +195,25 @@ class TestUnixSocketLive(unittest.TestCase):
             s.server_close()
         self._tmp.cleanup()
 
+    def test_private_events_reader_preserves_the_public_session_boundary(self):
+        from unittest.mock import patch
+
+        def request(method, path):
+            return _http_over_unix(self.sock, f"{method} {path} HTTP/1.0\r\nHost: localhost\r\n\r\n")
+
+        body = {"ok": True, "events": [{"id": 7}], "count": 1}
+        with patch.object(api, "handle_events", return_value=(body, 200)) as handler:
+            status, answer = request("GET", "/internal/home/events?limit=2")
+            if hasattr(socket, "SO_PEERCRED") and os.geteuid() == 0:
+                self.assertEqual((status, answer), (200, body))
+                handler.assert_called_once_with({"limit": ["2"]})
+            else:
+                self.assertEqual(status, 401)
+                handler.assert_not_called()
+            self.assertEqual(request("GET", "/api/devices/events")[0], 401)
+            self.assertEqual(request("POST", "/internal/home/events")[0], 401)
+            self.assertEqual(request("POST", "/api/devices/events/clear")[0], 401)
+
     def test_only_the_socket_is_bound_when_nginx_names_it(self) -> None:
         self.assertEqual(len(self.servers), 1, self.notes)
         self.assertEqual(self.servers[0].socket.family, socket.AF_UNIX)
@@ -269,3 +288,20 @@ class TestUnixSocketLive(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_internal_events_auth_uses_only_kernel_unix_peer():
+    from unittest.mock import Mock
+
+    via_tcp = Mock(family=socket.AF_INET)
+    assert not api._root_unix_peer(via_tcp)
+    via_tcp.getsockopt.assert_not_called()
+    if hasattr(socket, "SO_PEERCRED"):
+        import struct
+        via_unix = Mock(family=socket.AF_UNIX)
+        via_unix.getsockopt.return_value = struct.pack("3i", 17, 33, 0)
+        assert not api._root_unix_peer(via_unix)
+        via_unix.getsockopt.return_value = struct.pack("3i", 17, 0, 100)
+        assert api._root_unix_peer(via_unix)
+        via_unix.getsockopt.side_effect = OSError()
+        assert not api._root_unix_peer(via_unix)
