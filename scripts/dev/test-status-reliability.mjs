@@ -51,14 +51,14 @@ test('storage auto-format markup starts disabled and does not claim an unknown v
  assert.equal(label[1],'Нет данных');
  assert.match(label[0],/data-i18n="Нет данных"/);
 });
-test('storage auto-format sends no command until a complete valid status enables it',()=>{
+test('storage auto-format sends no command until a complete valid status enables it',async()=>{
  const {c,run}=world();const requests=[];
  const button={disabled:true,dataset:{storageReady:'0'},className:'',title:''};
  const label={dataset:{},textContent:''};
  c.document.getElementById=id=>id==='storage-format-toggle'?button:id==='storage-format-toggle-label'?label:null;
  c.uiT=String;c.setText=()=>{};c.updateCpuProfileTile=()=>{};c.withCsrfHeaders=x=>x;c.toast=()=>{};
- c.fetchWithTimeout=(url,options)=>{requests.push({url,options});return new Promise(()=>{});};
- for(const name of ['applySystemStatus','toggleStorageAutoFormat','setStorageAutoFormat']) vm.runInContext(extract(source,name),c);
+ c.fetchWithTimeout=(url,options)=>{requests.push({url,options});return Promise.resolve({json:async()=>({ok:true,storage_auto_format:Number(options.body.slice(-1))})});};
+ for(const name of ['applyStorageAutoFormat','applySystemStatus','toggleStorageAutoFormat','setStorageAutoFormat']) vm.runInContext(extract(source,name),c);
  run('setStorageAutoFormat(1);toggleStorageAutoFormat()');
  assert.equal(requests.length,0,'even a direct shared setter must respect unknown readiness');
  for(const status of [{},{storage_mount_installed:1},{storage_mount_installed:'1',storage_auto_format:1}]) {
@@ -66,15 +66,46 @@ test('storage auto-format sends no command until a complete valid status enables
   assert.equal(button.disabled,true);assert.equal(requests.length,0);assert.equal(label.textContent,'Нет данных');
  }
  run('applySystemStatus({storage_mount_installed:1,storage_auto_format:0});toggleStorageAutoFormat()');
- assert.equal(button.disabled,false);assert.equal(label.textContent,'ОТКЛЮЧЕНО');
+ assert.equal(button.disabled,true,'one policy write is in flight');assert.equal(label.textContent,'ОТКЛЮЧЕНО');
  assert.equal(label.dataset.i18n,'ОТКЛЮЧЕНО');assert.equal(requests.length,1);
  assert.equal(requests[0].url,'cgi-bin/storage_format_set.cgi');assert.equal(requests[0].options.body,'enabled=1');
- run('applySystemStatus({storage_mount_installed:1,storage_auto_format:1});toggleStorageAutoFormat()');
+ await new Promise(r=>setImmediate(r));
+ run('toggleStorageAutoFormat()');
  assert.equal(requests.length,2);assert.equal(requests[1].options.body,'enabled=0');
  run('applySystemStatus({storage_mount_installed:0,storage_auto_format:0});setStorageAutoFormat(1)');
  assert.equal(button.disabled,true);assert.equal(label.textContent,'НЕ УСТАНОВЛЕНО');assert.equal(requests.length,2);
  run('applySystemStatus({});setStorageAutoFormat(1)');
  assert.equal(button.dataset.storageReady,'0');assert.equal(label.textContent,'Нет данных');assert.equal(requests.length,2);
+});
+test('System settings reread the policy on entry and render the committed response before allowing another write',async()=>{
+ const {c,run}=world();
+ const button={disabled:false,dataset:{storageReady:'1',storageOn:'0'},className:'',title:''};
+ const label={dataset:{},textContent:''};
+ const pane={classList:{contains:name=>name==='active'}};
+ c.document.getElementById=id=>id==='storage-format-toggle'?button:id==='storage-format-toggle-label'?label:id==='tab-system'?pane:null;
+ c.uiT=String;c.setText=()=>{};c.updateCpuProfileTile=()=>{};c.withCsrfHeaders=x=>x;c.toast=()=>{};
+ const calls=[];
+ c.fetchWithTimeout=(url,options)=>new Promise(resolve=>calls.push({url,options,answer:j=>resolve({ok:true,json:async()=>j})}));
+ const functions=['fetchSystemWidget','applySystemStatus','toggleStorageAutoFormat','setStorageAutoFormat'];
+ if(source.includes('function applyStorageAutoFormat('))functions.push('applyStorageAutoFormat');
+ for(const name of functions)vm.runInContext(extract(source,name),c);
+ c.fetchBackgroundPart=()=>{};
+ run('_statusSnapshotMode=true;fetchSystemWidget()');
+ assert.equal(calls.length,1,'System must read settings even after a dashboard snapshot');
+ assert.equal(button.disabled,true,'wait for this visit before enabling destructive settings');
+ assert.ok(calls[0].url.includes('part=system')&&calls[0].url.includes('settings=1'));
+ const current={storage_mount_installed:1,storage_auto_format:0};
+ calls[0].answer(current);await new Promise(r=>setImmediate(r));
+ assert.equal(button.dataset.storageOn,'0');assert.equal(button.disabled,false);
+ run('toggleStorageAutoFormat();toggleStorageAutoFormat()');assert.equal(calls.length,2,'one write at a time');
+ assert.equal(calls[1].options.body,'enabled=1');
+ calls[1].answer({ok:true,storage_auto_format:1});await new Promise(r=>setImmediate(r));
+ assert.equal(button.dataset.storageOn,'1');assert.equal(button.disabled,false);
+ run('applySystemStatus({storage_mount_installed:1,storage_auto_format:0})');
+ assert.equal(button.dataset.storageOn,'1','a dashboard snapshot cannot repaint an open settings form');
+ run('fetchSystemWidget()');assert.equal(calls.length,3);
+ calls[2].answer(current);await new Promise(r=>setImmediate(r));
+ assert.equal(button.dataset.storageOn,'0','reopening reads an external configuration change');
 });
 test('retired request release cannot release the new generation slot',()=>{
  const {c,run}=world();const releases=[];c.capture=r=>releases.push(r);
