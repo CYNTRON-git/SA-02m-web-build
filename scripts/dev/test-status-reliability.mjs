@@ -9,8 +9,8 @@ const source = readFileSync(new URL('www/network_config/static/js/app/status.js'
 function world(fetcher=fetch, overrides={}) {
  const elements = new Map();
  for(const part of ['priority','network','storage','services','uptime','system','hardware','rs485','load','time']) elements.set('card-'+part,{dataset:{statusParts:part},title:'',querySelector(){return null;}});
- const document={getElementById(id){ if(!elements.has(id)) elements.set(id,{style:{},textContent:'',dataset:{}}); return elements.get(id); },querySelectorAll(selector){return selector==='#tab-dashboard [data-status-parts]' ? [...elements.entries()].filter(([id])=>id.startsWith('card-')).map(([,el])=>el) : [];}};
- const c=vm.createContext(Object.assign({fetch:fetcher,AbortController,DOMException,setTimeout,clearTimeout,setInterval,clearInterval,Date,document,window:{},console},overrides));
+ const document={getElementById(id){ if(!elements.has(id)) elements.set(id,{style:{},textContent:'',dataset:{},setAttribute(k,v){this[k]=v;}}); return elements.get(id); },querySelectorAll(selector){return selector==='#tab-dashboard [data-status-parts]' ? [...elements.entries()].filter(([id])=>id.startsWith('card-')).map(([,el])=>el) : [];}};
+ const c=vm.createContext(Object.assign({fetch:fetcher,AbortController,DOMException,setTimeout,clearTimeout,setInterval,clearInterval,Date,document,window:{},console,renderHardwareReadings(){}},overrides));
  vm.runInContext(source.slice(0,source.indexOf('function cssVar')),c);
  return {c,elements,run:s=>vm.runInContext(s,c)};
 }
@@ -309,7 +309,7 @@ function usbBadge(reply, {legacyProducer = false, legacyConsumer = false} = {}) 
   c.document.querySelector = () => null;
   elements.set('hw-usb-reset-btn', {classList: {add() {}}});
   let producer = readFileSync(new URL('www/network_config/static/js/app/hw.js', root), 'utf8');
-  let consumer = extract(source, 'applyHardwareStatus');
+  let consumer = extract(source, 'applyHardwareStatus') + extract(source, 'renderHardwareReadings');
   if (legacyProducer) {
     // Recreate the historical producer by removing only its new clock domain.
     const old = producer.replace(/^.*pendingUsbPowerMonotonicUntil.*\n/gm, '');
@@ -323,7 +323,7 @@ function usbBadge(reply, {legacyProducer = false, legacyConsumer = false} = {}) 
     consumer = old;
   }
   vm.runInContext(producer, c);
-  vm.runInContext('let _lastHwMetrics;' + extract(source, 'hwMetricsPayloadValid')
+  vm.runInContext('let _lastHwMetrics, _hwSampleReceived = 0, _hwPresentationKey;' + extract(source, 'hwMetricsPayloadValid') + extract(source,'hwReadingFresh')
     + consumer, c);
   return {
     c,run,elements,requests,
@@ -333,42 +333,36 @@ function usbBadge(reply, {legacyProducer = false, legacyConsumer = false} = {}) 
     },
     advance(ms, wallJump = 0) { elapsed += ms; wall += ms + wallJump; },
     sample(value, extra = {}) {
-      c.sample = {hw_configured: 1, hw_usb_power: value, ...extra};
+      c.sample = {hw_configured: 1, hw_usb_power: value, _status_meta: {age_s:0}, ...extra};
       run('applyHardwareStatus(sample)');
       return elements.get('hw-usb-st').textContent;
     },
   };
 }
 
-test('disabled hardware polling labels preserved readings and unknown age without bus reads or command changes',async()=>{
- const badge=usbBadge({ok:true,value:1});const {c,run,elements}=badge;
- c.document.readyState='loading';c.document.addEventListener=()=>{};c.requestAnimationFrame=()=>{};
- vm.runInContext(readFileSync(new URL('www/network_config/static/js/i18n.js',root),'utf8'),c);
- c.uiT=text=>c.window.sa02mI18n.t(text);
+test('protected readback tracks independent USB evidence and never probes the bus', async()=>{
+ const badge=usbBadge({ok:true,value:1});const {run,elements}=badge;
  run('_statusBlocksConfig={hardware:0}');
- const unknown={hw_poll_disabled:1,hw_do:0,_status_meta:{measured_at:1,age_s:null,ttl_s:10}};
- assert.equal(badge.sample(1,unknown),'ВКЛ');run("noteStatusSuccess('hardware',sample)");
- const hint=elements.get('hw-hint');
- assert.match(hint.textContent,/Сохранённые показания/);assert.match(hint.textContent,/автоопрос отключён/);
- assert.match(hint.textContent,/Возраст данных неизвестен/);assert.notEqual(hint.style.display,'none');
- badge.sample(1,{...unknown,hw_sample_state:'measured',hw_sample_time:1700000000,hw_usb_source:'gpio_holder'});
- assert.match(hint.textContent,/Последнее чтение выходов/);
- assert.match(hint.textContent,/GPIO/);
- assert.doesNotMatch(hint.textContent,/Возраст данных неизвестен/);
- badge.sample(1,{...unknown,hw_sample_state:'no_reply'});
- assert.match(hint.textContent,/Расширитель I²C не ответил/);
- assert.equal(run('_statusBlocksConfig.hardware'),0);assert.equal(badge.requests.length,0);
- run("window.sa02mI18n.setLang('en')");badge.sample(1,unknown);
- assert.match(hint.textContent,/Saved readings; automatic polling is off/);assert.match(hint.textContent,/Data age unknown/);
- badge.sample(1,{...unknown,_status_meta:{age_s:0}});
- assert.match(hint.textContent,/Saved readings/);assert.doesNotMatch(hint.textContent,/age unknown/i);
- badge.sample(1,{...unknown,hw_i2c_busy:1});
- assert.ok(hint.textContent.includes(c.uiT('ШИНА I2C ЗАНЯТА ДРУГОЙ СЛУЖБОЙ')));
- assert.match(hint.textContent,/Saved readings/);
- await badge.command();assert.equal(badge.requests.length,1,'explicit command remains available');
- assert.equal(badge.sample(1,{hw_poll_disabled:0,_status_meta:{age_s:0}}),'ON');
- assert.equal(hint.style.display,'none','fresh explicit readback is not mislabeled as preserved/unknown');
- assert.equal(badge.requests.length,1,'displaying either sample never starts a bus read');
+ const data={hw_poll_disabled:1, hw_sample_state:'no_reply', hw_usb_source:'gpio_holder',
+   hw_usb_uptime:101, _status_meta:{served_uptime:102,age_s:null,ttl_s:1}};
+ assert.equal(badge.sample(1,data),'ВКЛ');
+ assert.equal(elements.get('hw-usb-st')['aria-description'],'Доступно');
+ assert.equal(badge.sample(1,{...data,hw_usb_uptime:null}),'н/д');
+ assert.equal(badge.sample(1,{...data,hw_usb_uptime:103}),'н/д');
+ assert.equal(badge.sample(1,{...data,hw_usb_source:'unknown'}),'н/д');
+ assert.equal(elements.get('hw-usb-st')['aria-description'],'Недоступно');
+ assert.equal(badge.sample(0,data),'ВЫКЛ');
+ badge.advance(300000);run('renderStatusFreshness()');
+ assert.equal(elements.get('hw-usb-st').textContent,'н/д');
+ run('applyHardwareStatus(sample)');
+ assert.equal(elements.get('hw-usb-st').textContent,'н/д','language rerender cannot renew a sample');
+ assert.equal(badge.sample(1,{...data, hw_usb_source:'gpio_sysfs'}),'ВКЛ');
+ run("noteStatusFailure('hardware',new Error('offline'))");
+ assert.equal(elements.get('hw-usb-st').textContent,'н/д');
+ run("noteStatusSuccess('hardware',sample)");
+ assert.equal(elements.get('hw-usb-st').textContent,'ВКЛ');
+ assert.equal(badge.requests.length,0);
+ await badge.command();assert.equal(badge.requests.length,1);
 });
 
 for (const wallJump of [-3600000, 3600000]) {
