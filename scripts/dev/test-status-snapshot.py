@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -170,11 +171,27 @@ class SnapshotTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name)
         self.runtime = self.path/'runtime'
-        self.runtime.mkdir()
+        self.runtime.mkdir(mode=0o750)
         self.collector = module.Collector(self.runtime, '/missing')
 
     def sample(self, value=12, age=0):
         return {'cpu_usage': value, '_status_meta': {'measured_at': 123, 'age_s': age, 'ttl_s': 6}}
+
+    def control_lease_clock(self):
+        # Manipulate only the collector's clock; socket, thread and process
+        # timeout guards must continue to measure elapsed real time.
+        clock = SimpleNamespace(now=100.0, time=time.time)
+        clock.monotonic = lambda: clock.now
+        replacement = patch.object(module, 'time', clock)
+        replacement.start()
+        self.addCleanup(replacement.stop)
+        return clock
+
+    def wait_for(self, predicate, message):
+        deadline = time.monotonic() + 5
+        while not predicate() and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertTrue(predicate(), message)
 
     def test_exact_heartbeat_avoids_collector_imports_and_rejects_malformed_arguments(self):
         lease = module.ActivityLease(self.runtime)
@@ -236,14 +253,9 @@ class SnapshotTests(unittest.TestCase):
             if len(calls) > 1:
                 raise ValueError('failed_measurement')
             return self.sample(age=7)
-        def wait_for(predicate):
-            deadline = time.monotonic() + 2
-            while not predicate() and time.monotonic() < deadline:
-                time.sleep(.01)
-            self.assertTrue(predicate())
-        with patch.dict(module.PARTS, {'priority': (.03, 1)}, clear=True), \
+        clock = self.control_lease_clock()
+        with patch.dict(module.PARTS, {'priority': (6, 1)}, clear=True), \
                 patch.object(module, 'LANES', (('priority',),)), \
-                patch.object(module, 'ACTIVITY_LEASE_S', .15), \
                 patch.object(module, 'ACTIVITY_POLL_S', .01), patch.object(module, 'collect', collect):
             collector = module.Collector(self.runtime, '/unused')
             def run():
@@ -252,23 +264,25 @@ class SnapshotTests(unittest.TestCase):
             thread = threading.Thread(target=run)
             thread.start()
             try:
-                wait_for(lambda: len(calls) == 1)
+                self.wait_for(lambda: not collector.warm_pending, 'warm-up did not publish')
                 module.renew_activity(self.runtime)
-                wait_for(lambda: len(calls) > 1)
+                self.wait_for(lambda: 'priority' in collector.errors, 'active collection did not run')
                 first_expiry = collector.activity.expires
-                time.sleep(.03)
+                clock.now += 1
                 module.renew_activity(self.runtime)  # A second reader shares the same lease.
-                wait_for(lambda: collector.activity.expires > first_expiry)
-                wait_for(lambda: collector.collection_state()['mode'] == 'idle')
+                self.wait_for(lambda: collector.activity.expires > first_expiry, 'renewal was not observed')
                 count = len(calls)
-                time.sleep(.15)
+                clock.now = collector.activity.expires + 3600
+                snapshot = self.runtime/'snapshot.json'
+                self.wait_for(lambda: json.loads(snapshot.read_bytes())['collection']['mode'] == 'idle',
+                              'collector did not publish expiry after a long idle interval')
                 self.assertEqual(len(calls), count)
-                document = json.loads((self.runtime/'snapshot.json').read_bytes())
+                document = json.loads(snapshot.read_bytes())
                 self.assertEqual(document['errors'], {'priority': 'collection_failed'})
                 self.assertEqual(document['parts']['priority']['_status_meta']['measured_at'], 123)
                 self.assertGreaterEqual(document['parts']['priority']['_status_meta']['age_s'], 7)
                 module.renew_activity(self.runtime)
-                wait_for(lambda: len(calls) > count)
+                self.wait_for(lambda: len(calls) == count + 1, 'collector did not resume once')
                 self.assertFalse(errors)
             finally:
                 collector.stop.set()
@@ -276,34 +290,73 @@ class SnapshotTests(unittest.TestCase):
             self.assertFalse(thread.is_alive())
 
     def test_lease_expiry_allows_only_the_already_started_child_to_finish(self):
-        calls, running, finish = [], threading.Event(), threading.Event()
-        def collect(part, *_):
-            calls.append(part)
-            if len(calls) == 2:
-                running.set()
-                finish.wait(1)
-            return self.sample()
-        with patch.dict(module.PARTS, {'priority': (.03, 1)}, clear=True), \
+        # Each accepted connection is a real child. It cannot complete the
+        # measurement until the test sends it the CPU value to publish.
+        address = self.path/'child.sock'
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(server.close)
+        server.bind(str(address))
+        server.listen()
+        server.settimeout(5)
+        command = self.path/'measurement'
+        command.write_text(f'#!{sys.executable}\n'
+                           'import json, socket\n'
+                           'with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:\n'
+                           f'    sock.connect({str(address)!r})\n'
+                           '    value = int(sock.recv(1))\n'
+                           'print(json.dumps({"cpu_usage": value, "_status_meta": {"measured_at": 1}}))\n')
+        command.chmod(0o755)
+        warmed, finished = threading.Event(), threading.Event()
+        wake_checked = threading.Event()
+        force_wake = False
+
+        def observe_wait(timeout=None):
+            if timeout is None:
+                # The lane is back at its idle gate after publishing the sample.
+                value = collector.samples.get('priority', {}).get('cpu_usage')
+                if value == 1:
+                    warmed.set()
+                elif value == 2:
+                    finished.set()
+                    if force_wake:
+                        wake_checked.set()
+            return wait(timeout)
+
+        clock = self.control_lease_clock()
+        with patch.dict(module.PARTS, {'priority': (1, 10)}, clear=True), \
                 patch.object(module, 'LANES', (('priority',),)), \
-                patch.object(module, 'ACTIVITY_LEASE_S', .1), \
-                patch.object(module, 'ACTIVITY_POLL_S', .01), patch.object(module, 'collect', collect):
-            collector = module.Collector(self.runtime, '/unused')
+                patch.object(module, 'ACTIVITY_POLL_S', .01):
+            collector = module.Collector(self.runtime, str(command))
+            wait = collector.condition.wait
+            collector.condition.wait = observe_wait
             thread = threading.Thread(target=collector.run)
             thread.start()
             try:
-                deadline = time.monotonic() + 2
-                while not calls and time.monotonic() < deadline: time.sleep(.01)
+                with server.accept()[0] as child:
+                    child.sendall(b'1')
+                self.assertTrue(warmed.wait(5), 'warm-up must finish and the lane go idle')
                 module.renew_activity(self.runtime)
-                self.assertTrue(running.wait(2))
-                time.sleep(.15)
-                self.assertEqual(collector.collection_state()['mode'], 'idle')
-                finish.set()
-                time.sleep(.15)
-                self.assertEqual(len(calls), 2)
+                with server.accept()[0] as child:
+                    with collector.condition:
+                        self.assertEqual(collector.collection_state()['mode'], 'active')
+                        clock.now = collector.activity.expires + 1
+                        self.assertEqual(collector.collection_state()['mode'], 'idle')
+                    child.sendall(b'2')
+                self.assertTrue(finished.wait(5), 'in-flight child must publish and the lane go idle')
+                with collector.condition:
+                    clock.now += 3600
+                    force_wake = True
+                    collector.condition.notify_all()
+                self.assertTrue(wake_checked.wait(5), 'an overdue lane must stay idle after a wake-up')
+                snapshot = json.loads((self.runtime/'snapshot.json').read_bytes())
+                self.assertEqual(snapshot['collection']['mode'], 'idle')
+                self.assertEqual(snapshot['parts']['priority']['cpu_usage'], 2)
+                server.setblocking(False)
+                with self.assertRaises(BlockingIOError):
+                    server.accept()
             finally:
-                finish.set()
                 collector.stop.set()
-                thread.join(2)
+                thread.join(12)
             self.assertFalse(thread.is_alive())
 
     def test_activity_lease_uses_monotonic_observation_not_file_wall_time(self):
@@ -330,27 +383,27 @@ class SnapshotTests(unittest.TestCase):
 
     def test_first_reader_retries_failed_warmup_once_without_waiting_long_period(self):
         calls = []
+        clock = self.control_lease_clock()
         def collect(part, *_):
             calls.append(part)
             if len(calls) == 1: raise ValueError('warmup_failed')
             return self.sample()
         with patch.dict(module.PARTS, {'services': (45, 1)}, clear=True), \
                 patch.object(module, 'LANES', (('services',),)), \
-                patch.object(module, 'ACTIVITY_LEASE_S', .4), \
                 patch.object(module, 'ACTIVITY_POLL_S', .01), patch.object(module, 'collect', collect):
             collector = module.Collector(self.runtime, '/unused')
             thread = threading.Thread(target=collector.run)
             thread.start()
             try:
-                deadline = time.monotonic() + 2
-                while not calls and time.monotonic() < deadline: time.sleep(.01)
+                self.wait_for(lambda: 'services' in collector.errors, 'failed warm-up did not publish')
                 module.renew_activity(self.runtime)
-                deadline = time.monotonic() + .3
-                while len(calls) < 2 and time.monotonic() < deadline: time.sleep(.01)
-                self.assertEqual(len(calls), 2, 'new reader must not wait 45 seconds for the failed part')
+                self.wait_for(lambda: 'services' in collector.samples,
+                              'first reader must retry without advancing the 45-second period')
                 for _ in range(3):
+                    previous = collector.activity.expires
+                    clock.now += 1
                     module.renew_activity(self.runtime)
-                    time.sleep(.03)
+                    self.wait_for(lambda: collector.activity.expires > previous, 'heartbeat was not observed')
                 self.assertEqual(len(calls), 2, 'additional readers must not restart the measurement schedule')
                 self.assertEqual(collector.activation, 1)
                 self.assertEqual(collector.errors, {})
