@@ -508,6 +508,33 @@ if [ "$setter_ok" = 1 ]; then
     else
         echo "skip  config-mode check (not Linux; CI enforces)"
     fi
+    # A mounted drive produces diagnostic text during the setter's rescan.
+    # Exercise the real POST handler and relocated setter as an authorized request.
+    sed -e "s|/usr/local/sbin/sa02m-set-storage-auto-format|$T/setter.sh|g" \
+        -e "s|/usr/local/bin/storage-mount.sh|$SMOUNT|g" \
+        www/network_config/cgi-bin/storage_format_set.cgi > "$T/storage_format_set.cgi"
+    cat > "$T/lib_web_auth.sh" <<'AUTH'
+web_session_check_cookie() { return 0; }
+web_csrf_validate() { return 0; }
+sudo() {
+    [ "$#" -eq 3 ] && [ "$1" = -n ] && [ "$2" = "$T_DIR/setter.sh" ] || return 90
+    bash "$2" "$3"
+}
+AUTH
+    chmod +x "$T/setter.sh"
+    printf '#!/bin/sh\necho "drive already mounted"\nexit "${SCAN_RC:-0}"\n' > "$SMOUNT"
+    for scan_rc in 0 1; do
+        printf 'enabled=1' | SCAN_RC="$scan_rc" REQUEST_METHOD=POST CONTENT_LENGTH=9 \
+            bash "$T/storage_format_set.cgi" > "$T/cgi.response" 2> "$T/cgi.diagnostics"
+        if [ "$scan_rc" = 0 ]; then expected='{"ok":true,"storage_auto_format":1}'
+        else expected='{"ok":false,"error":"write_failed"}'; fi
+        body=$(sed '1,/^$/d' "$T/cgi.response")
+        [ "$body" = "$expected" ] && ok "scan rc=$scan_rc leaves one CGI result" \
+            || bad "scan rc=$scan_rc polluted or replaced the CGI result"
+        grep -qx 'drive already mounted' "$T/cgi.diagnostics" && ok "scan rc=$scan_rc diagnostic retained" \
+            || bad "scan rc=$scan_rc diagnostic missing from stderr"
+    done
+
 fi
 
 echo "── 19. exFAT volume label: EVERY label reaching mkfs.exfat fits the 11-char limit ──"
