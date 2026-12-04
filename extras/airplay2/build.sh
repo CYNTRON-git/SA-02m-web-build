@@ -11,7 +11,7 @@ out=$(realpath "$out")
 
 shairport_commit=7ce90d89529dd760488f20592a7cbff626672f6c
 nqptp_commit=ab8fb67483411640fd7f1e193889482f2421c37c
-version=5.6.3+1.2.9-1
+version=5.6.3+1.2.9-2
 package=sa02m-airplay2
 triplet=arm-linux-gnueabihf
 native=$(dpkg-architecture -qDEB_BUILD_GNU_TYPE)
@@ -59,7 +59,8 @@ for project in shairport-sync nqptp; do
     "$triplet-strip" --strip-unneeded "$bindir/$project"
 done
 install -m644 "$here"/sa02m-*.service "$unitdir/"
-install -m755 "$here/prerm" "$here/postrm" "$root/DEBIAN/"
+install -Dm644 "$here/sa02m-airplay2.sysusers" "$root/usr/lib/sysusers.d/sa02m-airplay2.conf"
+install -m755 "$here/postinst" "$here/prerm" "$here/postrm" "$root/DEBIAN/"
 install -m644 "$here/receiver.conf.example" "$docdir/examples/"
 install -m644 "$work/nqptp/LICENSE" "$docdir/COPYING.nqptp"
 install -m644 "$work/shairport-sync/LICENSES" "$docdir/copyright"
@@ -68,7 +69,7 @@ install -m644 "$here/README.md" "$docdir/"
 for project in shairport-sync nqptp; do
     git -C "$work/$project" archive --format=tar.gz --prefix="$project/" HEAD > "$docdir/$project.source.tar.gz"
 done
-for file in build.sh offline.sh install-offline.sh README.md prerm postrm receiver.conf.example sa02m-airplay2.service sa02m-airplay2-clock.service; do
+for file in build.sh offline.sh install-offline.sh README.md postinst prerm postrm sa02m-airplay2.sysusers receiver.conf.example sa02m-airplay2.service sa02m-airplay2-clock.service; do
     cp -p -- "$here/$file" "$docdir/packaging/"
 done
 cat > "$stage/debian/control" <<CONTROL

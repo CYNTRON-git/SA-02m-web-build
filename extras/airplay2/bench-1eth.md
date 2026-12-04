@@ -41,8 +41,8 @@ SHA-256 файлов обоих работающих процессов проч
 
 | Файл | SHA-256 |
 |---|---|
-| `sa02m-airplay2_5.6.3+1.2.9-1_armhf.deb` | `413fdba0d630c19b5ecfc99eb215a8d1cec6dedc99b5f8ae2bfb1fccde252a96` |
-| `sa02m-airplay2-armhf-offline.tar` | `356f92651b89251518c4d5f439fd5ed9057337d959d5b2185f71a9494bbbc050` |
+| `sa02m-airplay2_5.6.3+1.2.9-2_armhf.deb` | `2ef34b46e44fe5e3421e1c155758ad1d366eda45a3aae6c43ff9ef712d61d7e9` |
+| `sa02m-airplay2-armhf-offline.tar` | `216d1a81962769ec9ed50018029516b580bfd68ef4dc0b8693dca7e92223023c` |
 | `shairport-sync` | `252768a994a58ebad46f40d7646df20dc3783941a9c8e1f66bc876cb835cc501` |
 | `nqptp` | `8309eb19f673cfcccc980b4833c3c41c1c01ba6a8eb3f4603174fce9e8d71299` |
 

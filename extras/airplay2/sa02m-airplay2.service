@@ -6,7 +6,11 @@ After=avahi-daemon.service sa02m-airplay2-clock.service sound.target
 
 [Service]
 ExecStart=/usr/lib/sa02m-airplay2/shairport-sync -c /etc/sa02m-airplay2/receiver.conf
-DynamicUser=yes
+User=sa02m-airplay2
+Group=sa02m-airplay2
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
 SupplementaryGroups=audio
 NoNewPrivileges=yes
 LimitRTPRIO=5

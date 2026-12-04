@@ -1,0 +1,2 @@
+# The SA's files-only NSS must resolve the receiver's UID for the system D-Bus.
+u sa02m-airplay2 - "SA-02m AirPlay 2 receiver" /nonexistent

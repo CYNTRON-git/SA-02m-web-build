@@ -49,8 +49,10 @@ fi
 grep -Eq '^0 upgraded, [0-9]+ newly installed, 0 to remove' "$state/plan"
 if [[ $action == install ]]; then
     apt-get "${opts[@]}" -y install "${packages[@]}"
-    while IFS=$'\t' read -r name version arch; do
-        actual=$(dpkg-query -W --showformat='${db:Status-Status} ${Version} ${Architecture}' "$name")
-        test "$actual" = "installed $version $arch" || { echo "Installed version mismatch for $name." >&2; exit 1; }
-    done < packages.tsv
+    dpkg-query -W --showformat='${db:Status-Status}\t${Package}\t${Version}\t${Architecture}\n' > "$state/installed"
+    awk -F '\t' '
+        NR == FNR {if ($1 == "installed") installed[$2, $4] = $3; next}
+        installed[$1, $3] != $2 {print "Installed version mismatch for " $1 > "/dev/stderr"; fail = 1}
+        END {exit fail}
+    ' "$state/installed" packages.tsv
 fi
