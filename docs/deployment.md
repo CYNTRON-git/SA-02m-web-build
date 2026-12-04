@@ -707,33 +707,52 @@ diff /root/before.txt /root/after.txt
    только этот архив. **Чего НЕ покрывает:** установленные пакеты и
    опциональные стеки (Node-RED, Docker, CODESYS/MPLC) — это откат
    конфигурации, а не удаление софта.
-2. **(рабочая машина) Архив из `origin/<ref>`** (Предусловия; не из рабочего
-   дерева) — всё дерево, а не только `www/`: полной установке нужны `etc/`,
-   `opt/`, `scripts/`, `install.sh`:
+2. **Сборка полного Ethernet-обновления 1ETH 1.0.8.4.** На рабочей машине
+   возьмите два финальных архива Node/Node-RED из выпуска производителя и
+   каталог ARM-колёс HomeKit для того же коммита. Колёса собираются командой
+   `bash scripts/dev/build-homekit-wheelhouse.sh /путь/к/колёсам armv7l`
+   в рабочем дереве выбранной ревизии. Для выпуска 1.0.8.4 требуется десять
+   колёс, включая `cffi` и `pycparser`.
+
+   ```sh
+   git fetch origin
+   revision=$(git rev-parse 'origin/main^{commit}')
+   export SA02M_FULL_ARCHIVE="SA-02m-full-1.0.8.4-$revision.tar.gz"
+   python3 scripts/pack-ethernet-update.py --commit "$revision" \
+     --nodered-dir /путь/к/архивам-node --homekit-dir /путь/к/колёсам \
+     --output "$SA02M_FULL_ARCHIVE"
    ```
-   git fetch origin && git -c tar.umask=0022 archive --format=tar.gz -o deploy-<src>.tar.gz origin/<ref>
-   ```
-   `git fetch` обязателен: после мержа на форже или пуша в ветку локальный
-   `origin/<ref>` ещё указывает на прежний коммит, архив соберётся молча и без
-   ошибок, размер сойдётся — и на устройство уедет предыдущая версия.
-   В прогоне 2026-08-05 архив весил ~2.3 MB (растёт вместе с репозиторием —
-   ориентир, не константа; сверяется размер загрузки, шаг 3).
+
+   Для стендовой ветки подставьте разрешённый `origin/<ref>` из раздела
+   «Предусловия». Сборщик требует Python 3.11 или новее. Он берёт имена,
+   версии и SHA из манифестов Node и HomeKit и файла `requirements.lock`
+   **выбранного коммита**, проверяет
+   ELF Node, теги внутри колёс, содержимое каждого исходного файла и его
+   режим относительно дерева коммита. В архив входят дерево Git с исходными
+   правами и ссылками, два файла в `vendor/nodered/` и полный набор в
+   `vendor/homekit/`. Сборщик выводит полный SHA коммита, SHA-256 архива,
+   размер в байтах и число вложений. Запишите эти значения в протокол.
+
 3. **(рабочая машина) Загрузка по SFTP** (paramiko). Хост и учётные данные из
    `tools/ssh/sa02m_remote.py` (`connect()`, `DEFAULT_HOST`/`DEFAULT_USER`/
    `DEFAULT_PASS`) — не дублировать их в скрипте деплоя:
    ```python
-   import sys; sys.path.insert(0, "tools/ssh")
+   import os, sys
+   sys.path.insert(0, "tools/ssh")
    import sa02m_remote as R
    cli = R.connect(R.DEFAULT_HOST, R.DEFAULT_USER, R.DEFAULT_PASS)
    sftp = cli.open_sftp()
-   sftp.put("deploy-<src>.tar.gz", "/root/deploy-<src>.tar.gz")
-   print(sftp.stat("/root/deploy-<src>.tar.gz").st_size)
+   archive = os.environ["SA02M_FULL_ARCHIVE"]
+   sftp.put(archive, "/root/" + archive)
+   print(sftp.stat("/root/" + archive).st_size)
    ```
-   **Сверить размер на устройстве с локальным** — расхождение означает обрыв
-   загрузки; повторить, не распаковывая.
+   Сверьте размер в байтах с квитанцией сборщика. На плате задайте переменные
+   `SA02M_FULL_ARCHIVE` (имя файла) и `SA02M_FULL_SHA256` (SHA-256 квитанции).
 4. **(устройство) Распаковка:**
    ```
-   mkdir -p /root/sa02m-deploy-<topic> && tar xzf /root/deploy-<src>.tar.gz -C /root/sa02m-deploy-<topic>
+   printf '%s  %s\n' "${SA02M_FULL_SHA256:?}" "/root/${SA02M_FULL_ARCHIVE:?}" | sha256sum -c - && \
+     mkdir -p "/root/sa02m-deploy-${topic:?}" && \
+     tar --no-same-permissions -xzf "/root/$SA02M_FULL_ARCHIVE" -C "/root/sa02m-deploy-$topic"
    ```
    Снимать CRLF на этом пути НЕ нужно: `.gitattributes` фиксирует
    `*.sh text eol=lf`, поэтому архив из git приходит с LF — тот же довод, что
@@ -887,16 +906,20 @@ updater не примет `.sa02m` — пороги `MIN_VERSION`/`MIN_UPDATER` 
 (этот раздел), упакованный в один скрипт: после него плата ходит за обновлениями
 в `main` и дальше обновляется через UI.
 
-**Архив на рабочей машине** (имя несёт версию и `<src>`; какой `<ref>`
-допустим — Предусловия этого раздела; `git fetch` обязателен — шаг 2):
-```
-git fetch origin && git -c tar.umask=0022 archive --format=tar.gz -o SA-02m-full-<ver>-<src>.tar.gz origin/<ref>
-```
-Архив кладётся в `/tmp` платы любым транспортом (SFTP, шаг 3; WinSCP).
+**Архив на рабочей машине** соберите по шагу 2 раздела «Полный деплой».
+Передайте `SA-02m-full-1.0.8.4-<полный-SHA>.tar.gz` в `/tmp` платы через
+SFTP или WinSCP. До распаковки сравните результат `sha256sum` на плате с
+выведенным сборщиком SHA-256. Задайте на плате `SA02M_FULL_ARCHIVE` и
+`SA02M_FULL_SHA256` из квитанции.
 
-**На плате (root), одной строкой:**
-```
-umask 022 && mkdir -p /tmp/sa02m-upd && tar --no-same-permissions -xzf /tmp/SA-02m-full-<ver>-<src>.tar.gz -C /tmp/sa02m-upd && bash /tmp/sa02m-upd/scripts/offline-full-update.sh
+**На плате под root**
+
+```sh
+umask 022
+printf '%s  %s\n' "${SA02M_FULL_SHA256:?}" "/tmp/${SA02M_FULL_ARCHIVE:?}" | sha256sum -c - && \
+  stage=$(mktemp -d /tmp/sa02m-upd.XXXXXXXX) && \
+  tar --no-same-permissions -xzf "/tmp/$SA02M_FULL_ARCHIVE" -C "$stage" && \
+  bash "$stage/scripts/offline-full-update.sh"
 ```
 Скрипт выполняет шаги 1, 5–7 этого раздела (шаг 4 — распаковка — это сама строка выше): проверяет, что дерево полное
 (www-only архив отклоняется), показывает установленную и целевую версию
