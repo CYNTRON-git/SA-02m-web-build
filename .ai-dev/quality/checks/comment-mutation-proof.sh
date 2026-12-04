@@ -124,7 +124,7 @@ js-unit-apply-save-result|www/network_config/static/js/app/forms.js|if (refusal)
 js-unit-apply-save-result|www/network_config/static/js/app/forms.js|if (deferred) { configLoaded = false;
 iface-naming-contract|etc/99-lan-recovery.rules|ACTION=="add", SUBSYSTEM=="net", KERNEL=="eth0"
 iface-naming-contract|etc/99-lan-recovery.rules|ACTION=="bind", SUBSYSTEM=="net", KERNEL=="eth0"
-nodered-pin-consistency|scripts/dev/build-nodered-payload.sh|--omit=optional
+nodered-pin-consistency|scripts/dev/build-nodered-payload.py|--omit=optional
 watchdog-cap|scripts/01-system.sh|install -m 644 "$ETC_REPO/systemd/sa02m-watchdog.conf"
 telemetry-device-id-contract|opt/sa02m-modbus-mqtt/sa02m_telemetry.py|self._clear_legacy_retained()
 telemetry-device-id-contract|opt/sa02m-modbus-mqtt/sa02m_telemetry.py|"HW not ready — %s command dropped"
@@ -204,8 +204,8 @@ web-install-secret|etc/sa02m-update-runner.sh|scrub_cred_banner_logs || true
 web-install-secret|scripts/lib.sh|/../etc/sa02m-web-log-scrub-lib.sh"
 web-install-secret|etc/sa02m-web-log-scrub-lib.sh|/var/lib/sa02m-web-build/update.log /var/lib/sa02m-web-build/update.log.[0-9]*
 rtc-utc-convention|www/network_config/cgi-bin/lib_rtc.sh|--systohc --utc
-nodered-ctl-install|etc/sa02m-web-service-ctl.sh|nodered_guard_major_upgrade || return 1
-nodered-ctl-install|etc/sa02m-web-service-ctl.sh|atomic_install_unit "$_nr_unit" /etc/systemd/system/nodered.service
+nodered-ctl-install|etc/sa02m-web-service-ctl.sh|_nr_out=$(/usr/bin/python3 -I /usr/local/lib/sa02m-vendor-install.py
+nodered-ctl-install|etc/sa02m-web-service-ctl.sh|sync -d -- "$_ai_tmp" ||
 iface-dns-ensure|etc/fix-eth.sh|dns_ensure "$iface"
 iface-routes-ensure|etc/fix-eth.sh|routes_ensure "$iface"
 fix-eth-link-cycle|etc/fix-eth.sh|mii-tool -r "$iface" >/dev/null 2>&1
@@ -244,7 +244,7 @@ firstboot-overlay-parity|tools/imaging/firstboot-overlay/usr/local/bin/fix-eth.s
 firstboot-sb-csum|etc/sa02m-rootfs-expand.sh|rm -f "$RESULT.tmp"
 update-recover-boot|etc/systemd/sa02m-update-verify.service|ExecStart=/usr/local/libexec/sa02m-update-runner verify
 update-recover-boot|scripts/update-www-only.sh|sa02m-update-recover.service sa02m-update-verify.service sa02m-factory-reset.service
-update-recover-boot|scripts/pack-offline-update.py|"sa02m-update-verify.service"
+update-recover-boot|scripts/offline-update-allowlist.txt|etc/systemd/sa02m-*
 update-recover-boot|etc/sa02m-update-runner.sh|trap '"'"'exit 143'"'"' INT TERM
 no-absolute-api-paths|www/network_config/static/js/devices.js|"api/devices
 js-unit-flasher-mtd-window|opt/sa02m-flasher/sa02m_flasher/mtd_config.py|MTD_MODEL = "MTDx62-MB"
@@ -436,7 +436,9 @@ sudoers-pin-contract|etc/sudoers.d/sa02m-www|www-data ALL=(ALL) NOPASSWD: /usr/l
 clock-set-helper|usr/local/sbin/sa02m-clock-set.sh|if ! tz_ok "$2"; then
 initd-bounded|etc/sa02m-web-service-ctl.sh|initd_run() {
 status-cache|www/network_config/cgi-bin/status.cgi|cache_print_or_build "${CACHE_DIR}/rs485.json" 8 build_rs485_json 24
-status-cache|etc/sa02m-web-service-ctl.sh|trap '"'"'svc_list_cache_invalidate'"'"' EXIT
+status-cache|etc/sa02m-web-service-ctl.sh|trap '"'"'svc_cache_exit'"'"' EXIT
+service-cache-lifecycle|usr/local/lib/sa02m-service-cache.sh|os.rename(path, records / path.name[1:])
+mplc-lifecycle|usr/local/lib/sa02m-mplc-policy.sh|sa02m_mplc_sc stop mplc4.service >/dev/null 2>&1 || true
 cgi-timeouts|etc/nginx/network_config.conf|limit_conn     sa02m_cgi_sess 6;
 cgi-timeouts|etc/nginx/network_config.conf|limit_conn     sa02m_mon_sess 1;
 cgi-timeouts|www/network_config/cgi-bin/mqtt_monitor.cgi|exec timeout -k 2 60

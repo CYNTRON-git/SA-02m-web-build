@@ -673,7 +673,7 @@ prepare_github_overlay() {
         cp -a "$overlay_src/." "$stage_dir/overlay/" || die E_APPLY "cp overlay failed"
         rm -rf "$stage_dir/overlay/.git"
     fi
-    OVERLAY="$stage_dir/overlay" META="$stage_dir/meta" \
+    OVERLAY="$stage_dir/overlay" META="$stage_dir/meta" VALIDATE_LIB="${VALIDATE_PY:-/opt/sa02m-update/lib/validate_package.py}" \
     TARGET_VER="$(txn_get target_version)" TARGET_COMMIT="$(txn_get target_commit)" \
     PREV_VER="$(txn_get previous_version)" \
     python3 <<'PY' || die E_COMPAT "github manifest build failed"
@@ -694,6 +694,7 @@ DST_RE = re.compile(
     r"etc/default/sa02m-|"
     r"etc/sa02m-update/trusted-keys/|"
     r"usr/local/bin/fix-eth\.sh$|"
+    r"usr/local/share/sa02m/(vendor-payloads\.json|nodered\.service)$|"
     r"etc/dhcp/dhclient-exit-hooks\.d/eth1-default-route$)"
 )
 # Git-tracked MPLC plugins (firmware/mplc4/) → /opt/mplc4/<name>. Closed set —
@@ -705,8 +706,21 @@ MPLC_OTA_PLUGINS = frozenset({
 
 def map_dst(rel: str):
     rel = rel.replace("\\", "/").lstrip("./")
+    if rel in (
+        "etc/systemd/system/sa02m-status-cache.service",
+        "etc/systemd/system/sa02m-phase-energy.service",
+    ):
+        # Full installers own the libexec payload and initial service policy;
+        # an OTA-only unit would be orphaned. Keep the offline packer's boundary.
+        return None
     if rel == "etc/sa02m-update-state-migrate.sh":
         return None  # Checkout-only installer preflight; not a runtime helper.
+    if rel == 'etc/sa02m-vendor-install.py':
+        return '/usr/local/lib/sa02m-vendor-install.py'
+    if rel == 'etc/vendor-payloads.json':
+        return '/usr/local/share/sa02m/vendor-payloads.json'
+    if rel == 'etc/systemd/system/nodered.service':
+        return '/usr/local/share/sa02m/nodered.service'
     if rel.startswith("www/network_config/"):
         # rel is www/network_config/... → /var/www/network_config/...
         return "/var/" + rel
@@ -815,6 +829,8 @@ def deploy_mode(rel: str, dst: str) -> str:
     # Mode follows DESTINATION role, not source extension. Extension-less helpers
     # (sa02m-set-storage-auto-format, sa02m-set-cpu-profile) land in
     # /usr/local/sbin and must stay executable — see private/BUG-ota-mode-0644.md.
+    if dst == "/usr/local/lib/sa02m-vendor-install.py":
+        return "0755"
     if dst.startswith("/usr/local/sbin/") or dst.startswith("/usr/local/libexec/"):
         return "0755"
     if dst.startswith("/usr/local/bin/"):
@@ -844,6 +860,18 @@ for p in overlay.rglob("*"):
     owner = "www-data:www-data" if dst.startswith("/var/www/") else "root:root"
     deploy.append({"src": rel, "dst": dst, "mode": mode, "owner": owner})
 
+vendor_inputs = {"etc/sa02m-vendor-install.py", "etc/vendor-payloads.json", "etc/systemd/system/nodered.service"}
+vendor_present = vendor_inputs.intersection(item["src"] for item in deploy)
+if vendor_present and vendor_present != vendor_inputs:
+    raise ValueError("incomplete pinned vendor installer boundary")
+activation = any(i['src'].startswith(('opt/sa02m-runtime-transition/', 'opt/sa02m-python-manager/')) or
+                 i['src'] in ('usr/local/libexec/sa02m-runtime-activate', 'usr/local/libexec/sa02m-python-consumer')
+                 for i in deploy)
+if activation:
+    import sys
+    sys.path.insert(0, str(Path(os.environ['VALIDATE_LIB']).parent))
+    from runtime_delivery import ordered
+    deploy = ordered(deploy, overlay)
 ver = os.environ.get("TARGET_VER") or ""
 if not ver:
     vf = overlay / "www/network_config/VERSION"
@@ -863,7 +891,7 @@ manifest = {
     "repo_commit": commit if re.fullmatch(r"[0-9a-f]{40}", commit) else ("0" * 40),
     "built_at": __import__("time").strftime("%Y-%m-%dT%H:%M:%SZ", __import__("time").gmtime()),
     "signing_key_id": "github-unsigned",
-    "min_updater": "1.0.7.5",
+    "min_updater": "1.0.8.3" if activation else "1.0.8.2" if vendor_present else "1.0.7.5",
     "min_version": "1.0.5.60",
     "payload": {"size": 0, "sha256": "0" * 64, "uncompressed_size_max": 1},
     "preflight": {
@@ -1073,6 +1101,7 @@ DST_RE = re.compile(
     r"etc/default/sa02m-|"
     r"etc/sa02m-update/trusted-keys/|"
     r"usr/local/bin/fix-eth\.sh$|"
+    r"usr/local/share/sa02m/(vendor-payloads\.json|nodered\.service)$|"
     r"etc/dhcp/dhclient-exit-hooks\.d/eth1-default-route$)"
 )
 DEL_RE = re.compile(
@@ -2120,6 +2149,9 @@ PY
     if [ "${RUNNER_CONTEXT:-}" != boot ]; then
         restore_port_consumers || incomplete="UART service restoration failed"
     fi
+    if [ -z "$incomplete" ] && [ "${RUNNER_CONTEXT:-}" != boot ]; then
+        queue_runtime_after_update || incomplete="restored runtime activation could not be queued"
+    fi
     if [ -n "$incomplete" ]; then
         # Terminal and honest: not rolled_back over a partly restored tree, and
         # not a crash either (a crash here would freeze the stage at
@@ -2132,7 +2164,8 @@ PY
         log "ERROR: rollback INCOMPLETE: $incomplete"
         return 0
     fi
-    if [ "${RUNNER_CONTEXT:-}" = boot ] && txn_has_key port_services; then
+    if [ "${RUNNER_CONTEXT:-}" = boot ] &&
+       { txn_has_key port_services || [ -f /opt/sa02m-runtime-transition/runtime_transition.py ]; }; then
         txn_patch "stage=rolling_back" "result=pending" "port_restore_pending=true" \
             "error_code=$code" "error_message=${message:-null}"
         systemctl start --no-block sa02m-update-verify.service || return 1
@@ -2878,6 +2911,19 @@ prepare_profile_excludes() {
     log "apply: install profile skips $(printf '%s\n' "$out" | cut -f1 | sort -u | tr '\n' ' ')($n pattern(s))"
 }
 
+pause_runtime_for_update() {
+    if [ -e /run/sa02m-svcctl/owned-v1 ] || [ -d /var/lib/sa02m-runtime-transition ]; then
+        /bin/sh /usr/local/lib/sa02m-service-cache.sh --pause-epoch
+    fi
+}
+
+queue_runtime_after_update() {
+    if [ -f /opt/sa02m-runtime-transition/runtime_transition.py ]; then
+        systemctl start --no-block sa02m-runtime-activate.service || return 1
+        log "Runtime activation queued; independent result in /var/lib/sa02m-runtime-transition/status.json"
+    fi
+}
+
 cmd_apply() {
     ensure_dirs
     migrate_legacy_state
@@ -2909,6 +2955,7 @@ cmd_apply() {
     scrub_cred_banner_logs || true
 
     acquire_port_maintenance || die E_BUSY "port coordinator unavailable or operation active; refresh/recover first"
+    [ ! -e /var/lib/sa02m-runtime-transition/capture.json ] || die E_BUSY "runtime image capture in progress"
     honour_cancel_if_early
 
     local pkg txn previous source overlay_src
@@ -2964,6 +3011,10 @@ cmd_apply() {
         txn_patch "stage=applying" "progress_pct=35"
         flock -u 8
         exec 8>&-
+        if ! pause_runtime_for_update; then
+            rollback_from_journal "$txn" E_BUSY "cannot quiesce service operations"
+            exit 1
+        fi
         if ! stop_port_consumers; then
             rollback_from_journal "$txn" E_APPLY "cannot stop UART consumers"
             exit 1
@@ -2994,6 +3045,10 @@ cmd_apply() {
         exit 1
     fi
     # Deploy now.
+    if ! pause_runtime_for_update; then
+        rollback_from_journal "$txn" E_BUSY "cannot quiesce service operations"
+        exit 1
+    fi
     if ! apply_deploy_items "$txn"; then
         rollback_from_journal "$txn" E_APPLY "${APPLY_FAIL_REASON:-deploy failed}"
         log "ERROR [E_APPLY]: deploy failed (${ROLLBACK_OUTCOME:-rollback attempted})"
@@ -3024,6 +3079,10 @@ cmd_apply() {
         exit 1
     fi
 
+    if ! queue_runtime_after_update; then
+        rollback_from_journal "$txn" E_APPLY "runtime activation could not be queued"
+        exit 1
+    fi
     txn_patch "stage=committing" "progress_pct=95"
     commit_markers "$txn"
     txn_patch "stage=done" "result=success" "progress_pct=100" "error_code=null" \
@@ -3095,14 +3154,15 @@ recover_transaction() {
             *) log "E_RECOVERY_REQUIRED: factory reset journal requires explicit root recovery; OTA journal unchanged"; return 1 ;;
         esac
     fi
+    # Recovery inherits the previous runner's watchdog hold. An early guard or
+    # queue refusal must restore it through on_exit while retaining the journal.
+    load_runtime_wdt_prev
     case "$stage" in
         backing_up|applying|verifying|committing|rolling_back)
+            if [ -f "$IMAGING_LOCK" ]; then IMAGING_HELD=1; fi
             guard_boot_port_consumers || return 1
             acquire_port_maintenance || { log "ERROR: recovery blocked by UART operation/coordinator; journal retained"; return 1; } ;;
     esac
-    # The hold (if any) was taken before the reboot; reload its value before
-    # install_imaging_lock reads a manager that already says 0 (F6).
-    load_runtime_wdt_prev
 
     case "$stage" in
         uploaded|validating|cancelled)
@@ -3118,8 +3178,8 @@ recover_transaction() {
             else
                 txn_patch "stage=error" "result=failed" "error_code=E_POWER" \
                     "error_message=power loss during backup" "finished_at=$(utc_now)"
+                cleanup_imaging_lock || true
             fi
-            cleanup_imaging_lock || true
             ;;
         applying)
             install_imaging_lock || true
@@ -3244,22 +3304,26 @@ cmd_verify() {
     stage=$(txn_get stage)
     txn=$(txn_get id)
     case "$stage" in
-        rolling_back)
-            if [ "$(txn_get port_restore_pending)" = true ]; then
-                acquire_port_maintenance || return 1
-                restore_port_consumers || return 1
-                txn_patch "stage=rolled_back" "result=rolled_back" "port_restore_pending=false" "finished_at=$(utc_now)"
-                rm -f "$STATEDIR/maintenance"
-                cleanup_imaging_lock || true
-                return 0
-            fi
-            return 1 ;;
-        verifying|committing) ;;
+        rolling_back|verifying|committing) ;;
         *)
             log "verify: stage=$stage — no-op"
             exit 0
             ;;
     esac
+    load_runtime_wdt_prev
+    if [ -f "$IMAGING_LOCK" ]; then IMAGING_HELD=1; fi
+    if [ "$stage" = rolling_back ]; then
+        [ "$(txn_get port_restore_pending)" = true ] || return 1
+        if txn_has_key port_services; then
+            acquire_port_maintenance || return 1
+            restore_port_consumers || return 1
+        fi
+        queue_runtime_after_update || { log "verify: restored runtime activation queue refused; rollback pending"; return 1; }
+        txn_patch "stage=rolled_back" "result=rolled_back" "port_restore_pending=false" "finished_at=$(utc_now)"
+        rm -f "$STATEDIR/maintenance"
+        cleanup_imaging_lock || true
+        return 0
+    fi
     if [ -z "$txn" ] || [ ! -f "$(manifest_path "$txn")" ]; then
         log "ERROR [E_INTERNAL]: verify: manifest missing for txn=$txn — stage left at $stage (the panel reports it stale; a reboot retries)"
         exit 1
@@ -3267,12 +3331,7 @@ cmd_verify() {
     acquire_port_maintenance || { log "ERROR: verification blocked by UART operation/coordinator; journal retained"; exit 1; }
     restore_port_consumers || { log "ERROR: UART services not restored; journal retained"; exit 1; }
     log "verify: post-boot verification txn=$txn stage=$stage"
-    load_runtime_wdt_prev
-    if [ -f "$IMAGING_LOCK" ]; then
-        IMAGING_HELD=1
-    else
-        install_imaging_lock
-    fi
+    if [ "$IMAGING_HELD" != 1 ]; then install_imaging_lock; fi
     txn_patch "stage=verifying" "boot_verify_pending=false"
     # Both steps can fail (a dead manifest read — round 4); at top level under
     # set -e an unchecked failure would kill verify mid-way (stage frozen at
@@ -3280,6 +3339,10 @@ cmd_verify() {
     if ! services_enable_and_tmpfiles "$txn" || ! health_check "$txn"; then
         rollback_from_journal "$txn" E_HEALTH "${HEALTH_FAIL_REASON:-health gate failed}"
         log "ERROR [E_HEALTH]: post-boot health failed (${ROLLBACK_OUTCOME:-rollback attempted}): ${HEALTH_FAIL_REASON:-}"
+        exit 1
+    fi
+    if ! queue_runtime_after_update; then
+        rollback_from_journal "$txn" E_APPLY "runtime activation could not be queued"
         exit 1
     fi
     txn_patch "stage=committing" "progress_pct=95"
@@ -3305,7 +3368,7 @@ on_exit() {
         local stage
         stage=$(txn_get stage 2>/dev/null || echo error)
         case "$stage" in
-            applying|verifying|rolling_back|committing)
+            backing_up|applying|verifying|rolling_back|committing)
                 restore_runtime_wdt
                 log "exit $ec at stage=$stage: imaging lock kept for recover/reclaim; runtime watchdog $WDT_RESTORE_MSG"
                 ;;

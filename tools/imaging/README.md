@@ -45,6 +45,11 @@ chmod 600 ~/.ssh/sa02m_sa02
 
 ### 2. Снять образ (полный цикл) → `.img`
 
+Для донора версии 1.0.8.3 или новее и для донора с установленным runtime activation
+используйте защищённый захват на Linux, описанный в
+[контракте подтверждения runtime](../../docs/contracts/image-identity-reset.md#подтверждение-runtime-при-первом-запуске-клона).
+Следующий быстрый старт относится к legacy-захвату.
+
 **Windows (PowerShell):**
 
 ```powershell
@@ -173,7 +178,7 @@ sh /mnt/autorun.sh
 | [`capture-image-win.py`](capture-image-win.py) | хост Windows + WSL2 | снятие по SSH из Windows (paramiko), когда WSL не видит донора; финализация в WSL как у `make-image.sh`: проверка sha256 сырого снимка → PiShrink → [`patch-firstboot-image.sh`](patch-firstboot-image.sh) (безусловно, ошибка фатальна) → xz → manifest. Тесты — строка `py-unit-imaging` |
 | [`prepare-flash-media.sh`](prepare-flash-media.sh) | хост | упаковка USB для flash-receiver |
 | [`prepare-imageusb.sh`](prepare-imageusb.sh) | хост | распаковка .img.xz → .img для ImageUSB (Windows) |
-| [`flash-receiver.sh`](flash-receiver.sh) | приёмник | sha256 → `xz -dc \| dd /dev/mmcblk2` → reboot |
+| [`flash-receiver.sh`](flash-receiver.sh) | приёмник | проверка занятости диска и обязательной SHA → проверяемая запись через FIFO → reboot |
 | [`autorun-fel.sh`](autorun-fel.sh) / [`autorun.sh`](autorun.sh) | USB + buildroot | `sdcard.img` → `dd` eMMC + watchdog mask до reboot |
 | [`autorun-repair-rootfs.sh`](autorun-repair-rootfs.sh) | приёмник FEL (ручной запуск) | ремонт окирпиченного клона на месте: `e2fsck -fy` ×2 + улики, образ не пишет; процедура — `docs/deployment.md` «Первая загрузка клона» |
 | [`stand/start-stand.ps1`](stand/start-stand.ps1) | хост Windows | запуск стенда (usbipd + WSL provisioner/FEL/QA) |
@@ -245,6 +250,10 @@ bash tools/imaging/cleanup-donor.sh --apply --report
 
 ## Документация
 
+Для `flash-receiver.sh` нужна внешняя Linux-среда с POSIX `sh`, BusyBox/GNU
+утилитами, `xz` и доступными proc/sysfs. Точный состав, границы защиты и
+условия отказа: [контракт приёмника](../../docs/contracts/image-receiver-safety.md).
+
 | Документ | Содержание |
 |---|---|
 | [**SA02M_IMAGING_GUIDE.md**](../../docs/SA02M_IMAGING_GUIDE.md) | полное руководство |
@@ -271,3 +280,32 @@ IP донора по умолчанию **192.168.1.136** (не путать с 
 ## Версия
 
 **1.2** (2026-05-20) — `prepare-flash-media.sh`, auto manifest, `--profile` / `--version`.
+
+### Серийный FEL-носитель с запечатанным образом 1.0.8.3, СА-02м 1ETH
+
+На macOS с Python 3.11+, XZ, mtools и `debugfs` из e2fsprogs в PATH выполните из корня проекта следующую команду. В каталоге захвата нужны исходный XZ, его файл `.sha256` и итоговый `.manifest.json` с SHA распакованного образа после очистки свободных блоков. Выходной каталог должен быть новым.
+
+```sh
+python3 tools/imaging/assemble-sealed-fel.py golden.img.xz out/serial-usb \
+  --boot-reference tools/imaging/sa02m-1eth-1.0.8.3-boot.json
+```
+
+Сборщик читает ext4 через debugfs и сверяет байты состояния и активного селектора с паспортом захвата до сборки USB. Он проверяет FAT внутри образа по [штатной команде U-Boot](../../etc/boot.cmd.sa02m.min) и хешам загрузочных файлов выпуска. В выходном каталоге создаются файл всего USB-носителя с одной партицией MBR/exFAT, его SHA-256, результаты проверки файловой системы и манифест с хешами повторного чтения. На томе находятся `sdcard.img`, `boot.scr`, `autorun.sh`, `SEALED-FEL` и `SHA256SUMS`.
+
+Производственный FEL-стенд загружает recovery в RAM по OTG. Его штатное правило mdev монтирует отдельный USB-носитель в `/mnt` и вызывает `/bin/sh /mnt/autorun.sh`. [Приёмник запечатанного образа](autorun-sealed.sh) сверяет источник, вместимость eMMC и SHA-256 записанного диапазона прямым чтением. После этого он открывает FAT только для чтения и проверяет boot.scr. На ext4 он использует `ro,noload` и сверяет запечатанное состояние и активный селектор. При отказе recovery останавливает автоматическую прошивку и сообщает причину в консоль. Обычная перезагрузка приёмника следует за успешными проверками. Имена и байтовая сериализация seal определены в [производителе состояния](../../opt/sa02m-runtime-transition/image_epoch.py). Ранее выпущенные флешки с [обычным autorun](autorun.sh) используют свой сценарий.
+
+### Временные каталоги комиссионирования
+
+При подготовке образа `patch-firstboot-image.sh` проверяет контрольные суммы
+каталогов из `bench-staging-sha256.json`. Перечень охватывает стендовые
+загрузки, результаты HIL и откаты поставки в `/var/tmp`, `/root` и `/opt`.
+Отдельно проверяется узнаваемая пустая структура PrivateTmp четырёх служб.
+Для нового каталога нужен разбор происхождения и контрольная сумма дерева.
+Если содержимое каталога по известному пути изменилось, подготовка
+останавливается до удаления любого кандидата.
+
+Проверка выполняется на корне ext4, привязанном к выбранному файлу образа.
+Порядок учитывает имена, типы, права и SHA-256 содержимого или текста ссылки.
+При обходе каталога ссылки остаются ссылками. Вложенные монтирования прерывают
+обработку. Путь и результаты не сохраняются на контроллере. В управляемой
+сборке за очисткой идут запечатывание runtime и зануление свободных блоков.

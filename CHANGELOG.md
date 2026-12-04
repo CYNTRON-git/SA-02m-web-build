@@ -5,6 +5,56 @@
 
 ---
 
+## 1.0.8.3 - Runtime activation, service controls and polling status (November 2026)
+
+- Give each isolated Python dependency check up to 120 seconds within the 540-second verification limit. Runtime activation can wait up to five seconds for the current RS-485 roster job to finish. On the physical R4 donor, activation finished without a restart under both RT and SMP. Both kernels passed all 15 installed-release checks.
+- Verify the R4 capture against the physical donor. All 437 installed product paths matched. After restoration, all 13 managed service states and eight additional service policies matched their pre-capture values. COM4 returned 20 valid Modbus replies from each of two modules, and the installed Node-RED JSONata filter returned 18 for the three-record fixture.
+- The R4 FEL receiver wrote and read back all 4,442,739,200 bytes in ARM QEMU. On the first ordinary SMP boot of that receiver, systemd created a new machine ID and the runtime consumed its seal automatically. All five groups verified on the first attempt at 219.341 seconds after boot. Physical seal consumption also passed on the running A40i donor. A first installation on a separate physical receiver remains open.
+- Preserve rc.local when shrinking images that use the SA-02m first-boot eMMC expander.
+- Verify the full FEL write, its readback, the FAT boot script and the ext4 runtime seal before reboot. R2 passed this test on an 8 GiB virtual receiver and was withdrawn after its ordinary first boot exposed a runtime verification timeout. The R3 FEL receiver wrote and verified all 4,532,896,256 bytes. On the first ordinary cold boot of that receiver in ARM QEMU, both attempts at runtime verification timed out and the seal was retained. R3 was rejected for serial use and was never published.
+- Install root-owned product code with safe permissions even when the transfer archive grants group write access. On the physical 1ETH donor the first refresh passed 12 of 13 checks and warned that the devices journal could not be prepared. Repacking the same files with modes 0755/0644 restored all 13 checks. The count of unsafe product paths fell from 20 to zero.
+- Remove verified commissioning directories from the offline image during first-boot preparation. A separate R2 image copy contained 37 such directories. The cleanup removed all 37, and its second pass found zero. R3 also removed 37 directories and its second pass found zero. The 437 installed product paths checked in the captured image matched the physical donor.
+- Include 14 signed Noble package upgrades and Ubuntu wireguard-go in the serial image. The standard Ubuntu and Starterkit kernel security admission remains open. Production authorization covers this 1.0.8.3 batch under the recorded exception.
+- Retry a complete runtime verification once after an actual subprocess timeout during first boot. Retain the sealed state when the second verification times out or validation finds altered bytes.
+- Bind offline npm advisory replay to the original acquisition time and exact request, response and artifact digests.
+- Retry Ethernet PHY negotiation once during early boot if the first two cycles leave a configured port without carrier. When a cycle restores the link, restore routes in the same pass. DHCP option 121 remains available for site networks.
+- Build both vendor kernel profiles with the Netfilter and OverlayFS fixes for CVE-2024-1086 and CVE-2023-0386. Security coverage of the full vendor kernel remains open.
+- Refresh an existing installation with a missing MPLC timeout drop-in directory. Install the factory fstab with root ownership and mode 0644. Restore the hardware watchdog and retry deferred runtime activation when an OTA rollback is interrupted.
+- Pin the HomeKit ARM cryptography wheel with OpenSSL 4.0.3 and check the entire wheel set. Check the exact Node binary and all numbered upstream Node advisories. For unavailable Ubuntu advisory pages, check the official Ubuntu Security Tracker Git record against the package and severity evidence. Keep inconclusive results open. Verified provider data can be replayed offline.
+- Bind a managed image to the donor runtime receipt, verify the private acquisition and its derivative, and publish only after sealing succeeds. Reject a donor that still holds a dated full-system configuration backup. Limit cleanup of update state to the intended files.
+
+- Verify standard Ubuntu network hooks and systemd template instances during image preparation. Zero and read back free ext4 blocks on the sealed distribution copy before compression.
+- Supply a reproducible opt-in TUN build for the two shipped kernel profiles. The donor passed repeated IPv4 data transfers with OpenVPN and Ubuntu wireguard-go. During R3 preparation the physical donor passed all 15 installed-release checks under each kernel. Ethernet carrier appeared 58.898 s after RT boot and 58.958 s after SMP boot. On SMP, MII confirmed 100BASE-TX full duplex and the interface reported zero RX and TX errors.
+
+- Show the outcome and freshness of actual device polling. Derive COM membership from the current saved poll configuration and preserve device history when a binding moves.
+- Separate orderly reboot and web restart admission from completion. Track privileged service operations through their PID1 workers, guard cached service lists by boot and operation lifetime, and bound MPLC start and stop.
+- Limit root-console password failures at the privileged verifier. Preserve genuine command exit codes and display authentication and throttle outcomes separately.
+- Stage isolated Python environments before switching consumers. Verify the selected interpreters and service processes, preserve administrative unit policy, and restore the previous selection on a failed switch.
+- Bind release admission to the exact dependency locks, distributed payloads and installed target inventory. Record applicable advisories and incomplete coverage before release or image capture.
+- Preserve Node-RED process identity checks when the runtime changes its process title.
+- Migrate the optional MQTT to OPC UA service through its managed entry point. MQTT telemetry refreshes values without echoing a write command. Accepted OPC UA value changes publish in order to the existing MQTT control topic.
+- Run MQTT to SNMP with its pinned Python dependencies after verified activation. Both optional protocol services preserve their installed enablement and run state.
+- Complete journal readiness in an independent PID1 worker and verify required readers and writers. Preserve archive history and recognize an absent optional stand.
+- Set the ext4 commit interval to 60 seconds, retain unrelated filesystem defaults, and verify ordered data mode at the next mount. Bind a clone's runtime epoch to the verified capture and its own first boot.
+- Distinguish a Modbus diagnostic timeout from an unsupported diagnostic register in Flasher messages. The historical COM4 interruption still lacks a confirmed cause.
+
+## 1.0.8.2 - Journal, device controls and image preparation (November 2026)
+
+- Keep cleared journal events excluded when previously disconnected storage returns, and coordinate clear operations across archive readers and writers. Validate stored generations through a partial index so normal journal reads do not scan the full archive.
+- Preserve DTV automatic and all-measurement selection in the MQTT panel, including the complete supported measurement catalogue.
+- Keep optional-service policy consistent across online and full updates; preserve navigation access during scrolling and viewport changes.
+- Report Home API backend failures without exposing private exception details, and include the complete runtime dependency set in the Home API pilot.
+- Bound boot carrier waits by monotonic time and leave configured MAC assignment to ifupdown before the interface is raised.
+- Sanitize donor network overrides only during explicit image preparation and reject active vendor paths that could restore a shared MAC.
+- Require image checksums, reject mounted receiver targets, and propagate decompression and write failures when flashing an image.
+- Update the locked Node-RED payload and route installation through one pinned archive verifier with compatibility, health and rollback checks. Critical/High findings in the exact artifact block release; lower findings remain reported.
+- Parse native systemd unit properties and quoted relations correctly during journal preparation; preserve private CI fixture isolation. This transition requires a full refresh before golden-image preparation. Logger-only first OTA can still refuse its graph budget and is explicitly deferred.
+- Preserve the remaining Linux, dependency-isolation, throttle and flashing audit findings in the release audit handoff; this release does not claim completion of the whole-project audit.
+## 1.0.8.1 - MasterPLC project upload and recovery (November 2026)
+
+- Accept controller ZIP uploads through the panel and report the running project identity and version from MasterPLC.
+- Restore the previous configuration if verification fails. The panel reports a separate error when the restored runtime cannot confirm the previous project.
+
 ## 1.0.8.0 - Release version alignment (November 2026)
 
 - Advance release metadata and served asset cache keys to 1.0.8.0. MQTT bridge command status and dashboard CPU sampling behavior remain unchanged from 1.0.7.40.

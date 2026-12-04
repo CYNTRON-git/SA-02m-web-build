@@ -36,6 +36,10 @@ json_escape() {
 }
 
 sc_run() {
+    if [ -n "${MPLC_DEADLINE:-}" ]; then
+        mplc_bounded "$TIMEOUT_SEC" "$SC" "$@" 2>/dev/null
+        return $?
+    fi
     if command -v timeout >/dev/null 2>&1; then
         timeout "$TIMEOUT_SEC" "$SC" "$@" 2>/dev/null
     else
@@ -44,6 +48,10 @@ sc_run() {
 }
 
 sc_run_slow() {
+    if [ -n "${MPLC_DEADLINE:-}" ]; then
+        mplc_bounded "$TIMEOUT_SLOW_SEC" "$SC" "$@" 2>/dev/null
+        return $?
+    fi
     if command -v timeout >/dev/null 2>&1; then
         timeout "$TIMEOUT_SLOW_SEC" "$SC" "$@" 2>/dev/null
     else
@@ -62,6 +70,25 @@ sc_run_slow() {
 INITD_TIMEOUT_S=45
 case "${SA02M_INITD_TIMEOUT_S:-}" in ''|*[!0-9]*) ;; *) INITD_TIMEOUT_S=$SA02M_INITD_TIMEOUT_S ;; esac
 initd_run() {
+    case "$1" in
+        /etc/init.d/mplc4|/etc/init.d/codesyscontrol|/etc/init.d/codemeter)
+            [ -d /run/systemd/system ] || { echo 'service control: systemd_required' >&2; return 1; } ;;
+    esac
+    if [ -d /run/systemd/system ]; then
+        case "$1" in
+            /etc/init.d/mplc4) _initd_unit=mplc4.service ;;
+            /etc/init.d/codesyscontrol) _initd_unit=codesyscontrol.service ;;
+            /etc/init.d/codemeter) _initd_unit=codemeter.service ;;
+            *) _initd_unit= ;;
+        esac
+        if [ -n "$_initd_unit" ]; then
+            # PID1's runtime inherits no caller lease descriptors. A failed
+            # manager request never grants permission to start a second owner.
+            unit_exists "$_initd_unit" || return 1
+            sc_run_slow "$2" "$_initd_unit"
+            return $?
+        fi
+    fi
     command -v timeout >/dev/null 2>&1 || { "$@"; return $?; }
     timeout -k 5 "$INITD_TIMEOUT_S" "$@"
     _initd_rc=$?
@@ -71,58 +98,18 @@ initd_run() {
     return "$_initd_rc"
 }
 
-# The list cache: `list` leaves its exact answer here for status.cgi and
-# services_ctrl.cgi to read without a second `sudo … list` (A8-04; dir 0755
-# root, file 0644 — www-data reads, cannot write). Every mutation bumps the
-# generation and drops the file before AND after its work; a `list` that was
-# already running when a mutation began sees the generation move and does not
-# publish its now-stale snapshot.
-SVC_LIST_CACHE="${RESULT_DIR}/list.json"
-SVC_LIST_GEN="${RESULT_DIR}/list.gen"
-SVC_LIST_LOCK="${RESULT_DIR}/list.lock"
-
-svc_list_gen_read() {
-    _svc_gen=0
-    [ -r "$SVC_LIST_GEN" ] && read -r _svc_gen <"$SVC_LIST_GEN" 2>/dev/null
-    case "$_svc_gen" in ''|*[!0-9]*) _svc_gen=0 ;; esac
-}
-
-svc_list_cache_invalidate() {
-    mkdir -p "$RESULT_DIR" 2>/dev/null || return 0
-    (
-        command -v flock >/dev/null 2>&1 && flock -w 2 9 2>/dev/null
-        svc_list_gen_read
-        printf '%s\n' "$((_svc_gen + 1))" >"${SVC_LIST_GEN}.tmp" 2>/dev/null \
-            && mv -f "${SVC_LIST_GEN}.tmp" "$SVC_LIST_GEN" 2>/dev/null
-        rm -f "$SVC_LIST_CACHE" 2>/dev/null
-    ) 9>"$SVC_LIST_LOCK" 2>/dev/null
-    return 0
-}
-
-# Print cmd_list's answer unchanged; publish it only when it is a JSON object
-# and no mutation began while it was being built.
-svc_list_publish() {
-    svc_list_gen_read
-    _svc_start_gen=$_svc_gen
-    _svc_out=$(cmd_list)
-    _svc_rc=$?
-    printf '%s\n' "$_svc_out"
-    [ "$_svc_rc" -eq 0 ] || return "$_svc_rc"
-    case "$_svc_out" in '{'*'}') ;; *) return 0 ;; esac
-    mkdir -p "$RESULT_DIR" 2>/dev/null || return 0
-    (
-        command -v flock >/dev/null 2>&1 && flock -w 2 9 2>/dev/null
-        svc_list_gen_read
-        [ "$_svc_gen" = "$_svc_start_gen" ] || exit 0
-        _svc_tmp=$(mktemp "${SVC_LIST_CACHE}.XXXXXX" 2>/dev/null) || exit 0
-        if printf '%s\n' "$_svc_out" >"$_svc_tmp" && chmod 644 "$_svc_tmp" \
-                && mv -f "$_svc_tmp" "$SVC_LIST_CACHE"; then
-            exit 0
-        fi
-        rm -f "$_svc_tmp"
-    ) 9>"$SVC_LIST_LOCK" 2>/dev/null
-    return 0
-}
+# Mandatory private lifecycle module: no unsafe cache/mutation fallback.
+SVC_CACHE_LIB=/usr/local/lib/sa02m-service-cache.sh
+if [ ! -f "$SVC_CACHE_LIB" ]; then
+    if [ "${1:-}" != list ]; then
+        printf '%s\n' '{"ok":false,"error":"cache_module_missing"}'
+        exit 1
+    fi
+    svc_list_publish() { cmd_list; }
+else
+    # shellcheck disable=SC1090
+    . "$SVC_CACHE_LIB" || exit 1
+fi
 
 emit_result() {
     _json=$1
@@ -131,6 +118,12 @@ emit_result() {
 d=json.load(sys.stdin)
 d.update(id=sys.argv[1], action=sys.argv[2], op_id=sys.argv[3])
 print(json.dumps(d))' "$ID" "$ACTION" "$SA02M_SVC_OPERATION_ID") || return 1
+    fi
+    if [ "${SVC_DEFER_RESULT:-0}" = 1 ]; then
+        case "$_json" in
+            *'"pending":true'*|*'"pending": true'*) ;;
+            *) SVC_FINAL_JSON=$_json; return 0 ;;
+        esac
     fi
     printf '%s\n' "$_json"
     if [ -n "${SVC_RESULT_FILE:-}" ]; then
@@ -437,16 +430,7 @@ mplc4_rc_autostart() {
     return 1
 }
 
-mplc4_process_active() {
-    # Align with status.cgi fast_service_state: comm names first, then vendor
-    # binary patterns. Never trust systemctl ActiveState alone — mplc4.service
-    # is Type=oneshot RemainAfterExit=yes and stays "active (exited)" with no
-    # runtime process (dashboard then shows «<1м»).
-    pgrep -x mplc >/dev/null 2>&1 \
-        || pgrep -x mplc4 >/dev/null 2>&1 \
-        || pgrep -x mplc_monitor >/dev/null 2>&1 \
-        || pgrep -f '[m]plc.*\.bin\|[M]asterPLC\|[m]asterplc' >/dev/null 2>&1
-}
+mplc4_process_active() { mplc_policy_load && sa02m_mplc_runtime_active; }
 
 service_runtime_active() {
     _sid=$1
@@ -901,7 +885,17 @@ EOF
     if flasher_poll_lock_held; then
         _flasher_busy=true
     fi
-    printf '{"ok":true,"flasher_busy":%s,"services":[%s]}\n' "$_flasher_busy" "$parts"
+    _migration=''
+    if [ ! -s "$RESULT_DIR/owned-v1" ] || [ "$(cat "$RESULT_DIR/owned-v1")" != "$(cat /proc/sys/kernel/random/boot_id)" ]; then
+        _migration=',"activation":"pending"'
+        if [ -x /usr/local/libexec/sa02m-runtime-activate ]; then
+            _phase=$(/usr/local/libexec/sa02m-runtime-activate status 2>/dev/null | /usr/bin/python3 -ISB -c 'import json,sys
+d=json.load(sys.stdin)
+print("failed" if d.get("phase") == "failed" else "reboot" if d.get("reason") == "ordinary_reboot_required" else "pending")' 2>/dev/null) || _phase=pending
+            _migration=',"activation":"'"$_phase"'"'
+        fi
+    fi
+    printf '{"ok":true,"flasher_busy":%s,"services":[%s]%s}\n' "$_flasher_busy" "$parts" "$_migration"
 }
 
 validate_id() {
@@ -936,6 +930,135 @@ port_listening() {
     ss -H -ltn "sport = :$1" 2>/dev/null | grep -q ":$1"
 }
 
+mplc_clock() { sa02m_mplc_clock; }
+mplc_budget_begin() { mplc_policy_load && sa02m_mplc_budget_begin; }
+mplc_bounded() { sa02m_mplc_bounded "$@"; }
+
+mplc_policy_load() {
+    MPLC_POLICY_LIB=/usr/local/lib/sa02m-mplc-policy.sh
+    [ -f "$MPLC_POLICY_LIB" ] || return 1
+    # shellcheck disable=SC1090
+    . "$MPLC_POLICY_LIB"
+}
+sa02m_mplc_atomic() { atomic_install_unit "$@"; }
+sa02m_mplc_sc() { sc_run "$@"; }
+
+mplc_observe() {
+    mplc_policy_load || return 1
+    _mplc_observation=$(sa02m_mplc_policy_observe) || return $?
+    _mplc_status=${_mplc_observation%|*}
+    _mplc_result=${_mplc_observation##*|}
+}
+
+mplc_wait_terminal() { sa02m_mplc_wait_terminal "$@"; }
+
+mplc_failed_start_cleanup() {
+    # Native Restart=always is preserved. Cancel the same unit after a failed
+    # attempt so automatic retries cannot outlive this bounded operation.
+    if sa02m_mplc_cancel_start >>"$LOG" 2>&1; then
+        case "$_mplc_status" in
+            terminal\|inactive\|*|terminal\|failed\|*)
+                if ! mplc4_process_active; then
+                    emit_result '{"ok":false,"id":"mplc4","error":"start_failed"}'
+                    return 1
+                fi ;;
+        esac
+    fi
+    emit_result '{"ok":false,"id":"mplc4","error":"mplc_outcome_unknown"}'
+    return 1
+}
+
+mplc_managed_action() {
+    _mplc_action=$1
+    _mplc_quiet=${2:-}
+    [ -n "${MPLC_DEADLINE:-}" ] || mplc_budget_begin || return 1
+    # A board with systemd but without the canonical wrapper needs fullrefresh,
+    # not a retry through an unrelated SysV process tree.
+    if ! unit_exists mplc4.service; then
+        emit_result '{"ok":false,"id":"mplc4","error":"mplc_unit_missing"}'
+        return 1
+    fi
+    if ! sc_run_slow unmask mplc4.service >>"$LOG" 2>&1 || ! sc_run daemon-reload >>"$LOG" 2>&1 || ! mplc_observe; then
+        emit_result '{"ok":false,"id":"mplc4","error":"mplc_timeout_policy"}'
+        return 1
+    fi
+    if [ "$_mplc_action" = start ]; then
+        case "$_mplc_status" in
+            changing\|*)
+                emit_result '{"ok":false,"id":"mplc4","error":"mplc_job_pending"}'
+                return 1 ;;
+        esac
+        if ! sc_run_slow enable mplc4.service >>"$LOG" 2>&1; then
+            emit_result '{"ok":false,"id":"mplc4","error":"enable_failed"}'
+            return 1
+        fi
+        if [ -x /etc/init.d/mplc4 ] && ! mplc_bounded 15 update-rc.d mplc4 defaults >>"$LOG" 2>&1; then
+            emit_result '{"ok":false,"id":"mplc4","error":"enable_failed"}'
+            return 1
+        fi
+    fi
+    # The client can time out before PID1 finishes its 45s + 15s cleanup.
+    # Observe that same job; never issue a direct init.d retry or reset-failed.
+    _mplc_client_rc=0
+    sc_run_slow "$_mplc_action" mplc4.service >>"$LOG" 2>&1 || _mplc_client_rc=$?
+    if [ "$_mplc_action" = start ]; then
+        case "$_mplc_client_rc" in
+            0|124|137) ;;
+            *) mplc_failed_start_cleanup; return 1 ;;
+        esac
+    fi
+    if ! mplc_wait_terminal "$_mplc_action"; then
+        if [ "$_mplc_action" = start ]; then
+            mplc_failed_start_cleanup
+            return 1
+        fi
+        emit_result '{"ok":false,"id":"mplc4","error":"mplc_outcome_unknown"}'
+        return 1
+    fi
+    if [ "$_mplc_action" = start ]; then
+        case "$_mplc_status" in
+            terminal\|active\|enabled|terminal\|active\|enabled-runtime) ;;
+            *) mplc_failed_start_cleanup; return 1 ;;
+        esac
+        if ! mplc4_process_active; then
+            mplc_failed_start_cleanup
+            return 1
+        fi
+    else
+        case "$_mplc_status" in
+            terminal\|inactive\|*|terminal\|failed\|*) ;;
+            *) emit_result '{"ok":false,"id":"mplc4","error":"still_running"}'; return 1 ;;
+        esac
+        if mplc4_process_active; then
+            emit_result '{"ok":false,"id":"mplc4","error":"still_running"}'
+            return 1
+        fi
+        if ! sc_run_slow disable mplc4.service >>"$LOG" 2>&1; then
+            emit_result '{"ok":false,"id":"mplc4","error":"disable_failed"}'
+            return 1
+        fi
+        if [ -x /etc/init.d/mplc4 ] && ! mplc_bounded 15 update-rc.d mplc4 disable >>"$LOG" 2>&1; then
+            emit_result '{"ok":false,"id":"mplc4","error":"disable_failed"}'
+            return 1
+        fi
+        if unit_can_mask mplc4.service; then
+            sc_run mask mplc4.service >>"$LOG" 2>&1 || { emit_result '{"ok":false,"error":"mask_failed","id":"mplc4"}'; return 1; }
+        fi
+        if ! mplc_observe; then
+            emit_result '{"ok":false,"id":"mplc4","error":"mplc_outcome_unknown"}'
+            return 1
+        fi
+        case "$_mplc_status" in
+            terminal\|inactive\|disabled|terminal\|failed\|disabled|terminal\|inactive\|masked|terminal\|failed\|masked) ;;
+            *) emit_result '{"ok":false,"id":"mplc4","error":"disable_failed"}'; return 1 ;;
+        esac
+    fi
+    if [ "$_mplc_quiet" != quiet ]; then
+        emit_result "{\"ok\":true,\"id\":\"mplc4\",\"action\":\"$_mplc_action\"}"
+    fi
+    return 0
+}
+
 cmd_stop() {
     _id=$1
     validate_id "$_id" || { emit_result '{"ok":false,"error":"invalid_id"}'; return 1; }
@@ -945,14 +1068,13 @@ cmd_stop() {
     fi
     _u=$_found_unit
     begin_result "$_id" stop || return 1
+    if [ "$_id" = mplc4 ]; then
+        mplc_managed_action stop
+        return $?
+    fi
     echo "$(date '+%Y-%m-%d %H:%M:%S') sa02m-web-service-ctl: stop ${_id} (${_u})" >>"$LOG" 2>&1
     if [ "$_id" = "codesys" ] && [ -x /etc/init.d/codesyscontrol ]; then
-        initd_run /etc/init.d/codesyscontrol stop >>"$LOG" 2>&1 || true
         codesys_rc_disable
-    fi
-    if [ "$_id" = "mplc4" ] && [ -x /etc/init.d/mplc4 ]; then
-        initd_run /etc/init.d/mplc4 stop >>"$LOG" 2>&1 || true
-        mplc4_rc_disable
     fi
     if [ "$_id" = "alice" ]; then
         alice_sync_client_enabled false
@@ -992,9 +1114,6 @@ cmd_stop() {
         if [ "$_id" = "codesys" ]; then
             codesys_rc_disable
         fi
-        if [ "$_id" = "mplc4" ]; then
-            mplc4_rc_disable
-        fi
     fi
     if ! service_admin_off "$_id" "$_u"; then
         emit_result "$(printf '{"ok":false,"error":"disable_failed","id":"%s"}' "$_id")"
@@ -1026,15 +1145,16 @@ cmd_start() {
     esac
     _u=$_found_unit
     begin_result "$_id" start || return 1
+    if [ "$_id" = mplc4 ]; then
+        mplc_managed_action start
+        return $?
+    fi
     echo "$(date '+%Y-%m-%d %H:%M:%S') sa02m-web-service-ctl: start ${_id} (${_u:-init.d})" >>"$LOG" 2>&1
     # codesys: start = RUNTIME ONLY (kernel-conditional service policy) — no
     # codesys_rc_enable, and no `systemctl enable` on the SysV-generated unit
     # (it shims to `update-rc.d enable`, re-arming the disabled autostart).
     if [ "$_id" = "codesys" ]; then
         codemeter_runtime_start
-    fi
-    if [ "$_id" = "mplc4" ]; then
-        mplc4_rc_enable
     fi
     if [ "$_id" = "alice" ]; then
         alice_sync_client_enabled true
@@ -1053,16 +1173,6 @@ cmd_start() {
         sc_run_slow start "$_u" >>"$LOG" 2>&1 || true
         sc_run daemon-reload >>"$LOG" 2>&1 || true
     fi
-    if [ "$_id" = "codesys" ] && [ -x /etc/init.d/codesyscontrol ]; then
-        if ! codesys_process_active; then
-            initd_run /etc/init.d/codesyscontrol start >>"$LOG" 2>&1 || true
-        fi
-    fi
-    if [ "$_id" = "mplc4" ] && [ -x /etc/init.d/mplc4 ]; then
-        if ! service_runtime_active mplc4 "$_u"; then
-            initd_run /etc/init.d/mplc4 start >>"$LOG" 2>&1 || true
-        fi
-    fi
     if ! service_runtime_active "$_id" "$_u"; then
         emit_result "$(printf '{"ok":false,"error":"start_failed","id":"%s"}' "$_id")"
         return 1
@@ -1074,9 +1184,6 @@ cmd_start() {
         if [ -n "$_u" ]; then
             sc_run_slow enable "$_u" >>"$LOG" 2>&1 || true
             sc_run daemon-reload >>"$LOG" 2>&1 || true
-        fi
-        if [ "$_id" = "mplc4" ]; then
-            mplc4_rc_enable
         fi
     fi
     if [ "$_id" != "codesys" ] && ! service_admin_on "$_id" "$_u"; then
@@ -1097,6 +1204,109 @@ cmd_start() {
 # ═══════════════════════════════════════════════════════════════════════════
 
 # ── CODESYS install (local .deb only) ──────────────────────────────────────
+codesys_vendor_handoff() {
+    [ "${SVC_WORKER_UNIT:-}" = sa02m-svcctl-install-codesys.service ] || return 1
+    svc_worker_verify "$SVC_WORKER_UNIT" "${SA02M_SVC_WORKER_PID:-}" || return 1
+    python3 -I - "$SVC_WORKER_UNIT" <<'PY_CODESYS_HANDOFF'
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+
+group = '/system.slice/' + sys.argv[1]
+
+def runtime_processes():
+    result = {}
+    for path in Path('/proc').iterdir():
+        if not path.name.isdigit():
+            continue
+        try:
+            argv = (path / 'cmdline').read_bytes().split(b'\0')
+            if not any(os.path.basename(arg) == b'codesyscontrol.bin' for arg in argv):
+                continue
+            ticks = (path / 'stat').read_text().rsplit(')', 1)[1].split()[19]
+            groups = {line.split(':', 2)[2] for line in (path / 'cgroup').read_text().splitlines()}
+            result[int(path.name)] = (ticks, groups)
+        except FileNotFoundError:
+            continue
+    return result
+
+try:
+    before = runtime_processes()
+    owned = {pid: value for pid, value in before.items() if group in value[1]}
+    if not owned:
+        sys.exit(0)
+    if len(owned) != 1 or before != owned:
+        raise ValueError('ambiguous or foreign CODESYS runtime; refusing vendor stop')
+    pidfile = Path('/var/run/codesyscontrol.pid')
+    info = pidfile.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_nlink != 1 or info.st_size > 32:
+        raise ValueError('unsafe vendor pidfile')
+    pid = int(pidfile.read_text().strip())
+    if pid not in owned or runtime_processes() != before:
+        raise ValueError('vendor process identity changed before handoff')
+    # This single stop is for the proven postinst process in this worker,
+    # before its first PID1 start. It is never a retry of a manager request.
+    subprocess.run(['timeout', '-k', '5', '45', '/etc/init.d/codesyscontrol', 'stop'],
+                   close_fds=False, check=True, timeout=52)
+    if runtime_processes():
+        raise ValueError('vendor stop did not prove runtime termination')
+    old = Path('/proc') / str(pid) / 'stat'
+    if old.exists() and old.read_text().rsplit(')', 1)[1].split()[19] == owned[pid][0]:
+        raise ValueError('original vendor PID still exists after stop')
+except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    print('CODESYS handoff: ' + str(exc), file=sys.stderr)
+    sys.exit(1)
+PY_CODESYS_HANDOFF
+}
+
+svc_runtime_cgroup_proof() {
+    python3 -I - "$1" "$SC" <<'PY_RUNTIME_CGROUP'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+identity, manager = sys.argv[1:]
+units = {'codesys': 'codesyscontrol.service', 'mplc4': 'mplc4.service', 'node-red': 'nodered.service'}
+try:
+    unit = units[identity]
+    if identity == 'node-red':
+        unit = 'node-red.service'
+        if subprocess.run([manager, 'show', '-p', 'LoadState', '--value', unit], capture_output=True, text=True, timeout=8).stdout.strip() == 'not-found':
+            unit = 'nodered.service'
+    group = subprocess.run([manager, 'show', '--property=ControlGroup', '--value', unit],
+                           capture_output=True, text=True, timeout=8, check=True).stdout.strip()
+    if not group.startswith('/system.slice/'):
+        raise ValueError('missing canonical runtime cgroup')
+    found = 0
+    for process in Path('/proc').iterdir():
+        if not process.name.isdigit():
+            continue
+        try:
+            argv = (process / 'cmdline').read_bytes().split(b'\0')
+            comm = (process / 'comm').read_text().strip()
+            matched = (identity == 'codesys' and any(os.path.basename(a) == b'codesyscontrol.bin' for a in argv) or
+                       identity == 'mplc4' and (comm in {'mplc', 'mplc4', 'mplc_monitor'} or
+                           any(re.fullmatch(rb'mplc[^/]*\.bin|MasterPLC|masterplc', os.path.basename(a)) for a in argv)) or
+                       identity == 'node-red' and (comm == 'node-red' or any(a.endswith(b'/red.js') for a in argv)))
+            if not matched:
+                continue
+            groups = {line.split(':', 2)[2] for line in (process / 'cgroup').read_text().splitlines()}
+            if group not in groups:
+                raise ValueError('runtime outside its canonical PID1 cgroup')
+            found += 1
+        except FileNotFoundError:
+            continue
+    if not found:
+        raise ValueError('runtime process not found')
+except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    print('runtime ownership: ' + str(exc), file=sys.stderr)
+    sys.exit(1)
+PY_RUNTIME_CGROUP
+}
+
 codesys_install() {
     _deb=""
     for _c in /opt/vendor-installers/codesys/codesyscontrol_linuxarm_*_armhf.deb \
@@ -1111,7 +1321,14 @@ codesys_install() {
     fi
     # codemeter-lite is absent in Debian main → --force-depends; demo mode until
     # the license .wbc lands. Hold so `apt-get -f install` never removes it.
-    DEBIAN_FRONTEND=noninteractive dpkg -i --force-depends "$_deb" >>"$LOG" 2>&1 || true
+    if ! DEBIAN_FRONTEND=noninteractive dpkg -i --force-depends "$_deb" >>"$LOG" 2>&1; then
+        emit_result '{"ok":false,"error":"install_failed","id":"codesys"}'
+        return 1
+    fi
+    if ! codesys_vendor_handoff >>"$LOG" 2>&1; then
+        emit_result '{"ok":false,"error":"runtime_cgroup_unknown","id":"codesys"}'
+        return 1
+    fi
     apt-mark hold codesyscontrol >>"$LOG" 2>&1 || true
     _dropin_src=/opt/vendor-installers/codesys/sa02m.conf
     _dropin_dir=/etc/systemd/system/codesyscontrol.service.d
@@ -1147,29 +1364,57 @@ codesys_install() {
 }
 
 # ── MPLC4 install (vendor payload only) ─────────────────────────────────────
+mplc_install_failure() {
+    _mplc_install_error=$1
+    MPLC_DEADLINE=
+    SA02M_MPLC_DEADLINE=
+    if mplc_budget_begin && sa02m_mplc_cancel_start && ! mplc4_process_active; then
+        emit_result "{\"ok\":false,\"error\":\"$_mplc_install_error\",\"id\":\"mplc4\"}"
+    else
+        emit_result '{"ok":false,"error":"mplc_outcome_unknown","id":"mplc4"}'
+    fi
+    return 1
+}
+
 mplc4_install() {
     _src=/opt/vendor-installers/mplc4
+    _unit_src=/opt/sa02m-mplc/systemd
     if [ ! -d "$_src" ] || [ ! -f "$_src/install.sh" ] \
        || [ ! -f "$_src/mplc4.tar.gz" ] || [ ! -f "$_src/nginx.tar.gz" ]; then
         emit_result '{"ok":false,"error":"staging_missing","id":"mplc4"}'
         return 1
     fi
-    (
-        cd "$_src" || exit 1
-        chmod +x ./install.sh 2>/dev/null || true
-        bash ./install.sh --use-systemd --http-port=8082 --enable-log
-    ) >>"$LOG" 2>&1 || true
+    if ! mplc_policy_load || ! sa02m_mplc_policy_install "$_unit_src/mplc4.service" ||
+            ! sa02m_mplc_wrapper_install "$_unit_src/mplc4.service" "$_unit_src/mplc4-native.service" ||
+            ! sc_run daemon-reload >>"$LOG" 2>&1 || ! mplc_observe; then
+        emit_result '{"ok":false,"error":"mplc_timeout_policy","id":"mplc4"}'
+        return 1
+    fi
+    if ! (cd "$_src" && unset SYSTEMCTL_SKIP_REDIRECT &&
+            bash ./install.sh --use-systemd --http-port=8082 --enable-log) >>"$LOG" 2>&1; then
+        mplc_install_failure install_failed
+        return $?
+    fi
+    if ! sa02m_mplc_wrapper_install "$_unit_src/mplc4.service" "$_unit_src/mplc4-native.service" ||
+            ! sc_run daemon-reload >>"$LOG" 2>&1 || ! mplc_observe; then
+        mplc_install_failure mplc_timeout_policy
+        return $?
+    fi
     if [ -f "$_src/mplc_cyntron.so" ] && [ -d /opt/mplc4 ]; then
         install -m 0755 "$_src/mplc_cyntron.so" /opt/mplc4/mplc_cyntron.so >>"$LOG" 2>&1 || true
     fi
     if [ -f "$_src/mplc_protocol_fast_modbus.so" ] && [ -d /opt/mplc4 ]; then
         install -m 0755 "$_src/mplc_protocol_fast_modbus.so" /opt/mplc4/mplc_protocol_fast_modbus.so >>"$LOG" 2>&1 || true
     fi
-    sc_run daemon-reload >>"$LOG" 2>&1 || true
-    sc_run_slow enable mplc4 >>"$LOG" 2>&1 || true
-    sc_run_slow restart mplc4 >>"$LOG" 2>&1 || true
-    sleep 3
-    if port_listening 8082 || service_runtime_active mplc4 mplc4.service; then
+    MPLC_DEADLINE=
+    SA02M_MPLC_DEADLINE=
+    mplc_managed_action stop quiet || return 1
+    MPLC_DEADLINE=
+    SA02M_MPLC_DEADLINE=
+    mplc_managed_action start quiet || return 1
+    MPLC_DEADLINE=
+    SA02M_MPLC_DEADLINE=
+    if service_runtime_active mplc4 mplc4.service; then
         # Payload-version stamp — the same format scripts/09-mplc.sh writes
         # (first dotted version, one line): an equal payload then never re-runs
         # the vendor installer on the next full install.
@@ -1184,475 +1429,35 @@ mplc4_install() {
     return 1
 }
 
-# ── Node-RED: staged payload (preferred) or online ─────────────────────────
-# Pinned release. This is ONE of the pin's homes; the others are
-# scripts/07-nodered.sh, scripts/dev/build-nodered-payload.sh,
-# vendor-src/nodered/package.json and docs/vendor-integrations.md. The quality
-# row `nodered-pin-consistency` fails the build when they disagree.
-NODERED_PIN_VERSION=4.1.13
-NODERED_PIN_MAJOR=4
-# The Node floor. These two constants MIRROR engines.node of the pinned
-# node-red in vendor-src/nodered/package-lock.json (">=18.5" today) and are
-# pinned to it mechanically by the `nodered-pin-consistency` quality row — a
-# lockfile bump that raises the floor (node-red 5 wants >=22.9) fails the build
-# instead of silently leaving a board installing a runtime that cannot boot.
-# They are duplicated here rather than parsed at run time because the lockfile
-# is a build-host artifact: it is never delivered to the device, and this
-# script is POSIX sh with no JSON parser. Minor is carried too — ">=18.5"
-# truncated to major 18 would admit Node 18.0-18.4, which the engine rejects.
-# Below the floor the runtime refuses to boot, so it is a hard stop, not a
-# warning. Node 22 is what the payload ships, not the floor.
-NODERED_NODE_MIN_MAJOR=18
-NODERED_NODE_MIN_MINOR=5
-
-nodered_internet_reachable() {
-    command -v curl >/dev/null 2>&1 || return 1
-    curl -fsS --max-time 15 -I https://registry.npmjs.org/node-red >/dev/null 2>&1
-}
-
-# Staging home. $SA02M_NODERED_DIR is an install-time override for
-# scripts/07-nodered.sh, which resolves the payload from the repo tree
-# ($REPO/vendor/nodered) before /opt/vendor-installers exists. It is NOT
-# reachable from the web: sudoers runs this script under the default
-# env_reset, so no request can set it (threat-model §3 / plan S1).
-nodered_staging_dir() {
-    case "${SA02M_NODERED_DIR:-}" in
-        /*) if [ -d "$SA02M_NODERED_DIR" ]; then printf '%s' "$SA02M_NODERED_DIR"; return 0; fi ;;
-    esac
-    printf '%s' /opt/vendor-installers/nodered
-}
-
-# Every global module root that could hold an installed node-red. The board can
-# carry two: apt's Node owns /usr/lib/node_modules, and a staged Node 22 in
-# /usr/local (the coexistence the device runbook creates) makes `npm root -g`
-# answer /usr/local/lib/node_modules. Checking only one of them is how a
-# cross-major install hides from the guard.
-nodered_global_roots() {
-    _r=$(npm root -g 2>/dev/null)
-    case "$_r" in /*) printf '%s\n' "$_r" ;; esac
-    printf '%s\n' /usr/lib/node_modules /usr/local/lib/node_modules
-}
-
-# Every installed global node-red version, one per line. Exit status is the
-# point here:
-#   0 + version(s) on stdout — installed and readable
-#   1                        — not installed anywhere (clean board)
-#   2                        — a package.json is present but unreadable
-# 2 must never be folded into 1: "I cannot tell what is installed" is not
-# "nothing is installed", and the difference decides whether an irreversible
-# cross-major overwrite proceeds. A pre-release ("5.0.0-beta.1") or a truncated
-# file lands in 2 by construction. Reads package.json and never boots node-red —
-# a runtime whose Node is too old crashes on start, so `node-red --version` is
-# not a safe probe (that parse mis-fire is what left a crash-looping v5 on the
-# bench).
-nodered_installed_version() {
-    _any=1
-    for _root in $(nodered_global_roots); do
-        _pkg="$_root/node-red/package.json"
-        [ -f "$_pkg" ] || continue
-        _v=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([0-9][0-9.]*\)".*/\1/p' "$_pkg" 2>/dev/null | head -n1)
-        if [ -z "$_v" ]; then
-            printf 'nodered: %s exists but no version could be read from it\n' "$_pkg" >>"$LOG" 2>&1
-            return 2
-        fi
-        printf '%s\n' "$_v"
-        _any=0
-    done
-    return "$_any"
-}
-
-# First readable installed version, for reporting. Callers that must DECIDE use
-# nodered_guard_major_upgrade, which weighs every root.
-nodered_installed_version_first() {
-    nodered_installed_version 2>/dev/null | head -n1
-}
-
-# The install REFUSES to overwrite an installed Node-RED across a major.
-# A cross-major upgrade migrates flows and re-encrypts credentials in place and
-# is irreversible without a backup — that is a documented device procedure
-# (docs/deployment.md, "Доставка vendor-payload Node-RED и обновление
-# стека"), not an unattended button.
-# Nothing installed => clean install, exactly as before. Unreadable => REFUSE:
-# this guard protects a field board with no backup, so it fails CLOSED.
-nodered_guard_major_upgrade() {
-    _all=$(nodered_installed_version)
-    case "$?" in
-        1) return 0 ;;   # nothing installed anywhere — clean install, as before
-        2)
-            printf 'nodered: REFUSING to install — a node-red is present but its version cannot be read, so a cross-major overwrite cannot be ruled out. Inspect package.json under %s, or remove the install deliberately ("Удалить" WIPES the flows) before retrying.\n' \
-                "$(nodered_global_roots | tr '\n' ' ')" >>"$LOG" 2>&1
-            emit_result '{"ok":false,"error":"major_upgrade_refused","id":"node-red","installed":"unreadable","target":"'"$NODERED_PIN_VERSION"'"}'
-            return 1
-            ;;
-    esac
-    # EVERY root is weighed, not just the first: a board can carry two global
-    # module roots (apt's /usr/lib and a staged Node's /usr/local/lib), and a
-    # 3.x hiding in the one we did not look at is exactly the install this
-    # guard exists to refuse.
-    _cur=""
-    for _v in $_all; do
-        if [ "${_v%%.*}" != "$NODERED_PIN_MAJOR" ]; then
-            _cur=$_v
-            break
-        fi
-    done
-    [ -n "$_cur" ] || return 0
-    printf 'nodered: REFUSING in-place upgrade %s -> %s (crosses a major).\n' \
-        "$_cur" "$NODERED_PIN_VERSION" >>"$LOG" 2>&1
-    printf 'nodered: what to do instead — back up /home/nodered/.node-red (flows, credentials AND the .config.* dotfiles) off the device, then either re-image the board or run the staged upgrade in docs/deployment.md. "Удалить" in the panel also clears the way, but it WIPES the flows.\n' >>"$LOG" 2>&1
-    emit_result '{"ok":false,"error":"major_upgrade_refused","id":"node-red","installed":"'"$_cur"'","target":"'"$NODERED_PIN_VERSION"'"}'
-    return 1
-}
-
-# uiHost 0.0.0.0 so the panel is reachable by device IP (mirrors 07:114-124).
-nodered_fix_settings() {
-    _h=$1
-    _s="$_h/.node-red/settings.js"
-    _def=/usr/lib/node_modules/node-red/settings.js
-    if [ ! -f "$_s" ] && [ -f "$_def" ]; then
-        cp "$_def" "$_s" 2>>"$LOG" || true
-    fi
-    [ -f "$_s" ] || return 0
-    if grep -qE '^[[:space:]]*uiHost:' "$_s" 2>/dev/null; then
-        sed -i 's/^\([[:space:]]*uiHost:\)[[:space:]]*.*/\1 "0.0.0.0",/' "$_s" 2>>"$LOG" || true
-    elif grep -qE '^[[:space:]]*//[[:space:]]*uiHost:' "$_s" 2>/dev/null; then
-        sed -i 's/^\([[:space:]]*\)\/\/[[:space:]]*uiHost:.*/\1uiHost: "0.0.0.0",/' "$_s" 2>>"$LOG" || true
-    else
-        sed -i '/uiPort:/a\    uiHost: "0.0.0.0",' "$_s" 2>>"$LOG" || true
-    fi
-}
-
-# Flow-level health since $2 (a journalctl --since stamp taken before the
-# restart). Port 1880 being open is a FALSE GREEN: a runtime that came up with
-# every flow stopped for missing node types listens exactly the same, and the
-# panel would show green while the operator's automation is dead.
-#
-# The verdict rests on ONE positive marker, and that is deliberate. In
-# node-red 4.1.13 (@node-red/runtime/lib/flows/index.js) the start path has
-# four early returns — missing node types, unloadable external modules, safe
-# mode, and a saved runtimeFlowState of "stop" — and every one of them returns
-# BEFORE the "started flows" message is logged. So that message is emitted if
-# and only if the flows really started, which makes its ABSENCE the general
-# failure signal and saves us a marker per failure mode.
-#
-# LANGUAGE. The runtime localises this log. Our own unit pins the locale
-# (etc/systemd/system/nodered.service) so a board we installed logs English,
-# but the ONLINE path leaves the official installer's unit in place and a
-# ru-locale board then logs «Запущены потоки» — observed on the bench. Both
-# spellings are therefore matched, taken verbatim from the shipped catalogues
-# (@node-red/runtime/locales/{en-US,ru}/runtime.json, keys
-# nodes.flows.started-flows and nodes.flows.missing-types). HONEST LIMIT: en
-# and ru are the two catalogues this fleet runs; node-red ships eight more
-# (de, es-ES, fr, ja, ko, pt-BR, zh-CN, zh-TW). A HEALTHY board in one of those
-# IS judged wrongly — its start marker matches nothing, so it lands in the
-# "logging but never said started" branch and is reported as a FAILURE. The
-# error is one-directional: never a false success, only a false failure. That
-# is the safe direction, not an absence of error. Pinned by the de/ja fixture
-# in scripts/dev/test-nodered-ctl.sh.
-#
-#   0 = flows started        1 = a named stop condition was logged
-#   2 = no evidence at all (no journalctl, or the unit logged nothing)
-#   3 = the unit is logging but has not said it started — keep polling; at the
-#       end of the poll window this is a FAILURE, not "no evidence"
-nodered_flows_healthy() {
-    _fu=$1
-    _fsince=$2
-    command -v journalctl >/dev/null 2>&1 || return 2
-    _jl=$(journalctl -u "$_fu" --since "$_fsince" --no-pager -n 500 2>/dev/null)
-    [ -n "$_jl" ] || return 2
-    if printf '%s\n' "$_jl" | grep -q 'Started flows\|Запущены потоки'; then
-        return 0
-    fi
-    # Named stop conditions — a precise log line beats waiting out the poll.
-    if printf '%s\n' "$_jl" | grep -q \
-        'Waiting for missing types to be registered\|Ожидание регистрации отсутствующих типов\|Failed to load external modules\|Flows stopped in safe mode\|Потоки остановлены в безопасном режиме\|Stopped flows\|Остановлены потоки\|Error loading credentials\|Ошибка при загрузке учетных данных\|Unsupported version of\|Неподдерживаемая версия'; then
-        return 1
-    fi
-    return 3
-}
-
-# $1 (optional) — extra JSON fields for the success result, each starting with
-# a comma (e.g. ',"node":"v22.23.0"').
-nodered_enable_start() {
-    _extra=${1:-}
-    _unit=""
-    for _u in nodered.service node-red.service; do
-        if unit_exists "$_u" || unit_file_installed "$_u"; then
-            _unit=$_u
-            break
-        fi
-    done
-    if [ -z "$_unit" ]; then
-        emit_result '{"ok":false,"error":"install_failed","id":"node-red"}'
-        return 1
-    fi
-    _since=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
-    sc_run daemon-reload >>"$LOG" 2>&1 || true
-    sc_run_slow enable "$_unit" >>"$LOG" 2>&1 || true
-    sc_run_slow restart "$_unit" >>"$LOG" 2>&1 || true
-    # Node-RED cold start on this SoC is seconds, not milliseconds — poll for
-    # the verdict instead of guessing with a fixed sleep. Bounded at ~45 s; the
-    # panel's poll deadline for install/uninstall is 600 s (app/services.js
-    # `pollMax`; 90 s is the start/stop one), so this sits well inside it.
-    _i=0
-    _verdict=2
-    while [ "$_i" -lt 15 ]; do
-        _i=$((_i + 1))
-        sleep 3
-        nodered_flows_healthy "$_unit" "$_since"
-        _verdict=$?
-        # 0 = started, 1 = a named stop condition: both are final.
-        [ "$_verdict" -le 1 ] && break
-        # 2 = nothing in the journal at all. If there is no journalctl on this
-        # system nothing will ever arrive, so stop waiting once the runtime is
-        # up; otherwise keep polling — the unit may not have logged yet.
-        if [ "$_verdict" -eq 2 ] \
-           && ! command -v journalctl >/dev/null 2>&1 \
-           && port_listening 1880; then
-            break
-        fi
-    done
-    if [ "$_verdict" -eq 0 ]; then
-        emit_result '{"ok":true,"id":"node-red","action":"install","verified":"flows"'"$_extra"'}'
-        return 0
-    fi
-    if [ "$_verdict" -eq 1 ] || [ "$_verdict" -eq 3 ]; then
-        # Verdict 3 = the unit logged for the whole poll window and never said
-        # it started. That is a failure, NOT missing evidence: we could read
-        # the journal, and it did not say the thing that only a real start
-        # says. Reporting it as success is the false green this exists to kill.
-        printf 'nodered: the runtime did not report started flows within the poll window (missing node types / unloadable modules / safe mode / credential error / unsupported Node) — journalctl -u %s\n' "$_unit" >>"$LOG" 2>&1
-        emit_result '{"ok":false,"error":"install_failed","id":"node-red"}'
-        return 1
-    fi
-    if port_listening 1880 || service_runtime_active node-red "$_unit"; then
-        printf 'nodered: no journal for %s — reporting the runtime state only, NOT that the flows run\n' "$_unit" >>"$LOG" 2>&1
-        emit_result '{"ok":true,"id":"node-red","action":"install","verified":"runtime_only"'"$_extra"'}'
-        return 0
-    fi
-    emit_result '{"ok":false,"error":"install_failed","id":"node-red"}'
-    return 1
-}
-
-nodered_ensure_user() {
-    if ! id nodered >/dev/null 2>&1; then
-        useradd -r -m -d /home/nodered -s /usr/sbin/nologin nodered >>"$LOG" 2>&1 || true
-    fi
-    _nr_home=$(getent passwd nodered 2>/dev/null | cut -d: -f6)
-    [ -n "$_nr_home" ] || _nr_home=/home/nodered
-    mkdir -p "$_nr_home/.node-red" 2>/dev/null || true
-}
-
-nodered_install_online() {
-    nodered_guard_major_upgrade || return 1
-    _url="${NODERED_INSTALLER_URL:-https://raw.githubusercontent.com/node-red/linux-installers/master/deb/update-nodejs-and-nodered}"
-    if ! curl -fsS --max-time 15 -I "$_url" >/dev/null 2>&1; then
-        emit_result '{"ok":false,"error":"no_internet","id":"node-red"}'
-        return 1
-    fi
-    nodered_ensure_user
-    # Download then run with bash — no process substitution (this script is
-    # POSIX sh / dash on the device; `bash <(curl…)` is not portable).
-    _tmp=/tmp/sa02m-nodered-install.$$
-    if ! curl -fsSL "$_url" -o "$_tmp" 2>>"$LOG"; then
-        emit_result '{"ok":false,"error":"no_internet","id":"node-red"}'
-        return 1
-    fi
-    # The official installer parses --node22 and --nodered-version=<x> (both
-    # verified in the canonical script), so the pin is requested directly and
-    # the old install-latest-then-downgrade dance is gone. Honesty: that URL is
-    # an UNPINNED `master` script executed as root, and --node22 on armhf goes
-    # through NodeSource, whose armhf index may serve a different 22.x than the
-    # offline payload — the online path is best-effort, the payload is the
-    # deterministic one (docs/vendor-integrations.md).
-    bash "$_tmp" --confirm-root --confirm-install --skip-pi --no-init --node22 \
-        "--nodered-version=$NODERED_PIN_VERSION" \
-        --restart --nodered-user=nodered >>"$LOG" 2>&1 || true
-    rm -f "$_tmp"
-    # Defensive: the installer swallows its own failures behind `|| true`, and a
-    # flag that silently stops being parsed would otherwise leave whatever npm
-    # served. Read the installed package.json — never boot node-red to ask.
-    _got=$(nodered_installed_version_first)
-    if [ -z "$_got" ] || [ "${_got%%.*}" != "$NODERED_PIN_MAJOR" ]; then
-        printf 'nodered: online install did not land the %s pin (installed=%s)\n' \
-            "$NODERED_PIN_VERSION" "${_got:-none}" >>"$LOG" 2>&1
-        emit_result '{"ok":false,"error":"install_failed","id":"node-red"}'
-        return 1
-    fi
-    _nr_home=$(getent passwd nodered 2>/dev/null | cut -d: -f6)
-    [ -n "$_nr_home" ] || _nr_home=/home/nodered
-    nodered_fix_settings "$_nr_home"
-    chown -R nodered:nodered "$_nr_home" 2>/dev/null || true
-    nodered_enable_start ',"version":"'"$_got"'","source":"online"'
-}
-
-# Resolves the staged payload into _nr_src / _nr_tar / _nr_node_tar / _nr_unit.
-# Returns 0 only when BOTH mandatory pieces are present (the node-red tree and
-# the unit) — a half-staged directory is not a payload, and treating it as one
-# is what lets an install "succeed" having done nothing.
-# The payload shape has one home: docs/vendor-integrations.md.
-nodered_payload_resolve() {
-    _nr_src=$(nodered_staging_dir)
-    _nr_tar=""
-    _nr_node_tar=""
-    _nr_unit=""
-    [ -d "$_nr_src" ] || return 1
-    # The Node.js tarball. `node-*.tar.*` ALSO matches node-red-4.1.13.tar.gz —
-    # with only the Node-RED tarball staged on a Node-less board that glob used
-    # to extract the Node-RED tree into /usr/local (--strip-components=1) and
-    # then still fail, having polluted the filesystem. Skip node-red-* here.
-    for _f in "$_nr_src"/node-*-linux-armv7l.tar.* "$_nr_src"/node-*-linux-arm*.tar.* "$_nr_src"/node-*.tar.*; do
-        [ -f "$_f" ] || continue
-        case "${_f##*/}" in node-red-*) continue ;; esac
-        _nr_node_tar=$_f
-        break
-    done
-    # Exactly one supported shape: a single top-level `node-red/` directory with
-    # its dependencies NESTED inside it (node-red/node_modules/…), so nothing is
-    # splattered across the global module dir. The extraction asserts it below.
-    for _f in "$_nr_src"/node-red-*.tar.*; do
-        [ -f "$_f" ] || continue
-        _nr_tar=$_f
-        break
-    done
-    for _f in "$_nr_src/nodered.service" "$_nr_src/node-red.service"; do
-        [ -f "$_f" ] || continue
-        _nr_unit=$_f
-        break
-    done
-    [ -n "$_nr_tar" ] && [ -n "$_nr_unit" ]
-}
-
-# True when the archive holds exactly one top-level entry, `node-red/`.
-# This runs BEFORE a root `tar -x` into /usr/lib, so it is a security check,
-# not a tidiness one: it rejects `../` traversal, absolute-path members, and a
-# mis-built archive that would scatter sibling packages across the global
-# module dir (S4). Because `tar -t` reads the whole index first, a malformed
-# payload costs the board nothing — not even a half-extracted /usr/local.
-# The empty-string mapping is load-bearing: an absolute member (`/etc/passwd`)
-# reduces to the EMPTY first component, and simply dropping empties is how such
-# a member would ride along unnoticed beside a valid `node-red/`.
-nodered_payload_top_level_ok() {
-    _tar=$1
-    _tops=$(tar -tf "$_tar" 2>/dev/null | sed 's#^\./##; s#/.*##; s#^$#<absolute-or-empty>#' | sort -u)
-    [ "$_tops" = "node-red" ] && return 0
-    printf 'nodered: payload %s must hold exactly one top-level entry `node-red/` (found: %s)\n' \
-        "${_tar##*/}" "$(printf '%s' "$_tops" | tr '\n' ' ')" >>"$LOG" 2>&1
-    return 1
-}
-
-# Offline install from the pre-built payload. No npm registry, no compilation.
-nodered_install_offline() {
-    if ! nodered_payload_resolve; then
-        emit_result '{"ok":false,"error":"staging_missing","id":"node-red"}'
-        return 1
-    fi
-    nodered_guard_major_upgrade || return 1
-    if ! nodered_payload_top_level_ok "$_nr_tar"; then
-        emit_result '{"ok":false,"error":"install_failed","id":"node-red"}'
-        return 1
-    fi
-    nodered_ensure_user
-    # Node.js. The staged tarball is extracted when the board has NO node, or
-    # one below node-red's engines floor — otherwise Node-RED would install and
-    # then refuse to boot. A usable-but-older Node (apt's 20 beside the staged
-    # 22) is KEPT and coexists, and the skip is LOGGED and reported: the old
-    # `command -v node` gate reported plain success while installing nothing,
-    # which would make a Node-upgrade step a no-op that looked done.
-    _node_ver=$(node --version 2>/dev/null | sed 's/^v//')
-    _node_major=${_node_ver%%.*}
-    case "$_node_major" in ''|*[!0-9]*) _node_major=0 ;; esac
-    _node_minor=${_node_ver#*.}
-    _node_minor=${_node_minor%%.*}
-    case "$_node_minor" in ''|*[!0-9]*) _node_minor=0 ;; esac
-    # Below the floor = older major, OR the same major with a smaller minor
-    # (the engines range is ">=18.5", so 18.0-18.4 is below it too).
-    _node_too_old=0
-    if [ "$_node_major" -lt "$NODERED_NODE_MIN_MAJOR" ]; then
-        _node_too_old=1
-    elif [ "$_node_major" -eq "$NODERED_NODE_MIN_MAJOR" ] && [ "$_node_minor" -lt "$NODERED_NODE_MIN_MINOR" ]; then
-        _node_too_old=1
-    fi
-    _node_src=kept
-    if [ "$_node_too_old" -eq 1 ]; then
-        if [ -z "$_nr_node_tar" ]; then
-            printf 'nodered: node %s is below the node-red %s floor (engines: >=%s.%s) and no Node tarball is staged in %s\n' \
-                "${_node_ver:-absent}" "$NODERED_PIN_VERSION" "$NODERED_NODE_MIN_MAJOR" "$NODERED_NODE_MIN_MINOR" "$_nr_src" >>"$LOG" 2>&1
-            emit_result '{"ok":false,"error":"staging_missing","id":"node-red"}'
-            return 1
-        fi
-        # --no-same-owner: the archive's uids are the build host's, and this
-        # runs as root — file ownership comes from us, not from the tarball.
-        if ! tar -C /usr/local --strip-components=1 --no-same-owner -xf "$_nr_node_tar" >>"$LOG" 2>&1; then
-            emit_result '{"ok":false,"error":"install_failed","id":"node-red"}'
-            return 1
-        fi
-        _node_src=extracted
-        _node_ver=$(/usr/local/bin/node --version 2>/dev/null | sed 's/^v//')
-    elif [ -n "$_nr_node_tar" ]; then
-        printf 'nodered: keeping node v%s (at or above the node-red %s floor); staged %s NOT extracted — a Node major upgrade is a separate documented device step (docs/deployment.md)\n' \
-            "$_node_ver" "$NODERED_PIN_VERSION" "${_nr_node_tar##*/}" >>"$LOG" 2>&1
-    fi
-    # tar MERGES into an existing directory — it never deletes what the new
-    # tree dropped. An in-place extraction over a live install therefore left a
-    # franken-tree behind (3.x leftovers under a 4.x install) that failed later
-    # as an unattributable runtime error. Stop the unit, then replace wholesale.
-    for _u in nodered.service node-red.service; do
-        if unit_exists "$_u"; then
-            sc_run_slow stop "$_u" >>"$LOG" 2>&1 || true
-        fi
-    done
-    mkdir -p /usr/lib/node_modules 2>/dev/null || true
-    rm -rf /usr/lib/node_modules/node-red 2>>"$LOG" || true
-    if ! tar -C /usr/lib/node_modules --no-same-owner -xf "$_nr_tar" >>"$LOG" 2>&1; then
-        emit_result '{"ok":false,"error":"install_failed","id":"node-red"}'
-        return 1
-    fi
-    if [ ! -f /usr/lib/node_modules/node-red/red.js ]; then
-        printf 'nodered: payload %s extracted without node-red/red.js\n' "${_nr_tar##*/}" >>"$LOG" 2>&1
-        emit_result '{"ok":false,"error":"install_failed","id":"node-red"}'
-        return 1
-    fi
-    ln -sf ../lib/node_modules/node-red/red.js /usr/bin/node-red 2>>"$LOG" || true
-    chmod +x /usr/bin/node-red 2>/dev/null || true
-    _nr_home=$(getent passwd nodered 2>/dev/null | cut -d: -f6)
-    [ -n "$_nr_home" ] || _nr_home=/home/nodered
-    if [ -f "$_nr_src/settings.js" ] && [ ! -f "$_nr_home/.node-red/settings.js" ]; then
-        cp "$_nr_src/settings.js" "$_nr_home/.node-red/settings.js" 2>>"$LOG" || true
-    fi
-    nodered_fix_settings "$_nr_home"
-    chown -R nodered:nodered "$_nr_home" 2>/dev/null || true
-    # The unit is mandatory (nodered_payload_resolve already proved it exists),
-    # so a failed copy is a failed install, not something to swallow. Landed
-    # atomically: a reset mid-copy must never leave a 0-byte (= masked) unit.
-    if ! atomic_install_unit "$_nr_unit" /etc/systemd/system/nodered.service 0644 >>"$LOG" 2>&1; then
-        emit_result '{"ok":false,"error":"install_failed","id":"node-red"}'
-        return 1
-    fi
-    _got=$(nodered_installed_version_first)
-    nodered_enable_start ',"version":"'"${_got:-unknown}"'","source":"offline","node":"'"${_node_ver:-unknown}"'","node_action":"'"$_node_src"'"'
-}
-
-# Payload FIRST: a staged, pre-built payload is a pin, and a pin that loses to
-# whatever the registry serves that day is not a pin. With no payload staged
-# this is byte-for-byte the previous behaviour — online, then the errors below.
+# ── Node-RED: staged payload through the pinned vendor installer ───────────
+# Archive validation, compatibility, activation and rollback have one owner.
 nodered_install() {
-    if nodered_payload_resolve; then
-        nodered_install_offline
-        return $?
-    fi
-    if nodered_internet_reachable; then
-        nodered_install_online
-        return $?
-    fi
-    if [ -d "$(nodered_staging_dir)" ]; then
-        # The directory exists but is not a usable payload — say so precisely
-        # rather than blaming the network.
-        emit_result '{"ok":false,"error":"staging_missing","id":"node-red"}'
+    if [ ! -f /usr/local/lib/sa02m-vendor-install.py ]; then
+        emit_result '{"ok":false,"error":"payload_unavailable","id":"node-red"}'
         return 1
     fi
-    emit_result '{"ok":false,"error":"no_internet","id":"node-red"}'
-    return 1
+    _nr_rc=0
+    _nr_out=$(/usr/bin/python3 -I /usr/local/lib/sa02m-vendor-install.py install node-red --activate 2>>"$LOG") || _nr_rc=$?
+    _nr_result=$(printf '%s' "$_nr_out" | /usr/bin/python3 -I -c '
+import json,re,sys
+try:
+    raw=sys.stdin.read(16385)
+    if len(raw)>16384: raise ValueError("output limit")
+    data=json.loads(raw)
+    if not isinstance(data,dict) or data.get("id")!="node-red": raise ValueError("identity")
+    if sys.argv[1]=="0" and data.get("ok") is True:
+        print(json.dumps(data,separators=(",",":")))
+    elif sys.argv[1]!="0" and data.get("ok") is False and isinstance(data.get("error"),str) and re.fullmatch("[a-z_]{1,80}",data["error"]):
+        print(json.dumps(data,separators=(",",":")))
+    else: raise ValueError("result")
+except (ValueError,TypeError):
+    sys.exit(1)
+' "$_nr_rc") || {
+        emit_result '{"ok":false,"error":"install_failed","id":"node-red"}'
+        return 1
+    }
+    emit_result "$_nr_result"
+    [ "$_nr_rc" -eq 0 ]
 }
 
 # ── CODESYS uninstall (ordering load-bearing; heals the apt poison) ─────────
@@ -1700,11 +1505,14 @@ codesys_uninstall() {
 # ── MPLC4 uninstall (full clean; preserve staging) ──────────────────────────
 mplc4_uninstall() {
     if unit_exists mplc4.service; then
-        sc_run_slow stop mplc4.service >>"$LOG" 2>&1 || true
-        sc_run_slow disable mplc4.service >>"$LOG" 2>&1 || true
-    fi
-    if [ -x /etc/init.d/mplc4 ]; then
-        initd_run /etc/init.d/mplc4 stop >>"$LOG" 2>&1 || true
+        MPLC_DEADLINE=
+        SA02M_MPLC_DEADLINE=
+        mplc_managed_action stop quiet || return 1
+        MPLC_DEADLINE=
+        SA02M_MPLC_DEADLINE=
+    elif mplc4_process_active; then
+        emit_result '{"ok":false,"error":"mplc_outcome_unknown","id":"mplc4"}'
+        return 1
     fi
     if command -v update-rc.d >/dev/null 2>&1; then
         update-rc.d mplc4 remove >>"$LOG" 2>&1 || true
@@ -1800,6 +1608,10 @@ cmd_install() {
         node-red) nodered_install ;;
     esac
     _rc=$?
+    if [ "$_rc" -eq 0 ] && ! svc_runtime_cgroup_proof "$_id" >>"$LOG" 2>&1; then
+        emit_result '{"ok":false,"error":"runtime_cgroup_unknown"}'
+        return 1
+    fi
     [ "$_rc" -eq 0 ] && stack_policy_record "$_id" present
     return $_rc
 }
@@ -1823,6 +1635,95 @@ cmd_uninstall() {
     return $_rc
 }
 
+# Every candidate comes from the fixed catalogue, never request-supplied unit
+# text. Include companion units before any install/start can dispatch their job.
+svc_cache_units() {
+    while IFS='|' read -r _cu_id _cu_label _cu_units; do
+        [ "$_cu_id" = "$1" ] || continue
+        printf '%s\n' "$_cu_units" | tr ',' ' '
+        case "$1" in
+            codesys) printf '%s\n' codemeter.service ;;
+            mplc4) printf '%s\n' nginx.service ;;
+        esac
+        [ -z "${SVC_WORKER_UNIT:-}" ] || printf '%s\n' "$SVC_WORKER_UNIT"
+        return 0
+    done <<CACHE_UNITS
+$SERVICE_DEFS
+CACHE_UNITS
+    return 1
+}
+
+svc_cache_exit() {
+    _cache_exit_rc=$?
+    trap - EXIT
+    if ! svc_cache_finish; then
+        echo 'sa02m-web-service-ctl: cache completion unresolved; operation record retained' >>"$LOG" 2>&1
+        if [ "$_cache_exit_rc" -eq 0 ]; then
+            _cache_exit_rc=1
+            SVC_FINAL_JSON='{"ok":false,"error":"cache_completion_unknown"}'
+        fi
+    fi
+    SVC_DEFER_RESULT=0
+    [ -z "${SVC_FINAL_JSON:-}" ] || emit_result "$SVC_FINAL_JSON"
+    exit "$_cache_exit_rc"
+}
+
+svc_worker_verify() {
+    case "$1" in
+        sa02m-svcctl-install-codesys.service|sa02m-svcctl-uninstall-codesys.service|sa02m-svcctl-install-mplc4.service|sa02m-svcctl-uninstall-mplc4.service|sa02m-svcctl-install-node-red.service|sa02m-svcctl-uninstall-node-red.service) ;;
+        *) return 1 ;;
+    esac
+    [ "$(id -u)" = 0 ] || return 1
+    _worker_main=$(sc_run show --property=MainPID --value "$1") || return 1
+    [ "$_worker_main" = "$2" ] || return 1
+    awk -F: -v u="/system.slice/$1" '$3 == u {found=1} END {exit !found}' "/proc/$$/cgroup"
+}
+
+svc_vendor_admit() {
+    command -v systemd-run >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1 || {
+        emit_result '{"ok":false,"error":"systemd_required"}'; return 1;
+    }
+    _worker_unit="sa02m-svcctl-${ACTION}-${ID}.service"
+    _worker_reply=$(timeout -k 5 600 systemd-run --quiet --wait --pipe --collect \
+        --unit="$_worker_unit" --service-type=exec --uid=root --gid=root \
+        --property=RuntimeMaxSec=570s --property=TimeoutStopSec=15s \
+        --property=KillMode=control-group /bin/sh /usr/local/sbin/sa02m-web-service-ctl.sh \
+        --vendor-worker "$ACTION" "$ID" "$SA02M_SVC_OPERATION_ID" 2>>"$LOG")
+    _worker_rc=$?
+    if [ "$_worker_rc" -ne 0 ]; then
+        # A collected failed unit's disappearance cannot turn its client exit
+        # into success. A precise worker JSON error is preserved when present.
+        case "$_worker_reply" in
+            *'"ok":false'*|*'"ok": false'*) emit_result "$_worker_reply" ;;
+            *) emit_result '{"ok":false,"error":"vendor_worker_failed"}' ;;
+        esac
+        return 1
+    fi
+    case "$_worker_reply" in
+        '{'*'}') emit_result "$_worker_reply" ;;
+        *) emit_result '{"ok":false,"error":"vendor_worker_failed"}'; return 1 ;;
+    esac
+}
+
+SVC_WORKER_UNIT=
+if [ "${1:-}" = --vendor-worker ]; then
+    [ "$#" = 4 ] || { printf '%s\n' '{"ok":false,"error":"invalid_worker"}'; exit 1; }
+    _worker_expected="sa02m-svcctl-${2}-${3}.service"
+    svc_worker_verify "$_worker_expected" "$$" || { printf '%s\n' '{"ok":false,"error":"invalid_worker"}'; exit 1; }
+    SVC_WORKER_UNIT=$_worker_expected
+    SA02M_SVC_WORKER_UNIT=$SVC_WORKER_UNIT
+    SA02M_SVC_WORKER_PID=$$
+    export SA02M_SVC_WORKER_UNIT SA02M_SVC_WORKER_PID
+    unset SYSTEMCTL_SKIP_REDIRECT
+    set -- "$2" "$3" "$4"
+elif [ -n "${SA02M_SVC_WORKER_UNIT:-}" ]; then
+    # The coordinator child must still be in the same PID1-owned cgroup and
+    # carry the real cache OFD. Environment text alone grants no internal mode.
+    svc_worker_verify "$SA02M_SVC_WORKER_UNIT" "${SA02M_SVC_WORKER_PID:-}" &&
+        svc_cache_state verify >/dev/null || { printf '%s\n' '{"ok":false,"error":"invalid_worker"}'; exit 1; }
+    SVC_WORKER_UNIT=$SA02M_SVC_WORKER_UNIT
+fi
+
 ACTION=${1:-}
 ID=${2:-}
 SA02M_SVC_OPERATION_ID=${3:-${SA02M_SVC_OPERATION_ID:-}}
@@ -1837,11 +1738,35 @@ case "$ACTION" in
     start|stop|install|uninstall)
         validate_id "$ID" || { printf '{"ok":false,"error":"invalid_id"}\n'; exit 1; }
         service_id_known "$ID" || { emit_result '{"ok":false,"error":"unknown_service"}'; exit 1; }
+        if [ ! -f "$RESULT_DIR/owned-v1" ] || [ "$(cat "$RESULT_DIR/owned-v1")" != "$(cat /proc/sys/kernel/random/boot_id)" ]; then
+            SVC_RESULT_FILE="${RESULT_DIR}/${ID}.json"
+            emit_result '{"ok":false,"error":"migration_required"}'
+            exit 1
+        fi
+        case "$ACTION" in
+            install|uninstall)
+                svc_is_installable "$ID" || { emit_result '{"ok":false,"error":"not_installable"}'; exit 1; }
+                if [ -z "$SVC_WORKER_UNIT" ]; then
+                    svc_vendor_admit
+                    exit $?
+                fi ;;
+        esac
+        case "$ID" in
+            mplc4|codesys)
+                [ -d /run/systemd/system ] || { emit_result '{"ok":false,"error":"systemd_required"}'; exit 1; } ;;
+        esac
+        case "$ACTION:$ID" in
+            start:mplc4|stop:mplc4)
+                mplc_budget_begin || { emit_result '{"ok":false,"error":"mplc_budget_unavailable"}'; exit 1; } ;;
+        esac
         begin_result "$ID" "$ACTION" || exit 1
-        # A cached `list` must not outlive a change of service state: drop it
-        # now and again whenever this process ends (svc_list_cache_invalidate).
-        svc_list_cache_invalidate
-        trap 'svc_list_cache_invalidate' EXIT
+        _cache_units=$(svc_cache_units "$ID") || exit 1
+        if ! svc_cache_begin "$_cache_units"; then
+            emit_result '{"ok":false,"error":"cache_registration_failed"}'
+            exit 1
+        fi
+        SVC_DEFER_RESULT=1
+        trap 'svc_cache_exit' EXIT
         ;;
 esac
 

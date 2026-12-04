@@ -28,7 +28,7 @@ if ! dpkg -s python3 >/dev/null 2>&1; then
 fi
 python3 -c "import paho.mqtt" 2>/dev/null || sa02m_pkg_install_tier optional python3-paho-mqtt
 python3 -c "import yaml"      2>/dev/null || sa02m_pkg_install_tier optional python3-yaml
-sa02m_pip_install socketio "python-socketio[client]"
+sa02m_pkg_install_tier optional python3-socketio
 
 # ── Shared Carel package, BEFORE the Alice tree that imports it ────────────
 # The catalogue and the converters read the cloud fan vocabulary from
@@ -41,13 +41,11 @@ sa02m_install_carel_pkg "$BASE_DIR"
 sa02m_install_spodes_pkg "$BASE_DIR"
 
 # ── Package tree ───────────────────────────────────────────────────────────
-install -d -m 0755 -o root -g root "$INSTALL_DIR"
 log INFO "Копирую $OPT_SRC → $INSTALL_DIR"
-rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' --exclude 'tests' \
-    "$OPT_SRC/" "$INSTALL_DIR/"
+sa02m_rsync_code_tree "$OPT_SRC" "$INSTALL_DIR" --exclude 'tests'
 # Keep tests on device for optional host-like checks
 if [ -d "$OPT_SRC/tests" ]; then
-    rsync -a --delete --exclude '__pycache__' "$OPT_SRC/tests/" "$INSTALL_DIR/tests/"
+    sa02m_rsync_code_tree "$OPT_SRC/tests" "$INSTALL_DIR/tests"
 fi
 
 # ── Runtime dirs ───────────────────────────────────────────────────────────

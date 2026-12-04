@@ -55,6 +55,13 @@ SBIN_SRC="$REPO_ROOT/usr/local/sbin"
 # tools/debian-rootfs/pack-sa02m-image.sh cannot drift apart.
 UBOOT_PY="$SCRIPT_DIR/uboot-script.py"
 
+sanitize_network_identity() {
+    python3 "$SCRIPT_DIR/sanitize-network-identity.py" --root "$1" --apply \
+        || die "network identity sanitation failed"
+    python3 "$SCRIPT_DIR/sanitize-network-identity.py" --root "$1" --check \
+        || die "network identity guard failed"
+}
+
 build_bootscr() {
     local out=$1
     local cmd_src default_src norm
@@ -363,6 +370,12 @@ fi
 [ -b "$rootpart" ] || die "no p2 on $loop"
 mount "$rootpart" "$mnt" || die "mount $rootpart failed"
 log "mounted $rootpart -> $mnt"
+# Verify the complete commissioning allowlist before changing this image.
+python3 -I -B "$SCRIPT_DIR/sanitize-bench-staging.py" --root "$mnt" --device "$rootpart" --image "$IMG" --apply \
+    || die "offline bench sanitation failed"
+python3 -I -B "$SCRIPT_DIR/sanitize-bench-staging.py" --root "$mnt" --device "$rootpart" --image "$IMG" --check \
+    || die "commissioning residues remain in the offline copy"
+
 
 [ -b "$bootpart" ] || die "no p1 on $loop"
 if command -v fsck.vfat >/dev/null 2>&1; then
@@ -519,7 +532,14 @@ log "wipe Home Connect sign-in in image"
 wipe_homeconnect_identity "$mnt"
 wipe_agent_api_identity "$mnt"
 assert_homeconnect_identity_clean "$mnt"
+sanitize_network_identity "$mnt"
 log "image identity: clean"
+
+# Mandatory also for donor captures, independently of the rootfs builder.
+bash "$SBIN_SRC/sa02m-rootfs-policy.sh" offline "$mnt" "$rootpart" \
+    || die "offline rootfs policy failed"
+bash "$SBIN_SRC/sa02m-rootfs-policy.sh" check "$mnt" "$rootpart" \
+    || die "offline rootfs policy verification failed"
 
 sync
 log "OK: first-boot patch applied to $(basename "$IMG")"

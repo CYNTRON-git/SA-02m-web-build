@@ -34,7 +34,7 @@
 # copies of HEAD): S1/S2 (5 builds, answers waited), S6 (no window in the
 # dispatch), L1-L7, B1/B2 (telemetry read as the bridge), P1-P2 (awk reached).
 #
-# Run: bash scripts/dev/test-status-cache.sh   (bash, sh, python3, flock)
+# Run: sudo -n bash scripts/dev/test-status-cache.sh   (Linux, python3, flock)
 # ═══════════════════════════════════════════════════════════════════════════
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
@@ -49,6 +49,7 @@ PY=""
 for p in python3 python; do command -v "$p" >/dev/null 2>&1 && "$p" -c 'import json' >/dev/null 2>&1 && { PY=$p; break; }; done
 [ -n "$PY" ] || { echo "FAIL  no python interpreter"; exit 1; }
 
+[ "$(id -u)" = 0 ] || { echo "FAIL  service-cache publisher fixtures require root; run with sudo -n"; exit 1; }
 T=$(mktemp -d) || exit 1
 cleanup() { [ -n "${SLEEPER:-}" ] && kill "$SLEEPER" 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT
@@ -177,6 +178,13 @@ svc_state_of() {  # prints "<state> <sudo calls>"
 svc_state_of_plain() { svc_state_of | tr -d '\r' | tr '\n' ' '; }
 printf '%s\n' "$LIST_JSON" > "$T/svc/list.json"
 r=$(svc_state_of_plain)
+if [ "$r" = "inactive 1 " ]; then
+    ok "an unowned legacy cache cannot override current service discovery"
+else
+    bad "unowned legacy cache served: $r"
+fi
+cat /proc/sys/kernel/random/boot_id > "$T/svc/owned-v1"
+r=$(svc_state_of_plain)
 if [ "$r" = "active 0 " ]; then
     ok "L1 status.cgi reads a list.json younger than 10 s without sudo (mosquitto=active, 0 sudo calls)"
 else
@@ -223,17 +231,17 @@ else
     bad "L5 a hung helper did not end in the timeout answer: $body"
 fi
 
-# L6-L8: the helper publishes and invalidates.
+# L6-L8: execute the private module now sourced by the shipped helper.
+mkdir -m 0755 "$T/res"
 {
-    grep -E '^RESULT_DIR=|^SVC_LIST_(CACHE|GEN|LOCK)=' "$CTL"
-    for fn in svc_list_gen_read svc_list_cache_invalidate svc_list_publish; do
-        awk -v fn="$fn" '$0 ~ "^" fn "\\(\\) \\{" {f=1} f{print} f&&/^\}/{exit}' "$CTL"
-    done
+    grep -E '^RESULT_DIR=' "$CTL"
+    cat usr/local/lib/sa02m-service-cache.sh
 } > "$T/svclist.sh"
 sed -i "s|^RESULT_DIR=.*|RESULT_DIR=$T/res|" "$T/svclist.sh"
 if ! grep -q '^svc_list_publish() {' "$T/svclist.sh" || ! grep -q '^svc_list_cache_invalidate() {' "$T/svclist.sh"; then
     bad "L6 svc_list_publish / svc_list_cache_invalidate not found in $CTL"
 else
+    sh -c '. "$1"; svc_cache_state open-epoch' _ "$T/svclist.sh" || { bad "L6 could not open a root-owned cache epoch"; exit 1; }
     out=$(LJ=$LIST_JSON sh -c '. "$1"; cmd_list() { printf "%s\n" "$LJ"; }; svc_list_publish' _ "$T/svclist.sh")
     if [ "$out" = "$LIST_JSON" ] && [ "$(cat "$T/res/list.json" 2>/dev/null)" = "$LIST_JSON" ]; then
         ok "L6 \`list\` prints cmd_list's answer unchanged and publishes the same bytes"
@@ -253,7 +261,7 @@ else
         bad "L7 invalidate: list.json present=$([ -e "$T/res/list.json" ] && echo yes || echo no) gen=$(cat "$T/res/list.gen" 2>/dev/null)"
     fi
     out=$(LJ=$LIST_JSON sh -c '. "$1"; cmd_list() { svc_list_cache_invalidate; printf "%s\n" "$LJ"; }; svc_list_publish' _ "$T/svclist.sh")
-    if [ "$out" = "$LIST_JSON" ] && [ ! -e "$T/res/list.json" ]; then
+    if [ "$out" = "$LIST_JSON" ] && [ ! -e "$T/res/list.json" ] && [ "$(cat "$T/res/list.gen")" = 2 ]; then
         ok "L8 a list built across a mutation is printed but NOT published"
     else
         bad "L8 a list built across a mutation was published (stale state for 10 s)"
@@ -263,8 +271,9 @@ ctltext=$(stripped_text "$CTL")
 l9=0
 [[ "$ctltext" =~ list\)[[:space:]]*svc_list_publish ]] || { l9=1; bad "L9 the dispatcher's list) branch does not call svc_list_publish"; }
 text_has "$ctltext" 'begin_result "$ID" "$ACTION" || exit 1' || { l9=1; bad "L9 the mutation case changed shape (begin_result line not found)"; }
-text_has "$ctltext" "        svc_list_cache_invalidate" || { l9=1; bad "L9 the mutation case does not call svc_list_cache_invalidate"; }
-text_has "$ctltext" "trap 'svc_list_cache_invalidate' EXIT" || { l9=1; bad "L9 no EXIT trap drops the cache after the mutation"; }
+text_has "$ctltext" 'svc_cache_begin "$_cache_units"' || { l9=1; bad "L9 mutation does not register its private lease"; }
+text_has "$ctltext" "trap 'svc_cache_exit' EXIT" || { l9=1; bad "L9 missing lease finalization trap"; }
+text_has "$ctltext" 'svc_cache_finish' || { l9=1; bad "L9 missing lease finalization"; }
 [ "$l9" -eq 0 ] && ok "L9 the dispatcher publishes on list and invalidates before and after every mutation"
 
 # ═══ B / P. process probes ════════════════════════════════════════════════
@@ -325,7 +334,7 @@ else
 fi
 
 # CPU sampler: execute the shipped functions; the Python harness owns only fixtures.
-if "$PY" - "$SRC" <<'CPU_TESTS'
+if "$PY" -B - "$SRC" <<'CPU_TESTS'
 import importlib.util
 import json
 import os
