@@ -328,6 +328,10 @@ systemctl daemon-reload
 sa02m_svc_apply "$UNIT" app off
 
 # ── Privileged CGI helper + sudoers (before the CGI that calls them) ───────
+sa02m_atomic_install -m 0644 -o root -g root \
+    "$BASE_DIR/etc/systemd/system/sa02m-optional-transition-recover@.service" /etc/systemd/system/sa02m-optional-transition-recover@.service
+sa02m_atomic_install -m 0755 -o root -g root \
+    "$BASE_DIR/usr/local/sbin/sa02m-optional-transition.py" /usr/local/sbin/sa02m-optional-transition.py
 sa02m_atomic_install -m 0755 -o root -g root \
     "$BASE_DIR/usr/local/sbin/sa02m-homekit-web-trigger.sh" \
     /usr/local/sbin/sa02m-homekit-web-trigger.sh

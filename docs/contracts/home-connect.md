@@ -369,13 +369,16 @@ vendor_preset` (bool), `appliances, appliances_connected, appliance_list`
 | `missing_client_id` | `link` без Client ID |
 | `already_linked` | `link` при действующем входе (сначала `unlink`) |
 | `conf_write_failed` | запись конфига не удалась (+ `message`) |
+| `full_update_required` | для переключения требуется полное обновление установленного модуля |
 
 Транспорт — всегда HTTP 200 (идиом проекта), `Cache-Control: no-store`,
 `X-Content-Type-Options: nosniff`. Толчок хелпера — `timeout 11 sudo -n
 /usr/local/sbin/sa02m-homeconnect-web-trigger.sh <глагол>`; бюджет 8 с + 11 с <
-20 с `fastcgi_read_timeout` nginx. Если толчок случился, к ответу добавляется
+20 с `fastcgi_read_timeout` nginx. Для синхронных команд к ответу добавляется
 `"trigger":"ok"|"failed"|"timeout"` и, если хелпер назвал код ошибки из
 `[a-z_]`, `"trigger_error":"<код>"` (текст хелпера не эхом).
+
+Включение и выключение передаются отдельному заданию systemd. Ответ `trigger=queued` подтверждает приём команды. Поле `transition` в последующих ответах статуса показывает выполнение (`working`), подтверждённый результат (`done`), возврат после отказа (`failed`) или ошибку восстановления (`restore_failed`). Во время переключения настройки защищены общей блокировкой. После прерывания до подтверждения результата обработчик systemd использует сохранённый журнал для сверки конфигурации и службы. При повторной загрузке он восстанавливает незавершённый переход.
 
 **Коды самого CGI** (до диспетчера или вместо него; сверяются с литералами
 `www/network_config/cgi-bin/sa02m_homeconnect_api.cgi` строкой
@@ -383,6 +386,9 @@ vendor_preset` (bool), `appliances, appliances_connected, appliance_list`
 
 | Код CGI | Когда |
 |---|---|
+| `full_update_required` | установлен прежний диспетчер переключения; требуется полное обновление модуля |
+| `busy` | другое действие изменяет настройки службы |
+| `transition_unavailable` | диспетчер systemd не подтвердил приём команды |
 | `unauthorized` | нет живой сессии — ответ до любой работы, до чтения CSRF |
 | `csrf` (+ `error_code: "E_CSRF"`, `reason`) | POST без верного `X-SA02M-CSRF` (`docs/decisions/selective-csrf-policy.md`) |
 | `method_not_allowed` | метод не `GET`/`POST` |
@@ -397,7 +403,7 @@ vendor_preset` (bool), `appliances, appliances_connected, appliance_list`
 
 | Глагол | Действие |
 |---|---|
-| `enable` | `unmask` + `enable` + `restart` юнита |
+| `enable` | Задание systemd приводит конфигурацию к включённой, снимает маску и выполняет `enable` и `start` |
 | `disable` | `stop` + `disable` (демон, остановленный при выключенном конфиге, сам удаляет свои топики и `inventory.json`) |
 | `restart` | `restart`, только если модуль включён |
 | `unlink` | `stop` → удалить `tokens.json` и хвосты `.hc-*.tmp` → `start`, если включён. **`budget.json` и `appliances.json` остаются**: первый — §7, второй нужен перезапущенному демону, чтобы удалить retained-топики приборов отвязанного аккаунта |

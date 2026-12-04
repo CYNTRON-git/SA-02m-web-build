@@ -474,11 +474,13 @@ reset-pairing`) или пустая строка; код выхода 0 всег
 | `POST {"action":"set_port","port":<целое или строка цифр>}` | `{"ok":true,"action":"set_port","status":{…}}` | `restart`, только если мост включён |
 | `POST {"action":"reset_pairing"}` | `{"ok":true,"action":"reset_pairing","status":{…}}` | `reset-pairing` (конфиг не пишется) |
 
-`enable`/`disable`/`set_*` пишут `/etc/sa02m-homekit/sa02m-homekit.conf`
+Переход systemd для `enable`/`disable` и диспетчер для `set_*` пишут `/etc/sa02m-homekit/sa02m-homekit.conf`
 атомарно (владелец и режим файла сохраняются: конфиг пишут и CGI, и root из
-каталога служб). Если толчок хелпера случился, к ответу добавляется
+каталога служб). Для синхронных команд хелпера к ответу добавляется
 `"trigger":"ok"|"failed"|"timeout"` и, если хелпер назвал код ошибки из
 `[a-z_]`, `"trigger_error":"<код>"` (текст хелпера не эхом).
+
+Включение и выключение передаются отдельному заданию systemd. Ответ `trigger=queued` подтверждает приём команды. Поле `transition` в последующих ответах статуса показывает выполнение (`working`), подтверждённый результат (`done`), возврат после отказа (`failed`) или ошибку восстановления (`restore_failed`). Во время переключения настройки защищены общей блокировкой. После прерывания до подтверждения результата обработчик systemd использует сохранённый журнал для сверки конфигурации и службы. При повторной загрузке он восстанавливает незавершённый переход.
 
 **Объект статуса** (`GET`/`status`, и поле `status` мутаций): `ok, state,
 reason, message, enabled, interface, address, port, bridge_name, paired
@@ -507,6 +509,9 @@ forbidden_ports, version, ts`. `address`, `pairings`, `accessories`,
 | `invalid_interface` | диспетчер | не `eth0`/`eth1` |
 | `invalid_port` | диспетчер | вне `1024–65535`, занят службой платы, не целое |
 | `conf_write_failed` (+ `message`) | диспетчер | запись конфига не удалась |
+| `busy` | CGI | другое действие изменяет настройки службы |
+| `transition_unavailable` | CGI | systemd не подтвердил приём команды |
+| `full_update_required` | CGI, диспетчер | для переключения требуется полное обновление установленного модуля |
 
 ## 12. Привилегированный хелпер
 
@@ -519,7 +524,7 @@ forbidden_ports, version, ts`. `address`, `pairings`, `accessories`,
 
 | Глагол | Действие |
 |---|---|
-| `enable` | `unmask` + `enable` + `restart` юнита |
+| `enable` | Задание systemd приводит конфигурацию к включённой, снимает маску и выполняет `enable` и `start` |
 | `disable` | `stop` + `disable`; удалить `setup.json`; записать запасной статус `disabled`, только если файла нет или он старше вызова (свежий статус демона не затирается) |
 | `restart` | `restart`, только если в конфиге `enabled = true`; иначе `"applied":"skipped"` |
 | `reset-pairing` | `stop` → удалить хранилище пар (§14) — только когда юнит полностью `inactive`/`failed` → `start`, если мост включён |

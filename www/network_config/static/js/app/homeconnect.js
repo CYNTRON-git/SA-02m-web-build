@@ -58,6 +58,8 @@ const HOMECONNECT_ERROR_MAP = {
   not_enabled: 'Сначала включите Home Connect',
   missing_client_id: 'Сначала сохраните Client ID',
   already_linked: 'Аккаунт уже подключён',
+  full_update_required: 'Нужна полная установка (install.sh)',
+  transition_unavailable: 'Не удалось передать команду службе',
   not_installed: 'Home Connect не установлен — нужна полная установка (install.sh)',
   conf_write_failed: 'Не удалось сохранить настройки',
   homeconnect_api_failed: 'Нет ответа от платы',
@@ -592,6 +594,9 @@ function hcRenderAppliances(d) {
 
 // The standing explanation for the current state (null = none).
 function hcStateLine(d) {
+  if (d.transition === 'working') return [uiT('Выполняется переключение службы'), null];
+  if (d.transition === 'failed') return [uiT('Не удалось переключить службу'), false];
+  if (d.transition === 'restore_failed') return [uiT('Не удалось восстановить состояние службы'), false];
   const st = d.state;
   const r = d.reason || '';
   const until = hcClock(d.rate_limited_until);
@@ -802,6 +807,8 @@ async function hcMutate(body, okText) {
   }
   if (d.trigger === 'failed' || d.trigger === 'timeout') {
     hcNotice(uiT('Сохранено, служба не ответила'), false);
+  } else if (d.trigger === 'queued') {
+    hcNotice(uiT('Команда принята'), true);
   } else if (okText) {
     hcNotice(okText, true);
   }
