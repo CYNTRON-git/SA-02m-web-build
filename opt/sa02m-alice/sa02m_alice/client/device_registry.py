@@ -239,7 +239,7 @@ class DeviceRegistry:
         out = []
         cloud = self._profile == C.PROFILE_CLOUD
         for item in dev.get(key, []) or []:
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or item.get("type") == models.VIDEO_STREAM:
                 continue
             if not cloud and item.get("cloud_only") is True:
                 continue
@@ -484,7 +484,7 @@ class DeviceRegistry:
                 out.append(
                     (
                         did,
-                        copy.deepcopy(dev),
+                        copy.deepcopy({k: v for k, v in dev.items() if k != "video_stream_url"}),
                         copy.deepcopy(self._items(dev, "capabilities")),
                         copy.deepcopy(self._items(dev, "properties")),
                     )
@@ -543,6 +543,9 @@ class DeviceRegistry:
                     if cloud and item.get("writable") is False:
                         block["writable"] = False
                     caps.append(block)
+                if not cloud and models.video_source(dev):
+                    caps.append({"type": models.VIDEO_STREAM, "retrievable": False, "reportable": False,
+                                 "parameters": {"protocols": ["hls"]}})
                 props = []
                 for item in self._items(dev, "properties"):
                     block = {
@@ -553,6 +556,8 @@ class DeviceRegistry:
                     if item.get("parameters"):
                         block["parameters"] = item["parameters"]
                     props.append(block)
+                if not cloud and dev.get("type") == "devices.types.camera" and not (caps or props):
+                    continue
                 stored_type = dev.get("type") or "devices.types.other"
                 # Cloud keeps the catalog id. Yandex discovery only documents
                 # the official set, so an extended type is sent as its mapped id.
@@ -803,6 +808,20 @@ class DeviceRegistry:
                     ctype = str(cap.get("type") or "")
                     requested = cap.get("state") if isinstance(cap.get("state"), dict) else {}
                     instance = action_instance(ctype, requested)
+                    if ctype == models.VIDEO_STREAM:
+                        url = None
+                        if self._profile == C.PROFILE_YANDEX and dev.get("alice_visible", True) is True:
+                            url = models.video_source(dev)
+                        value = requested.get("value")
+                        protocols = value.get("protocols") if isinstance(value, dict) else None
+                        result = {"type": ctype, "state": {"instance": instance}}
+                        if url and instance == "get_stream" and isinstance(protocols, list) and "hls" in protocols:
+                            result["state"]["value"] = {"stream_url": url, "protocol": "hls"}
+                            result["status"] = C.STATUS_DONE
+                        else:
+                            result.update(status=C.STATUS_ERROR, error_code=C.ERR_INVALID_ACTION)
+                        cap_results.append(result)
+                        continue
                     local = capability_values.select(dev.get("capabilities") or [], ctype, instance)
                     if not local:
                         cap_results.append(

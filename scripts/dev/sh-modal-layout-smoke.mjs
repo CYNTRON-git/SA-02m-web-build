@@ -1152,6 +1152,11 @@ async function runPhase3Editor(browser, base, theme, vp) {
     if (/format=inventory/.test(url)) {
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(P3_INVENTORY) });
     }
+    const camera = saved.filter(d => d.name === 'Camera HIL').at(-1);
+    if (camera && /sa02m_alice_api\.cgi/.test(url)) {
+      return r.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({
+        ...ALICE, devices: {rooms: ROOMS, devices: [...DEVICES, {...camera, id: 'camera-hil'}]}})});
+    }
     if (/sa02m_alice_api\.cgi/.test(url) && saved.some(d => d.name.startsWith('triac_'))) {
       const extras = saved.filter(d => d.name.startsWith('triac_')).map(d => ({...d, id: d.name}));
       return r.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({...ALICE, devices: {rooms: ROOMS, devices: [...DEVICES, ...extras]}})});
@@ -1292,6 +1297,27 @@ async function runPhase3Editor(browser, base, theme, vp) {
     const kind = await kindOf(1);
     check(kind === (instance === 'fan_speed' ? 'triac_fan' : 'triac_brightness'), `${tag}: ${preset} retains its scale on edit`);
   }
+
+  await page.evaluate(() => window.shCancelEdit());
+  await page.selectOption('#sh-dev-type', 'devices.types.camera');
+  check(await page.locator('#sh-video-url').isVisible(), tag + ': the camera accepts an optional HLS source');
+  await page.fill('#sh-dev-name', 'Camera HIL');
+  const playlist = 'https://media.example.org/test-pattern/index.m3u8?v=2';
+  await page.fill('#sh-video-url', playlist + '&token=private');
+  const beforeCamera = saved.length;
+  await page.click('#sh-dev-save');
+  check(saved.length === beforeCamera && await page.locator('#sh-dev-bind-msg, #sh-bind-msg').first().textContent()
+    .then(t => t.includes('HTTPS')), tag + ': an unsupported source query is explained');
+  await page.fill('#sh-video-url', playlist);
+  await page.click('#sh-dev-save');
+  check(await waitSave(beforeCamera + 1) && saved.at(-1).video_stream_url === playlist
+    && !saved.at(-1).properties.length, tag + ': a stream-only camera submits without an invented MQTT channel');
+  await page.locator('.sh-dev-row[data-id="camera-hil"] [data-act=edit]').click();
+  check(await page.locator('#sh-video-url').inputValue() === playlist, tag + ': reopening retains the URL');
+  await page.fill('#sh-video-url', '');
+  await page.click('#sh-dev-save');
+  check(await waitSave(beforeCamera + 2) && !Object.hasOwn(saved.at(-1), 'video_stream_url'),
+    tag + ': clearing removes the source from the saved camera');
 
   check(errors.length === 0, `${tag}: no page errors (${errors.join(' | ')})`);
   await ctx.close();

@@ -17,6 +17,9 @@
   const DICT = {
     // DTV configuration policy and presentation.
     'Системные': 'System channels',
+    "Публичный HLS-поток для Алисы": "Public HLS stream for Alice",
+    "Необязательно. Готовый HTTPS-плейлист без паролей и токенов. Допустима числовая версия ?v=1.": "Optional. A ready-to-play HTTPS playlist without passwords or tokens. A numeric version such as ?v=1 is supported.",
+    "Укажите публичный HTTPS-плейлист без реквизитов доступа. Из параметров допустимы v или version с числовой версией.": "Enter a public HTTPS playlist without credentials. Only v or version with a numeric version is accepted.",
     "Поддерживаемые датчики": "Supported sensors",
     "Выбор датчиков автоматический. Изменение флажка задаст ручной выбор из полного списка ниже.": "Sensors are selected automatically. Changing a checkbox sets a manual selection from the complete list below.",
     "Опрос всех поддерживаемых датчиков": "Poll all supported sensors",

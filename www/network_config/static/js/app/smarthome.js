@@ -960,7 +960,7 @@ function shRowsChange(e) {
 
 // Read the rows back at save time — the DOM is the state, so there is no
 // parallel array to fall out of sync with it.
-function shCollectRows() {
+function shCollectRows(allowStreamOnly) {
   const host = shRowsHost();
   const out = [];
   const seen = {};
@@ -973,6 +973,7 @@ function shCollectRows() {
     const topicSel = row.querySelector('.sh-row-topic');
     const kind = (kindSel && kindSel.value) || '';
     const topic = (topicSel && topicSel.value) || '';
+    if (!topic && allowStreamOnly && nodes.length === 1 && !row._shRawItem && !row._shTouched) continue;
     if (!topic) return { rows: [], error: uiT('Укажите MQTT-топик для каждого показания') };
     if (!shAcceptsChannel(row, shTopicMeta[topic])) return { rows: [], error: uiT('Только чтение') + ' · ' + topic };
     const pair = shRowPair(kind, row._shRawItem);
@@ -989,7 +990,7 @@ function shCollectRows() {
       origKind: row._shOrigKind,
     });
   }
-  if (!out.length) return { rows: [], error: uiT('Нужно хотя бы одно показание') };
+  if (!out.length && !allowStreamOnly) return { rows: [], error: uiT('Нужно хотя бы одно показание') };
   return { rows: out, error: null };
 }
 
@@ -1476,6 +1477,8 @@ function shRenderPreview() {
 // type until the operator picks one by hand.
 function shSyncTypeUi() {
   const type = shCurrentDtype();
+  const streamField = $('sh-video-field');
+  if (streamField) streamField.hidden = type !== 'devices.types.camera';
   const field = $('sh-icon-field');
   const onOff = shIsOnOffType(type);
   const tiled = onOff || shIsCompositeType(type);
@@ -1865,12 +1868,26 @@ async function shAddDevice() {
     shSetBindMsg(uiT('Укажите имя и MQTT-топик'), false);
     return;
   }
-  const collected = shCollectRows();
+  const dtype = shCurrentDtype();
+  const streamInput = $('sh-video-url');
+  const streamUrl = dtype === 'devices.types.camera' && streamInput ? streamInput.value.trim() : '';
+  if (streamUrl) {
+    try {
+      const url = new URL(streamUrl);
+      if (url.protocol !== 'https:' || url.username || url.password || url.hash ||
+          (url.search && !/^\?(?:v|version)=[0-9]{1,10}(?:\.[0-9]{1,10}){0,3}$/.test(url.search))) throw new Error();
+    } catch (_) {
+      shSetBindMsg(uiT('Укажите публичный HTTPS-плейлист без реквизитов доступа. Из параметров допустимы v или version с числовой версией.'), false);
+      return;
+    }
+  }
+  const clearingStream = dtype === 'devices.types.camera' && shEditId && shDevCache[shEditId]
+    && shDevCache[shEditId].video_stream_url && !streamUrl;
+  const collected = shCollectRows(!!streamUrl || !!clearingStream);
   if (collected.error) {
     shSetBindMsg(collected.error, false);
     return;
   }
-  const dtype = shCurrentDtype();
   const caps = [];
   const props = [];
   const editing = shEditId && shDevCache[shEditId];
@@ -1880,7 +1897,7 @@ async function shAddDevice() {
     // then re-emit one item per row.
     device = JSON.parse(JSON.stringify(shDevCache[shEditId]));
     (device.capabilities || []).forEach(function (it) {
-      if (!shIsManagedItem(it)) caps.push(it);
+      if (!shIsManagedItem(it) && it.type !== 'devices.capabilities.video_stream') caps.push(it);
     });
     (device.properties || []).forEach(function (it) {
       if (!shIsManagedItem(it)) props.push(it);
@@ -1888,6 +1905,8 @@ async function shAddDevice() {
   } else {
     device = { capabilities: [], properties: [] };
   }
+  if (streamUrl) device.video_stream_url = streamUrl;
+  else delete device.video_stream_url;
   device.name = name;
   device.type = dtype;
   const roomSel = $('sh-dev-room');
@@ -2059,6 +2078,7 @@ function shBeginEdit(id) {
   const dev = shDevCache[id];
   if (!dev) return;
   shEditId = id;
+  if ($('sh-video-url')) $('sh-video-url').value = dev.video_stream_url || '';
   if ($('sh-dev-name')) $('sh-dev-name').value = dev.name || '';
   // An existing device's type/icon are the operator's, never re-derived.
   shDtypeTouched = true;
@@ -2097,6 +2117,7 @@ function shBeginEdit(id) {
 
 function shCancelEdit() {
   shEditId = null;
+  if ($('sh-video-url')) $('sh-video-url').value = '';
   if ($('sh-dev-name')) $('sh-dev-name').value = '';
   const roomSel = $('sh-dev-room');
   if (roomSel) roomSel.value = '';

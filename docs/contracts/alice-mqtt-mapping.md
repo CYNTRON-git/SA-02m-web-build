@@ -19,7 +19,15 @@ Machine-facing contract for `opt/sa02m-alice`. Human overview:
   window per added topic, `RETAINED_GRACE_S`), and the burst after the client
   re-subscribes on a broker reconnect (§Broker reconnect).
 
-### Binding inventory — what the picker may offer (1.0.6.38)
+### Optional public camera stream
+
+In the board panel select **Видеокамера** and enter the address in **Публичный HLS-поток для Алисы**. An empty field keeps an existing motion-only camera working. Clearing the field removes the video capability after refreshing devices in Yandex. Existing motion bindings and the camera name are preserved. A camera without any bindings disappears from Yandex discovery. Turning off **Показывать в Алисе** also revokes stream access for an already discovered camera.
+
+The operator supplies an already shareable, externally accessible HTTPS playlist. Use HLS with H.264 video up to 1920×1080 and AAC audio. The source must serve the playlist as `application/vnd.apple.mpegurl` and allow the player origin `https://yastatic.net` with CORS. The board does not fetch, record or relay the stream. The mapping stores a public address. Credentials, signed links and fragments are unsupported. Numeric cache versions such as `?v=2` and `?version=1.2` are accepted.
+
+Only the Yandex discovery profile declares the non-retrievable, non-reportable `devices.capabilities.video_stream`. Only a `get_stream` action that requests `hls` returns the source URL. Camera URLs are omitted from the optional Home API catalogue and command receipts. Only the board panel edits the source. No MQTT topic is required for video. Motion is independent and retains its normal topic. [Yandex video_stream contract](https://yandex.ru/dev/dialogs/smart-home/doc/ru/concepts/video_stream)
+
+## Binding inventory — what the picker may offer (1.0.6.38)
 
 `www/network_config/cgi-bin/sa02m_alice_topics.cgi` answers two shapes off the
 same builder, so they can not disagree about what is bindable:

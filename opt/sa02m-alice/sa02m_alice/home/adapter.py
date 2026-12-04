@@ -23,7 +23,10 @@ class BoardAdapter:
         return config.listed_scenarios()
 
     def catalog(self, resource):
-        return load_devices().get(resource, [])
+        rows = load_devices().get(resource, [])
+        if resource == "devices":
+            return [{k: v for k, v in row.items() if k != "video_stream_url"} for row in rows]
+        return rows
 
     @contextmanager
     def consistent_read(self):
@@ -88,12 +91,18 @@ class BoardAdapter:
             if op == "device.rename":
                 out = config.rename_device(tid, data.get("name"))
             elif op == "device.upsert":
+                if "video_stream_url" in data:
+                    raise APIError(422, "configure_camera_source_in_panel")
                 if tid:
                     previous = next((d for d in load_devices().get("devices", []) if d.get("id") == tid), None)
                     if previous is None:
                         raise APIError(404, "device_not_found")
                     data = {**previous, **data}
+                    if data.get("type") != "devices.types.camera":
+                        data.pop("video_stream_url", None)
                 out = config.upsert_device(data)
+                if isinstance(out.get("device"), dict):
+                    out["device"].pop("video_stream_url", None)
             elif op == "device.delete":
                 out = config.delete_device(tid)
             elif kind in ("room", "group"):
