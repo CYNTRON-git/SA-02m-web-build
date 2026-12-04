@@ -512,15 +512,22 @@ A sensor binding is a device whose `properties` carry one
 }
 ```
 
-- `parameters` (instance + unit) is REQUIRED for a float property (Yandex
-  requires it for discovery). Validation (`config/models.py`):
-  `instance` ∈ `FLOAT_INSTANCES` = `temperature | humidity | voltage |
-  amperage | power | pressure | co2_level | tvoc | illumination |
-  battery_level | water_level | electricity_meter`; `unit` matches
-  `^unit\.[a-z0-9_.]{1,32}$` (shell/JSON-safe by construction — the digit
-  class is load-bearing for `unit.density.mcg_m3`). A capability's
-  `type` must start `devices.capabilities.`, a property's
-  `devices.properties.` — a cross-typed item is rejected.
+- Float bindings require an instance and its unit. The universal cumulative
+  `meter` takes the instance alone. The validator accepts `water_meter` and
+  `gas_meter` in cubic metres, `heat_meter` in gigacalories and particulate
+  mass concentrations `pm1_density`, `pm2.5_density`, `pm10_density` in
+  µg/m³. `food_level` is a percentage. The full list and legacy unit syntax
+  are in `config/models.py`.
+- A combined smoke/CO detector can bind its independent smoke and gas alarm
+  contacts. CO concentration in ppm, instantaneous volumetric flow in m³/h,
+  rain contact and rainfall depth in mm are local/cloud-only bindings. Select
+  the actual MQTT channel for each. A local-only card is omitted from Yandex
+  Discovery unless it has a supported binding. Camera motion can be bound as
+  a sensor on a camera card. The controller has no HLS source provider or
+  `get_stream` action. Discovery advertises only the configured readings.
+  [Official float instances](https://yandex.ru/dev/dialogs/smart-home/doc/ru/concepts/float-instance),
+  [event instances](https://yandex.ru/dev/dialogs/smart-home/doc/ru/concepts/event-instance),
+  [video stream contract](https://yandex.ru/dev/dialogs/smart-home/doc/ru/concepts/video_stream).
 - `devices.capabilities.mode` (since 1.0.6.50, the Carel fan speed) is the
   fifth capability type the converters handle and the validator checks:
   `parameters.instance` ∈ `MODE_INSTANCES` (`fan_speed` today) and

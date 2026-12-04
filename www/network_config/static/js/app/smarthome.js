@@ -346,6 +346,26 @@ const SH_KINDS = {
   voltage:     { kindOf: 'float', instance: 'voltage',     unit: 'unit.volt',                scale: 1,       type: 'devices.types.sensor' },
   amperage:    { kindOf: 'float', instance: 'amperage',    unit: 'unit.ampere',              scale: 1,       type: 'devices.types.sensor' },
   power:       { kindOf: 'float', instance: 'power',       unit: 'unit.watt',                scale: 1,       type: 'devices.types.sensor' },
+  pm1: { kindOf: 'float', instance: 'pm1_density', unit: 'unit.density.mcg_m3', type: 'devices.types.sensor.air_quality' },
+  pm25: { kindOf: 'float', instance: 'pm2.5_density', unit: 'unit.density.mcg_m3', type: 'devices.types.sensor.pm25' },
+  pm10: { kindOf: 'float', instance: 'pm10_density', unit: 'unit.density.mcg_m3', type: 'devices.types.sensor.air_quality' },
+  carbon_monoxide: { kindOf: 'float', instance: 'carbon_monoxide', unit: 'unit.ppm', cloudOnly: true, type: 'devices.types.sensor.carbon_monoxide' },
+  flow_rate: { kindOf: 'float', instance: 'flow_rate', unit: 'unit.cubic_meter_per_hour', cloudOnly: true, type: 'devices.types.sensor.flow' },
+  rainfall: { kindOf: 'float', instance: 'rainfall', unit: 'unit.millimeter', cloudOnly: true, type: 'devices.types.sensor.rain' },
+  meter: { kindOf: 'float', instance: 'meter', type: 'devices.types.smart_meter' },
+  water_meter: { kindOf: 'float', instance: 'water_meter', unit: 'unit.cubic_meter', type: 'devices.types.smart_meter.cold_water' },
+  gas_meter: { kindOf: 'float', instance: 'gas_meter', unit: 'unit.cubic_meter', type: 'devices.types.smart_meter.gas' },
+  heat_meter: { kindOf: 'float', instance: 'heat_meter', unit: 'unit.gigacalorie', type: 'devices.types.smart_meter.heat' },
+  electricity_meter: { kindOf: 'float', instance: 'electricity_meter', unit: 'unit.kilowatt_hour', type: 'devices.types.smart_meter.electricity' },
+  illumination: { kindOf: 'float', instance: 'illumination', unit: 'unit.illumination.lux', type: 'devices.types.sensor.illumination' },
+  food_level: { kindOf: 'float', instance: 'food_level', unit: 'unit.percent', type: 'devices.types.pet_feeder' },
+  water_level: { kindOf: 'float', instance: 'water_level', unit: 'unit.percent', type: 'devices.types.pet_drinking_fountain' },
+  battery_level: { kindOf: 'float', instance: 'battery_level', unit: 'unit.percent', type: 'devices.types.sensor' },
+  smoke: { kindOf: 'event', instance: 'smoke', events: ['detected', 'high', 'not_detected'], type: 'devices.types.sensor.smoke' },
+  gas: { kindOf: 'event', instance: 'gas', events: ['detected', 'high', 'not_detected'], type: 'devices.types.sensor.gas' },
+  rain: { kindOf: 'event', instance: 'rain', events: ['dry', 'wet'], cloudOnly: true, type: 'devices.types.sensor.rain' },
+  leak: { kindOf: 'event', instance: 'water_leak', events: ['dry', 'leak'], type: 'devices.types.sensor.water_leak' },
+  vibration: { kindOf: 'event', instance: 'vibration', events: ['vibration', 'tilt', 'fall'], type: 'devices.types.sensor.vibration' },
   motion:      { kindOf: 'event', instance: 'motion',      events: ['detected', 'not_detected'], type: 'devices.types.sensor.motion' },
   // A door/lid contact (a Home Connect `door_open`, a reed DI): the Yandex
   // open sensor, HomeKit ContactSensor (M12).
@@ -398,6 +418,26 @@ const SH_KIND_LABELS = {
   voltage: 'Напряжение',
   amperage: 'Ток',
   power: 'Мощность',
+  pm1: 'Частицы PM1, мкг/м³',
+  pm25: 'Частицы PM2.5, мкг/м³',
+  pm10: 'Частицы PM10, мкг/м³',
+  carbon_monoxide: 'Угарный газ CO, ppm (локально)',
+  flow_rate: 'Объёмный расход, м³/ч (локально)',
+  rainfall: 'Количество осадков, мм (локально)',
+  meter: 'Показания счётчика',
+  water_meter: 'Объём воды, м³',
+  gas_meter: 'Объём газа, м³',
+  heat_meter: 'Тепловая энергия, Гкал',
+  electricity_meter: 'Электроэнергия, кВт·ч',
+  illumination: 'Освещённость, лк',
+  food_level: 'Уровень корма, %',
+  water_level: 'Уровень воды, %',
+  battery_level: 'Заряд батареи, %',
+  smoke: 'Дым (сигнал датчика)',
+  gas: 'Газ (сигнал датчика)',
+  rain: 'Дождь (локально)',
+  leak: 'Протечка воды',
+  vibration: 'Вибрация',
   motion: 'Движение',
   open: 'Открытие',
   state_ro: 'Состояние (только чтение)',
@@ -547,10 +587,11 @@ function shMakeManagedItem(kind, topic, inverted) {
     mqtt: topic,
     retrievable: true,
     reportable: true,
-    parameters: { instance: spec.instance, unit: spec.unit },
+    parameters: { instance: spec.instance },
   };
   // Emitted ONLY when it converts something: every kind that existed before
   // this version writes a byte-identical item to the one it wrote yesterday.
+  if (spec.unit) item.parameters.unit = spec.unit;
   if (spec.scale && spec.scale !== 1) item.scale = spec.scale;
   if (spec.cloudOnly) item.cloud_only = true;
   return item;
@@ -783,9 +824,9 @@ function shSeedDefaultRow() {
 function shRowsUntouched() {
   const host = shRowsHost();
   const rows = host ? host.querySelectorAll('.sh-bind-row') : [];
-  if (rows.length === 0) return true;
-  if (rows.length > 1) return false;
-  return !rows[0]._shRawItem && !rows[0]._shTouched;
+  return Array.from(rows).every(function (row) {
+    return !row._shRawItem && !row._shTouched && (rows.length === 1 || row._shTypeSeed);
+  });
 }
 
 // Choosing an on/off type seeds one `switch` row; choosing a sensor type over
@@ -799,24 +840,52 @@ function shRowsUntouched() {
 const SH_VENT_ROWS = ['switch', 'setpoint', 'supply_temp', 'return_water',
                       'plant_state', 'unit_status', 'alarm'];
 
+// Each seed is an unbound suggestion. Combined detector contacts use distinct
+// MQTT topics. Optional measurements can be added only when a source exists.
+const SH_SENSOR_ROWS = {
+  'sensor': ['temperature'],
+  'sensor.climate': ['temperature', 'humidity'],
+  'sensor.button': ['button'],
+  'sensor.gas': ['gas'],
+  'sensor.illumination': ['illumination'],
+  'sensor.motion': ['motion'],
+  'sensor.occupancy': ['motion'],
+  'sensor.open': ['open'],
+  'sensor.window': ['open'],
+  'sensor.smoke': ['smoke'],
+  'sensor.smoke_co': ['smoke', 'gas'],
+  'sensor.carbon_monoxide': ['carbon_monoxide'],
+  'sensor.vibration': ['vibration'],
+  'sensor.water_leak': ['leak'],
+  'sensor.air_quality': ['co2'],
+  'sensor.pm25': ['pm25'],
+  'sensor.rain': ['rain'],
+  'sensor.flow': ['flow_rate'],
+  'sensor.freeze': ['temperature'],
+  'sensor.soil': ['humidity'],
+  'sensor.voc': ['tvoc'],
+  'weather': ['pressure'],
+  'smart_meter': ['meter'],
+  'smart_meter.electricity': ['electricity_meter'],
+  'smart_meter.cold_water': ['water_meter'],
+  'smart_meter.hot_water': ['water_meter'],
+  'smart_meter.gas': ['gas_meter'],
+  'smart_meter.heat': ['heat_meter'],
+  'camera': ['motion'],
+  'pet_drinking_fountain': ['water_level'],
+  'pet_feeder': ['food_level'],
+};
+
 function shSeedRowsForType(type) {
   if (!shRowsUntouched()) return;
-  const host = shRowsHost();
-  const first = host && host.querySelector('.sh-bind-row .sh-row-kind');
-  const current = first ? first.value : '';
-  if (shIsCompositeType(type)) {
-    // shRowsUntouched() above already guarantees at most one untouched row
-    // here, so this only ever replaces a seed, never a bound row.
-    shClearRows();
-    SH_VENT_ROWS.forEach(function (kind) { shAddRow(kind, '', null); });
-    return;
-  }
-  if (shIsOnOffType(type)) {
-    if (current !== 'switch') { shClearRows(); shAddRow('switch', '', null); }
-  } else if (current === 'switch') {
-    shClearRows();
-    shAddRow(SH_DEFAULT_KIND, '', null);
-  }
+  const sensorRows = SH_SENSOR_ROWS[type.replace(/^devices\.types\./, '')];
+  const kinds = sensorRows || (shIsCompositeType(type) ? SH_VENT_ROWS
+    : shIsOnOffType(type) ? ['switch'] : [SH_DEFAULT_KIND]);
+  shClearRows();
+  kinds.forEach(function (kind) {
+    const row = shAddRow(kind, '', null);
+    if (row) row._shTypeSeed = true;
+  });
 }
 
 function shRowsClick(e) {
