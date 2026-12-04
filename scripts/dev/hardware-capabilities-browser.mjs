@@ -75,6 +75,24 @@ try {
     assert.equal(await page.locator('#hw-beeper-btn').isDisabled(), false);
     assert.equal(await page.locator('#hw-do-btn').isVisible(), variant === 'sa02m-1eth');
     assert.equal(await page.locator('#hw-do-btn').isDisabled(), variant !== 'sa02m-1eth');
+    const refresh = page.locator('#hw-sysfs-refresh');
+    for (const [backend, pollDisabled, expectVisible] of [
+      ['i2c_expander', 1, false], ['gpio_sysfs', 1, true], ['gpio_sysfs', 0, false],
+    ]) {
+      await page.evaluate(s => applyHardwareStatus(s),
+        {...state, hw_backend: backend, hw_poll_disabled: pollDisabled});
+      const flags = await refresh.evaluate(button => ({
+        hidden: button.hidden, display: getComputedStyle(button).display,
+        hasBox: button.getClientRects().length > 0,
+      }));
+      assert.deepEqual(flags, {hidden: !expectVisible, display: expectVisible ? 'inline-flex' : 'none',
+        hasBox: expectVisible}, backend + ' with hw_poll_disabled=' + pollDisabled);
+    }
+    await page.evaluate(s => applyHardwareStatus(s), state);
+    assert.equal(await page.locator('#hw-beeper-btn').isVisible(), true);
+    const drawnHidden = await page.locator('.btn[hidden]').evaluateAll(buttons =>
+      buttons.filter(b => getComputedStyle(b).display !== 'none').map(b => b.id || b.textContent.trim()));
+    assert.deepEqual(drawnHidden, [], 'Hidden buttons must not be rendered on any tab');
     const before = posts;
     await page.locator('#hw-beeper-btn').click();
     await page.waitForFunction(() => document.getElementById('hw-error-beeper').textContent.includes('Канал недоступен'));
