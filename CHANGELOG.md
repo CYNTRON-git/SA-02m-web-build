@@ -5,6 +5,14 @@
 
 ---
 
+## 1.0.8.4 - Показания выходов и управление службами (декабрь 2026)
+
+- Панель использует штатную телеметрию для отображения состояния выходов и времени чтения. Данные привязаны к текущей загрузке и варианту платы.
+- Изменение политики автоформатирования exFAT возвращает одно сообщение JSON. Диагностика сканера больше не нарушает обмен с панелью.
+- После удаления CODESYS панель проверяет наличие установленного пакета или исполняемого файла. Сохранившаяся оболочка systemd больше не скрывает кнопку установки.
+- Home API читает события через службу архива устройств, которая выбирает носитель и управляет блокировкой журнала.
+- При временно занятой операции службы активация runtime сохраняет данные ранее проверенной версии и повторяет проверку перед открытием управления.
+
 ## 1.0.8.3 - Runtime activation, service controls and polling status (November 2026)
 
 - Give each isolated Python dependency check up to 120 seconds within the 540-second verification limit. Runtime activation can wait up to five seconds for the current RS-485 roster job to finish. On the physical R4 donor, activation finished without a restart under both RT and SMP. Both kernels passed all 15 installed-release checks.
