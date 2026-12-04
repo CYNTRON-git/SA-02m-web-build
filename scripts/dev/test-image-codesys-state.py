@@ -117,6 +117,20 @@ class FactoryStateTests(unittest.TestCase):
             with self.assertRaises(ValueError): self.image.config_change(self.inspect())
             self.assertEqual(path.read_bytes(), original+bad)
 
+    def test_postcheck_rejects_reintroduced_reference_after_private_keys_are_gone(self):
+        captured = factory.key_name_fingerprints(self.inspect())
+        self.assertEqual(len(captured),2)
+        for name in self.private:
+            (self.root/name).unlink()
+        cfg = self.root/factory.USER_CFG
+        cfg.parent.mkdir()
+        cfg.write_bytes(b'[Other]\nUntouched=YES\n')
+        self.assertIsNone(self.image.config_change({},captured))
+        for copied in (b'; old key = '+b'2'*40, b'Changed='+b'f'+b'1'*40+b'e'):
+            cfg.write_bytes(b'[Other]\n'+copied+b'\r\n; new text\n')
+            with self.assertRaisesRegex(ValueError, 'recorded donor identity'):
+                self.image.config_change({},captured)
+
     def test_out_of_scope_license_suffix_and_nested_backup(self):
         extra=self.root/'other/vendor-backup'
         extra.mkdir(parents=True)

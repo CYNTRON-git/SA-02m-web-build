@@ -211,7 +211,7 @@ class Image:
                 candidates[path] = (parent, info, digest)
         return candidates
 
-    def config_change(self, candidates):
+    def config_change(self, candidates, captured_names=frozenset()):
         directory, _, name = USER_CFG.rpartition('/')
         parent = self.directory(directory)
         if parent is None or name not in os.listdir(parent):
@@ -252,6 +252,12 @@ class Image:
         for values in owned.values():
             if any(value in clean.lower() for value in values):
                 raise ValueError('obsolete PLC identity in an unreviewed configuration field')
+        if captured_names:
+            for run in re.finditer(rb'[0-9a-f]{40,}', clean.lower()):
+                token = run[0]
+                for start in range(len(token) - 39):
+                    if hashlib.sha256(token[start:start + 40]).hexdigest() in captured_names:
+                        raise ValueError('recorded donor identity in the PLC configuration')
         return (parent, info, digest, clean) if seen else None
 
     def reset_assignments(self, change):
@@ -305,7 +311,12 @@ def plan_fingerprints(candidates):
     return {(item.st_size, digest) for _, item, digest in candidates.values() if item.st_size}
 
 
-def source_fingerprints(path, target, current, apply):
+def key_name_fingerprints(candidates):
+    return {hashlib.sha256(Path(path).stem.lower().encode('ascii')).hexdigest() for path in candidates
+            if path.startswith((PKI + '/key/', PKI + '/cert/'))}
+
+
+def source_fingerprints(path, target, current, current_names, apply):
     """Keep earlier donor fingerprints through partial removal and on copied final media."""
     if not path.is_absolute() or '..' in path.parts:
         raise ValueError('absolute external fingerprint path required')
@@ -319,7 +330,7 @@ def source_fingerprints(path, target, current, apply):
         if apply:
             # Publish atomically, without replacing an earlier capture on retries.
             with tempfile.NamedTemporaryFile(dir=f'/proc/self/fd/{parent}', mode='w', encoding='ascii') as tmp:
-                json.dump({'format': 1, 'files': sorted(current)}, tmp)
+                json.dump({'format': 2, 'files': sorted(current), 'plc_names': sorted(current_names)}, tmp)
                 tmp.flush()
                 os.fsync(tmp.fileno())
                 try:
@@ -334,7 +345,7 @@ def source_fingerprints(path, target, current, apply):
                 raise ValueError('untrusted external fingerprint file')
             with os.fdopen(fd, closefd=False) as f:
                 record = json.load(f)
-        if not isinstance(record, dict) or set(record) != {'format', 'files'} or record['format'] != 1:
+        if not isinstance(record, dict) or set(record) != {'format', 'files', 'plc_names'} or type(record['format']) is not int or record['format'] != 2:
             raise ValueError('invalid external fingerprint record')
         rows = record['files']
         if not isinstance(rows, list) or not all(isinstance(r, list) and len(r) == 2
@@ -342,9 +353,13 @@ def source_fingerprints(path, target, current, apply):
                 and re.fullmatch(r'[a-f0-9]{64}', r[1]) for r in rows):
             raise ValueError('invalid external fingerprint data')
         known = {tuple(r) for r in rows}
-        if not current <= known:
+        names = record['plc_names']
+        if not isinstance(names, list) or not all(isinstance(name, str) and re.fullmatch(r'[a-f0-9]{64}', name) for name in names):
+            raise ValueError('invalid external PLC identity fingerprints')
+        known_names = set(names)
+        if not current <= known or not current_names <= known_names:
             raise ValueError('donor fingerprints differ from original capture')
-        return known
+        return known, known_names
 
 
 def sanitize(root, device, image, apply, fingerprints):
@@ -364,7 +379,10 @@ def sanitize(root, device, image, apply, fingerprints):
             _, prior, digest, _ = config
             current.add((prior.st_size, digest))
             skip_paths.add(USER_CFG)
-        known = source_fingerprints(fingerprints, fd, current, apply)
+        names = key_name_fingerprints(plan)
+        known, captured_names = source_fingerprints(fingerprints, fd, current, names, apply)
+        if captured_names != names:
+            target.config_change(plan, captured_names)
         target.reject_stray_copies(skip_paths, known)
         if (plan or config) and not apply:
             raise ValueError('donor CodeMeter or PLC state remains')
