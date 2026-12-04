@@ -62,6 +62,8 @@ const HOMEKIT_SKIP_MAP = {
 const HOMEKIT_ERROR_MAP = {
   invalid_interface: 'Недопустимый интерфейс',
   invalid_port: 'Недопустимый порт',
+  full_update_required: 'Нужна полная установка (install.sh)',
+  transition_unavailable: 'Не удалось передать команду службе',
   not_installed: 'Нужна полная установка (install.sh)',
   conf_write_failed: 'Не удалось сохранить настройки',
   not_available: 'Код недоступен',
@@ -339,6 +341,9 @@ function hkRenderSkipped(d) {
 
 // The standing explanation for the current state (null = none).
 function hkStateLine(d) {
+  if (d.transition === 'working') return [uiT('Выполняется переключение службы'), null];
+  if (d.transition === 'failed') return [uiT('Не удалось переключить службу'), false];
+  if (d.transition === 'restore_failed') return [uiT('Не удалось восстановить состояние службы'), false];
   const st = d.state;
   const reason = d.reason || '';
   if (st === 'not_installed') return [uiT('Нужна полная установка (install.sh)'), null];
@@ -668,6 +673,8 @@ async function hkMutate(body, okText) {
   }
   if (d.trigger === 'failed' || d.trigger === 'timeout') {
     hkNotice(uiT('Сохранено, служба не ответила'), false);
+  } else if (d.trigger === 'queued') {
+    hkNotice(uiT('Команда принята'), true);
   } else if (okText) {
     hkNotice(okText, true);
   }

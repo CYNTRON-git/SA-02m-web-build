@@ -18,6 +18,17 @@ GOOD_ID = "CLIENT_ID_FOR_TESTS_0001"
 
 
 class ApiTest(unittest.TestCase):
+    def test_cli_queues_toggle_before_config_changes(self):
+        for action in ('enable', 'disable'):
+            for installed in (True, False):
+                with self.subTest(action=action, worker=installed), mock.patch.object(api, 'toggle_worker_installed', return_value=installed), mock.patch.object(api.conf_mod, 'save') as save:
+                    out = io.BytesIO()
+                    api.cli(['POST'], io.BytesIO(json.dumps({'action': action}).encode()), out)
+                    result, verb = out.getvalue().decode().splitlines()
+                    self.assertEqual(json.loads(result)['ok'], installed)
+                    self.assertEqual(verb, action if installed else '')
+                    save.assert_not_called()
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         d = self.tmp.name
@@ -218,7 +229,8 @@ class ApiTest(unittest.TestCase):
         resp, verb = self.run_cli("GET", b"")
         self.assertTrue(resp["ok"])
         self.assertEqual(verb, "")
-        resp, verb = self.run_cli("POST", b'{"action":"enable"}')
+        with mock.patch.object(api, "toggle_worker_installed", return_value=True):
+            resp, verb = self.run_cli("POST", b'{"action":"enable"}')
         self.assertEqual(verb, "enable")
         with mock.patch.object(api, "dispatch", return_value=({"ok": True}, "rm -rf /")):
             _, verb = self.run_cli("POST", b"{}")

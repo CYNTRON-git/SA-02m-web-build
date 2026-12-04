@@ -19,7 +19,15 @@ Machine-facing contract for `opt/sa02m-alice`. Human overview:
   window per added topic, `RETAINED_GRACE_S`), and the burst after the client
   re-subscribes on a broker reconnect (§Broker reconnect).
 
-### Binding inventory — what the picker may offer (1.0.6.38)
+### Optional public camera stream
+
+In the board panel select **Видеокамера** and enter the address in **Публичный HLS-поток для Алисы**. An empty field keeps an existing motion-only camera working. Clearing the field removes the video capability after refreshing devices in Yandex. Existing motion bindings and the camera name are preserved. A camera without any bindings disappears from Yandex discovery. Turning off **Показывать в Алисе** also revokes stream access for an already discovered camera.
+
+The operator supplies an already shareable, externally accessible HTTPS playlist. Use HLS with H.264 video up to 1920×1080 and AAC audio. The source must serve the playlist as `application/vnd.apple.mpegurl` and allow the player origin `https://yastatic.net` with CORS. The board does not fetch, record or relay the stream. The mapping stores a public address. Credentials, signed links and fragments are unsupported. Numeric cache versions such as `?v=2` and `?version=1.2` are accepted.
+
+Only the Yandex discovery profile declares the non-retrievable, non-reportable `devices.capabilities.video_stream`. Only a `get_stream` action that requests `hls` returns the source URL. Camera URLs are omitted from the optional Home API catalogue and command receipts. Only the board panel edits the source. No MQTT topic is required for video. Motion is independent and retains its normal topic. [Yandex video_stream contract](https://yandex.ru/dev/dialogs/smart-home/doc/ru/concepts/video_stream)
+
+## Binding inventory — what the picker may offer (1.0.6.38)
 
 `www/network_config/cgi-bin/sa02m_alice_topics.cgi` answers two shapes off the
 same builder, so they can not disagree about what is bindable:
@@ -512,15 +520,21 @@ A sensor binding is a device whose `properties` carry one
 }
 ```
 
-- `parameters` (instance + unit) is REQUIRED for a float property (Yandex
-  requires it for discovery). Validation (`config/models.py`):
-  `instance` ∈ `FLOAT_INSTANCES` = `temperature | humidity | voltage |
-  amperage | power | pressure | co2_level | tvoc | illumination |
-  battery_level | water_level | electricity_meter`; `unit` matches
-  `^unit\.[a-z0-9_.]{1,32}$` (shell/JSON-safe by construction — the digit
-  class is load-bearing for `unit.density.mcg_m3`). A capability's
-  `type` must start `devices.capabilities.`, a property's
-  `devices.properties.` — a cross-typed item is rejected.
+- Float bindings require an instance and its unit. The universal cumulative
+  `meter` takes the instance alone. The validator accepts `water_meter` and
+  `gas_meter` in cubic metres, `heat_meter` in gigacalories and particulate
+  mass concentrations `pm1_density`, `pm2.5_density`, `pm10_density` in
+  µg/m³. `food_level` is a percentage. The full list and legacy unit syntax
+  are in `config/models.py`.
+- A combined smoke/CO detector can bind its independent smoke and gas alarm
+  contacts. CO concentration in ppm, instantaneous volumetric flow in m³/h,
+  rain contact and rainfall depth in mm are local/cloud-only bindings. Select
+  the actual MQTT channel for each. A local-only card is omitted from Yandex
+  Discovery unless it has a supported binding. A camera may bind motion and
+  independently offer an [optional public HLS stream](#optional-public-camera-stream).
+  [Official float instances](https://yandex.ru/dev/dialogs/smart-home/doc/ru/concepts/float-instance),
+  [event instances](https://yandex.ru/dev/dialogs/smart-home/doc/ru/concepts/event-instance),
+  [video stream contract](https://yandex.ru/dev/dialogs/smart-home/doc/ru/concepts/video_stream).
 - `devices.capabilities.mode` (since 1.0.6.50, the Carel fan speed) is the
   fifth capability type the converters handle and the validator checks:
   `parameters.instance` ∈ `MODE_INSTANCES` (`fan_speed` today) and
@@ -1060,8 +1074,11 @@ profile so Station graphs get about one point per minute even when the
 broker does not republish a steady reading. In-place document reload with
 added/removed topics also snapshots once. This is a cadence, not a replacement
 for live capability reports (0.75 s). The float `time_rate_s` of 300 s remains
-the floor between *MQTT-driven* reports of the same reading; the history
-snapshot bypasses it. Validating tests (the stub on every snapshot):
+the floor between consecutive live MQTT reports of one float instance. Cached
+snapshots neither consume nor postpone that budget. After a transport reconnect
+or an explicit device loss, its next genuine MQTT float can establish availability
+immediately. A RETAIN-marked broker delivery remains cached even if it arrives
+after the subscription grace window. Queued live observations, including short events, precede the loss. Validating tests (the stub on every snapshot):
 `opt/sa02m-alice/tests/test_mqtt_reconnect_run.py` `TestUnreachableAcrossSessions`
 (both sessions' connect snapshots through `run()`), `test_state_sender.py`
 `test_emit_cache_snapshot_carries_the_stub_of_every_device_down` (connect +

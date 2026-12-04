@@ -7,8 +7,8 @@
        iPhone top/bottom areas must match the page background, not a default). -->
   <meta name="theme-color" content="#161618" id="theme-color-meta">
   <title>СА-02м — Панель управления</title>
-  <link rel="icon" type="image/svg+xml" href="static/favicon_cyntron.svg?v=1.0.8.3&r=devhist1">
-  <link rel="stylesheet" href="static/css/main.css?v=1.0.8.3&r=ifwrite1">
+  <link rel="icon" type="image/svg+xml" href="static/favicon_cyntron.svg?v=1.0.8.4&r=devhist1">
+  <link rel="stylesheet" href="static/css/main.css?v=1.0.8.4&r=ioquality1">
   <script>try{var _lt=localStorage.getItem('sa02m-theme')==='light';if(_lt)document.documentElement.setAttribute('data-theme','light');var _m=document.getElementById('theme-color-meta');if(_m)_m.setAttribute('content',_lt?'#ececf3':'#161618');}catch(e){}</script>
 </head>
 <body>
@@ -21,8 +21,8 @@
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
     </button>
     <div class="topbar-logo">
-      <img class="topbar-logo-img" src="static/logo-vector_cyntron.svg?v=1.0.8.3&r=devhist1" height="28" width="120" alt="ЦИНТРОН" title="Сведения">
-      <img class="topbar-logo-chip" src="static/logo-chip_cyntron.svg?v=1.0.8.3&r=devhist1" height="28" width="28" alt="ЦИНТРОН" title="Сведения">
+      <img class="topbar-logo-img" src="static/logo-vector_cyntron.svg?v=1.0.8.4&r=devhist1" height="28" width="120" alt="ЦИНТРОН" title="Сведения">
+      <img class="topbar-logo-chip" src="static/logo-chip_cyntron.svg?v=1.0.8.4&r=devhist1" height="28" width="28" alt="ЦИНТРОН" title="Сведения">
     </div>
     <div class="topbar-branding">
       <span class="topbar-brand-text" id="device-title">Сервер автоматизации СА-02м</span><span class="topbar-brand-short" id="device-title-short">СА-02м</span><span class="topbar-brand-ver" id="app-version" title="Версия веб-интерфейса"></span>
@@ -320,13 +320,13 @@
             <div class="widget-title hw-block-title">
               <span class="hw-title-full" data-i18n="Дискретный выход, USB-питание и индикация">Дискретный выход, USB-питание и индикация</span><span class="hw-title-short" data-i18n="DO, USB-питание и индикация">DO, USB-питание и индикация</span>
             </div>
-            <div class="hw-hint" id="hw-hint" style="display:none"></div>
+            <button type="button" class="btn btn-sm" id="hw-sysfs-refresh" hidden onclick="fetchBackgroundPart('hardware', applyHardwareStatus, true, null, true)" data-i18n="Прочитать GPIO">Прочитать GPIO</button>
             <div class="hw-grid">
               <div class="hw-item" data-hide-for="sa02m-2eth">
-                <div class="hw-item-title" title="Дискретный выход">DO</div>
+                <div class="hw-item-title">DO</div>
                 <div class="hw-item-body hw-item-body-toggle">
                   <div class="hw-btns" data-hw-ch="do">
-                    <button type="button" class="btn btn-sm hw-toggle-btn na" id="hw-do-btn" data-cur="-1" onclick="toggleHw('do')" aria-describedby="hw-error-do">н/д</button>
+                    <button type="button" class="btn btn-sm hw-toggle-btn na" id="hw-do-btn" aria-description="Недоступно" data-cur="-1" onclick="toggleHw('do')" aria-describedby="hw-error-do">н/д</button>
                     <span id="hw-error-do" class="hw-control-error" hidden aria-live="polite"></span>
                   </div>
                 </div>
@@ -335,16 +335,16 @@
                 <div class="hw-item-title">Пищалка</div>
                 <div class="hw-item-body hw-item-body-toggle">
                   <div class="hw-btns" data-hw-ch="beeper">
-                    <button type="button" class="btn btn-sm hw-toggle-btn na" id="hw-beeper-btn" data-cur="-1" onclick="toggleHw('beeper')" aria-describedby="hw-error-beeper">н/д</button>
+                    <button type="button" class="btn btn-sm hw-toggle-btn na" id="hw-beeper-btn" aria-description="Недоступно" data-cur="-1" onclick="toggleHw('beeper')" aria-describedby="hw-error-beeper">н/д</button>
                     <span id="hw-error-beeper" class="hw-control-error" hidden aria-live="polite"></span>
                   </div>
                 </div>
               </div>
               <div class="hw-item">
-                <div class="hw-item-title" title="Аварийный LED">LED (красный)</div>
+                <div class="hw-item-title">LED (красный)</div>
                 <div class="hw-item-body hw-item-body-toggle">
                   <div class="hw-btns" data-hw-ch="alarm_led">
-                    <button type="button" class="btn btn-sm hw-toggle-btn na" id="hw-alarm_led-btn" data-cur="-1" onclick="toggleHw('alarm_led')" aria-describedby="hw-error-alarm_led">н/д</button>
+                    <button type="button" class="btn btn-sm hw-toggle-btn na" id="hw-alarm_led-btn" aria-description="Недоступно" data-cur="-1" onclick="toggleHw('alarm_led')" aria-describedby="hw-error-alarm_led">н/д</button>
                     <span id="hw-error-alarm_led" class="hw-control-error" hidden aria-live="polite"></span>
                   </div>
                 </div>
@@ -352,17 +352,16 @@
               <div class="hw-item">
                 <div class="hw-item-title">Питание USB</div>
                 <div class="hw-item-body">
-                  <div class="hw-btns hw-btns-usb" data-hw-ch="usb_power" title="Сброс питания USB на 10 с (алгоритм test_fb.cpp MasterPLC)">
+                  <div class="hw-btns hw-btns-usb" data-hw-ch="usb_power">
                     <button type="button" class="btn btn-sm btn-warn" id="hw-usb-reset-btn" aria-describedby="hw-error-usb_power">Сброс</button>
                     <span id="hw-error-usb_power" class="hw-control-error" hidden aria-live="polite"></span>
                   </div>
                   <div class="hw-status-line">
-                    <span class="hw-status-val na" id="hw-usb-st">н/д</span>
+                    <span class="hw-status-val na" id="hw-usb-st" role="status" aria-description="Недоступно">н/д</span>
                   </div>
                 </div>
               </div>
             </div>
-            <details class="dashboard-quality" hidden><summary aria-label="Состояние"><span aria-hidden="true">ⓘ</span></summary><div class="dashboard-quality-text"></div></details>
           </div>
 
           <!-- RS-485 — та же ширина, что и HW (4 колонки) -->
@@ -1728,6 +1727,11 @@
                  on an optgroup would let applyDataI18n() textContent-wipe options. -->
           </select>
         </div>
+        <div class="field" id="sh-video-field" hidden>
+          <label for="sh-video-url" data-i18n="Публичный HLS-поток для Алисы">Публичный HLS-поток для Алисы</label>
+          <input type="url" id="sh-video-url" maxlength="2048" autocomplete="off" spellcheck="false" aria-describedby="sh-video-hint">
+          <small id="sh-video-hint" data-i18n="Необязательно. Готовый HTTPS-плейлист без паролей и токенов. Допустима числовая версия ?v=1.">Необязательно. Готовый HTTPS-плейлист без паролей и токенов. Допустима числовая версия ?v=1.</small>
+        </div>
         <div class="field sh-field-half" id="sh-icon-field" hidden>
           <label for="sh-dev-icon" data-i18n="Значок">Значок</label>
           <select id="sh-dev-icon">
@@ -1853,31 +1857,31 @@
   </div>
 </div>
 
-<script src="static/js/i18n.js?v=1.0.8.3&r=presence83"></script>
-<script src="static/js/app.js?v=1.0.8.3&r=audio1"></script>
-<script src="static/js/app/status.js?v=1.0.8.3&r=mplcdeploy1"></script>
-<script src="static/js/app/hw.js?v=1.0.8.3&r=usbclock2"></script>
-<script src="static/js/app/rs485.js?v=1.0.8.3&r=presence83"></script>
-<script src="static/js/app/forms.js?v=1.0.8.3&r=tzkeep1"></script>
-<script src="static/js/app/services.js?v=1.0.8.3&r=services83"></script>
-<script src="static/js/app/misc.js?v=1.0.8.3&r=console83"></script>
-<script src="static/js/app/init.js?v=1.0.8.3&r=cloud53a"></script>
-<script src="static/js/app/nav.js?v=1.0.8.3&r=navscroll2"></script>
-<script src="static/js/flasher/led.js?v=1.0.8.3&r=led1"></script>
-<script src="static/js/flasher/bridge-relink.js?v=1.0.8.3&r=mtd1"></script>
-<script src="static/js/flasher/mtd.js?v=1.0.8.3&r=mtd3"></script>
-<script src="static/js/flasher.js?v=1.0.8.3&r=fl2"></script>
-<script type="module" src="static/js/mqtt.js?v=1.0.8.3&r=dtvauto1"></script>
-<script src="static/js/gateway.js?v=1.0.8.3&r=gwport2"></script>
-<script type="module" src="static/js/devices.js?v=1.0.8.3&r=presence83"></script>
-<script src="static/js/cloud.js?v=1.0.8.3&r=audit39a"></script>
-<script src="static/js/app/alice.js?v=1.0.8.3&r=alicepoll2"></script>
-<script src="static/js/app/smarthome.js?v=1.0.8.3&r=modalreader1"></script>
-<script src="static/js/app/homekit.js?v=1.0.8.3&r=syssub1"></script>
-<script src="static/js/app/homeconnect.js?v=1.0.8.3&r=syssub1"></script>
-<script src="static/js/app/agentapi.js?v=1.0.8.3&r=lean1"></script>
-<script src="static/js/app/audio.js?v=1.0.8.3&r=lmguard1"></script>
-<script src="static/js/devices-kpi-fit.js?v=1.0.8.3&r=kpifit1"></script>
+<script src="static/js/i18n.js?v=1.0.8.4&r=optpower1"></script>
+<script src="static/js/app.js?v=1.0.8.4&r=audio1"></script>
+<script src="static/js/app/status.js?v=1.0.8.4&r=ioquality1"></script>
+<script src="static/js/app/hw.js?v=1.0.8.4&r=ioquality1"></script>
+<script src="static/js/app/rs485.js?v=1.0.8.4&r=presence83"></script>
+<script src="static/js/app/forms.js?v=1.0.8.4&r=tzkeep1"></script>
+<script src="static/js/app/services.js?v=1.0.8.4&r=services83"></script>
+<script src="static/js/app/misc.js?v=1.0.8.4&r=console83"></script>
+<script src="static/js/app/init.js?v=1.0.8.4&r=cloud53a"></script>
+<script src="static/js/app/nav.js?v=1.0.8.4&r=navscroll2"></script>
+<script src="static/js/flasher/led.js?v=1.0.8.4&r=led1"></script>
+<script src="static/js/flasher/bridge-relink.js?v=1.0.8.4&r=mtd1"></script>
+<script src="static/js/flasher/mtd.js?v=1.0.8.4&r=mtd3"></script>
+<script src="static/js/flasher.js?v=1.0.8.4&r=fl2"></script>
+<script type="module" src="static/js/mqtt.js?v=1.0.8.4&r=dtvauto1"></script>
+<script src="static/js/gateway.js?v=1.0.8.4&r=gwport2"></script>
+<script type="module" src="static/js/devices.js?v=1.0.8.4&r=presence83"></script>
+<script src="static/js/cloud.js?v=1.0.8.4&r=audit39a"></script>
+<script src="static/js/app/alice.js?v=1.0.8.4&r=alicepoll2"></script>
+<script src="static/js/app/smarthome.js?v=1.0.8.4&r=modalreader1"></script>
+<script src="static/js/app/homekit.js?v=1.0.8.4&r=optpower1"></script>
+<script src="static/js/app/homeconnect.js?v=1.0.8.4&r=optpower1"></script>
+<script src="static/js/app/agentapi.js?v=1.0.8.4&r=lean1"></script>
+<script src="static/js/app/audio.js?v=1.0.8.4&r=lmguard1"></script>
+<script src="static/js/devices-kpi-fit.js?v=1.0.8.4&r=kpifit1"></script>
 
 <div id="dev-modal" class="dev-modal" hidden>
   <div class="dev-modal-backdrop" id="dev-modal-backdrop"></div>

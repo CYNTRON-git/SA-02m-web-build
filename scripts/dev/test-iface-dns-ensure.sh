@@ -698,7 +698,7 @@ UPTIME_MISSING=1 run_wait eth0
     && ok 'wait: zero budget makes no query/ip/sleep, even with absent clock' || bad 'wait: zero is not inert'
 
 for mode in direct auto sourced; do
-  for mac in '02:53:f9:42:bc:1f' 'ether 02:53:b4:4c:14:bf'; do
+  for mac in '02:53:00:12:34:50' 'ether 02:53:b4:4c:14:bf'; do
     reset; seed_iface eth0 '' 1; conf_static eth0 ''
     if [ "$mode" = sourced ]; then printf 'address: 192.168.1.136\nhwaddress: %s\n' "$mac" > "$T/query-eth0"
     else printf '    hwaddress %s\n' "$mac" >> "$CD/eth0.conf"; fi
@@ -710,7 +710,7 @@ for mode in direct auto sourced; do
   done
 done
 reset; seed_iface eth0 '' 1; conf_static eth0 ''
-printf '# hwaddress ether 02:53:f9:42:bc:1f\niface eth1 inet static\n    hwaddress ether 02:53:f9:42:bc:1f\n' >> "$CD/eth0.conf"
+printf '# hwaddress ether 02:53:00:12:34:50\niface eth1 inet static\n    hwaddress ether 02:53:00:12:34:50\n' >> "$CD/eth0.conf"
 run_wait eth0
 [ "$rc" = 0 ] && [ "$(grep -c '^ip link set eth0 up$' "$CALLS")" = 1 ] \
     && ok 'wait: another stanza/comment does not defer a confirmed clean target' || bad 'wait: wrong stanza caused deferral'
@@ -766,16 +766,14 @@ model_ifup() {
 
 # Exercise the shipped MAC function without sourcing the boot script or using
 # the host's sysfs/config/IP command. Only the extracted function runs.
-MAC_SRC=${MAC_PRE_START_SRC:-etc/sa02m-pre-start.sh}
+MAC_SRC=etc/sa02m-iface-canonical.sh
 MAC_APPLY="$T/mac-apply.sh"
-sed -n '/^sa02m_mac_apply() {/,/^}$/p' "$MAC_SRC" |
-    sed -e "s#/sys/class/net/#$SYS/#g" -e "s#/etc/sa02m-mac\.conf#$T/mac.conf#g" > "$MAC_APPLY"
-if ! grep -q '^sa02m_mac_apply() {' "$MAC_APPLY" || ! grep -q '^}$' "$MAC_APPLY" \
-    || grep -Eq '"/sys/|/etc/sa02m-mac\.conf' "$MAC_APPLY"; then
-    echo "FAIL  missing or unretargeted MAC function"; exit 1
+sed -n -e '/^sa02m_mac_port_unambiguous() {/,/^}/p' -e '/^sa02m_mac_apply() (/ ,/^)/p' "$MAC_SRC" > "$MAC_APPLY"
+if ! grep -q '^sa02m_mac_apply() (' "$MAC_APPLY" || ! grep -q '^)$' "$MAC_APPLY"; then
+    echo "FAIL  missing MAC function"; exit 1
 fi
 OLD_MAC=02:53:b4:4c:14:bf
-STABLE_MAC=02:53:f9:42:bc:1f
+STABLE_MAC=02:53:00:12:34:50
 seed_mac() {
     seed_iface eth0 '' 1
     printf '%s\n' "$OLD_MAC" > "$SYS/eth0/address"
@@ -787,8 +785,10 @@ seed_mac() {
 }
 run_mac_apply() (
     SA02M_MAC_ETH0=$STABLE_MAC
-    SA02M_MAC_ETH1=02:53:f9:42:bc:20
-    logp() { printf '%s\n' "$*" >> "$LOGGED"; }
+    SA02M_MAC_ETH1=02:53:00:12:34:51
+    MAC_CONFIG="$T/mac.conf"; MAC_LOCK_DIR="$T"; SYS_NET="$SYS"
+    unset IF_HWADDRESS
+    log() { printf '%s\n' "$*" >> "$LOGGED"; }
     ip() {
         printf '%s\n' "$*" >> "$CALLS"
         [ "$#" -ge 5 ] && [ "$1 $2 $3" = "link set dev" ] && [ "$4" = eth0 ] || return 2
@@ -801,7 +801,7 @@ run_mac_apply() (
         esac
     }
     . "$MAC_APPLY"
-    sa02m_mac_apply
+    sa02m_mac_apply eth0 eth0 pre-up
 )
 
 reset; conf_static eth0 "hwaddress ether $STABLE_MAC"

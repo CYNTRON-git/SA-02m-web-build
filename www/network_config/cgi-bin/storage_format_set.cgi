@@ -50,7 +50,8 @@ if [ ! -x /usr/local/sbin/sa02m-set-storage-auto-format ] || [ ! -x /usr/local/b
     exit 0
 fi
 
-if sudo -n /usr/local/sbin/sa02m-set-storage-auto-format "$VAL"; then
+# The rescan reports mounts to stdout. Keep those diagnostics out of the JSON body.
+if sudo -n /usr/local/sbin/sa02m-set-storage-auto-format "$VAL" >&2; then
     echo "{\"ok\":true,\"storage_auto_format\":${VAL}}"
 else
     echo '{"ok":false,"error":"write_failed"}'

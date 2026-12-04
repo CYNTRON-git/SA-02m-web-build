@@ -16,7 +16,7 @@ function world(fetcher = async () => ({ok: true, json: async () => packet()})) {
     setTimeout, clearTimeout, setInterval, clearInterval, document, window: {addEventListener(){}},
     applyPriorityStatus: data => rendered.push(['priority', data]), applyRs485Status: data => rendered.push(['rs485', data]),
     getBackgroundPartApply: part => data => rendered.push([part, data]), _lastPartStatus: {},
-    writePriorityWarmupPart(){}, clearHwHintPending(){}, mainStatusEpoch: 0,
+    writePriorityWarmupPart(){}, renderHardwareReadings(){}, mainStatusEpoch: 0,
     fetchBackgroundPart(){}, fetchPriorityPart(){}, fetchStatusRs485(){}, fetchServicesFast(){}, bootstrapBackgroundWidgets(){}});
   vm.runInContext(source.slice(0, source.indexOf('function cssVar')), context);
   // The command epoch function is declared later in the shipped script.
@@ -30,6 +30,7 @@ function packet(time = 100, age = 0) {
   for (const part of ['priority','uptime','load','storage','network','system','services','hardware','rs485']) {
     parts[part] = {cpu_usage: 12, _status_meta: {measured_at: time, age_s: age, ttl_s: 6, sample_started_uptime: time}};
   }
+  parts.hardware.hw_configured = 1;
   parts.coordinator = {port_coordinator: {available: true, leases: []}, _status_meta:{measured_at:time,age_s:age,ttl_s:6}};
   return {served_at: time, served_uptime: time, snapshot: {schema: 1, boot_id: "boot-a", generated_at: time, generated_uptime: time, parts, errors: {}}};
 }
@@ -50,6 +51,19 @@ test('cold data is warming, failures are not fresh, disabled block does not ling
   assert.equal(w.run('statusFreshness.network.state'),'error');
   w.context.reply.snapshot.parts.blocks.network=0;w.run('applyStatusSnapshot(reply)');
   assert.equal(w.run('statusFreshness.network'),undefined);
+});
+test('missing or disabled hardware loses availability until a complete snapshot arrives',()=>{
+  const w=world();w.context.reply=packet();w.run('applyStatusSnapshot(reply)');
+  const hardware=w.context.reply.snapshot.parts.hardware;
+  delete hardware.hw_configured;
+  w.run('applyStatusSnapshot(reply)');
+  assert.equal(w.run('statusFreshness.hardware.state'),'error');
+  hardware._status_disabled=true;
+  w.run('applyStatusSnapshot(reply)');
+  assert.equal(w.run('statusFreshness.hardware.warming'),true);
+  delete hardware._status_disabled;hardware.hw_configured=1;
+  w.run('applyStatusSnapshot(reply)');
+  assert.equal(w.run('statusFreshness.hardware.state'),'fresh');
 });
 test('expired coordinator retains unfinished leases but never advertises liveness',()=>{
   const w=world();w.context.reply=packet();

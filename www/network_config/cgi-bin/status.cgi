@@ -33,6 +33,13 @@ case "${QUERY_STRING:-}" in
     *part=core*)     STATUS_PART=core ;;
 esac
 
+# An explicit System settings visit reads the installed policy directly. The
+# dashboard's visibility flag and TTL do not describe the editable settings form.
+STATUS_SYSTEM_SETTINGS=0
+if [[ "$STATUS_PART" == system && "&${QUERY_STRING:-}&" == *'&settings=1&'* ]]; then
+    STATUS_SYSTEM_SETTINGS=1
+fi
+
 # Opt-in fast services list: skip the `sudo CTL list` disabled/masked
 # refinement so «Службы» paints its real rows early (a cold build is still ~4 s
 # on the board, bench 1.135 2026-11-11); the full poll refines a moment later. Strict allow-list — only the literal fast=1 flag on part=services
@@ -145,15 +152,31 @@ status_port_coordinator() {
 
 # Metadata measures the snapshot, not the time a cached response is served.
 status_emit_snapshot() {
-    local payload=$1 measured=$2 ttl=$3 now age
+    local payload=$1 measured=$2 ttl=$3 now age hardware_clock= uptime
     now=$EPOCHSECONDS
     age=$(( now - measured ))
-    if (( age < 0 )) || [[ "$payload" =~ \"hw_poll_disabled\"[[:space:]]*:[[:space:]]*1 ]]; then age=null; fi
+    if (( age < 0 )); then age=null; fi
+    if [[ "$payload" =~ \"hw_poll_disabled\"[[:space:]]*:[[:space:]]*1 ]]; then
+        age=null
+        local tick
+        if [ "${STATUS_PART:-}" = hardware ] &&
+           [[ "$payload" =~ \"hw_sample_uptime\"[[:space:]]*:[[:space:]]*([0-9]+) ]]; then
+            tick=${BASH_REMATCH[1]}
+            if read -r uptime _ < /proc/uptime && (( ${uptime%.*} >= tick )) &&
+               [[ "$payload" =~ \"hw_sample_time\"[[:space:]]*:[[:space:]]*([0-9]+) ]]; then
+                measured=${BASH_REMATCH[1]}
+                age=$(( ${uptime%.*} - tick ))
+            fi
+        fi
+    fi
     if [ "${STATUS_PART:-}" = services ]; then
         status_port_coordinator
         payload="${payload%?},\"port_coordinator\":${STATUS_PORT_COORDINATOR}}"
     fi
-    printf '%s,"_status_meta":{"measured_at":%s,"age_s":%s,"ttl_s":%s}}\n' "${payload%?}" "$measured" "$age" "$ttl"
+    if [[ "${STATUS_PART:-}" == hardware ]] && read -r uptime _ < /proc/uptime; then
+        hardware_clock=',"served_uptime":'${uptime%.*}
+    fi
+    printf '%s,"_status_meta":{"measured_at":%s,"age_s":%s,"ttl_s":%s%s}}\n' "${payload%?}" "$measured" "$age" "$ttl" "$hardware_clock"
 }
 
 status_cache_failure() {
@@ -1728,7 +1751,7 @@ is_rt_kernel_status() {
 }
 
 gather_system_metrics() {
-    if ! status_block_enabled system; then
+    if [[ "$STATUS_SYSTEM_SETTINGS" != 1 ]] && ! status_block_enabled system; then
         BOARD=""
         CPU_MODEL=""
         KERNEL_VER=""
@@ -2103,7 +2126,8 @@ gather_services_metrics() {
     SVC_VPLC_UI=$(fast_service_state vplc-plant-ui)
 
     SVC_CODESYS_INSTALLED=0
-    if resolve_codesys_unit >/dev/null 2>&1 || [ -x /etc/init.d/codesyscontrol ]; then
+    if [[ -x /opt/codesys/bin/codesyscontrol.bin ]] ||
+       [[ "$(dpkg-query -W -f='${db:Status-Status}' codesyscontrol 2>/dev/null)" = installed ]]; then
         SVC_CODESYS_INSTALLED=1
     fi
     SVC_FCGIWRAP_INSTALLED=0
@@ -2150,12 +2174,17 @@ gather_hardware_metrics() {
         HW_I2C_BUSY=0 HW_I2C_EXP_ABS=0
         HW_BACKEND=$(sa02m_hw_backend)
         sa02m_hw_detect_channel_pins
-        sa02m_hw_metrics_cache_load || true
-        sa02m_hw_normalize_capabilities
+        if [[ "$HW_BACKEND" == gpio_sysfs && "$STATUS_PART" == hardware && "&${QUERY_STRING:-}&" == *'&gpio_readback=1&'* ]]; then
+            sa02m_hw_panel_capture_sysfs || true
+        fi
+        sa02m_hw_panel_readback
         return 0
     fi
 
     sa02m_hw_collect_metrics
+    if [[ "$HW_BACKEND" == gpio_sysfs ]]; then
+        sa02m_hw_panel_save_sysfs "$HW_DO" "$HW_BEEP" "$HW_LED" "$HW_USB" || true
+    fi
     sa02m_hw_metrics_cache_save
 }
 
@@ -2380,6 +2409,11 @@ print_hardware_json() {
   "hw_backend": "$(json_escape "${HW_BACKEND:-unknown}")",
   "hw_configured": ${HW_CFG},
   "hw_poll_disabled": ${HW_POLL_DISABLED:-0},
+  "hw_sample_state": "${HW_SAMPLE_STATE:-direct}",
+  "hw_sample_time": ${HW_SAMPLE_TIME:-null},
+  "hw_sample_uptime": ${HW_SAMPLE_UPTIME:-null},
+  "hw_usb_source": "${HW_USB_SOURCE:-direct}",
+  "hw_usb_uptime": ${HW_USB_UPTIME:-null},
   "hw_i2c_expander_absent": ${HW_I2C_EXP_ABS},
   "hw_i2c_busy": ${HW_I2C_BUSY},
   "hw_pin_do": ${PIN_DO},
@@ -2467,6 +2501,11 @@ print_main_json() {
   "hw_backend": "$(json_escape "${HW_BACKEND:-unknown}")",
   "hw_configured": ${HW_CFG},
   "hw_poll_disabled": ${HW_POLL_DISABLED:-0},
+  "hw_sample_state": "${HW_SAMPLE_STATE:-direct}",
+  "hw_sample_time": ${HW_SAMPLE_TIME:-null},
+  "hw_sample_uptime": ${HW_SAMPLE_UPTIME:-null},
+  "hw_usb_source": "${HW_USB_SOURCE:-direct}",
+  "hw_usb_uptime": ${HW_USB_UPTIME:-null},
   "hw_i2c_expander_absent": ${HW_I2C_EXP_ABS},
   "hw_i2c_busy": ${HW_I2C_BUSY},
   "hw_pin_do": ${PIN_DO},
@@ -2567,6 +2606,11 @@ print_core_json() {
   "hw_backend": "$(json_escape "${HW_BACKEND:-unknown}")",
   "hw_configured": ${HW_CFG},
   "hw_poll_disabled": ${HW_POLL_DISABLED:-0},
+  "hw_sample_state": "${HW_SAMPLE_STATE:-direct}",
+  "hw_sample_time": ${HW_SAMPLE_TIME:-null},
+  "hw_sample_uptime": ${HW_SAMPLE_UPTIME:-null},
+  "hw_usb_source": "${HW_USB_SOURCE:-direct}",
+  "hw_usb_uptime": ${HW_USB_UPTIME:-null},
   "hw_i2c_expander_absent": ${HW_I2C_EXP_ABS},
   "hw_i2c_busy": ${HW_I2C_BUSY},
   "hw_pin_do": ${PIN_DO},
@@ -2668,6 +2712,11 @@ print_full_json() {
   "hw_backend": "$(json_escape "${HW_BACKEND:-unknown}")",
   "hw_configured": ${HW_CFG},
   "hw_poll_disabled": ${HW_POLL_DISABLED:-0},
+  "hw_sample_state": "${HW_SAMPLE_STATE:-direct}",
+  "hw_sample_time": ${HW_SAMPLE_TIME:-null},
+  "hw_sample_uptime": ${HW_SAMPLE_UPTIME:-null},
+  "hw_usb_source": "${HW_USB_SOURCE:-direct}",
+  "hw_usb_uptime": ${HW_USB_UPTIME:-null},
   "hw_i2c_expander_absent": ${HW_I2C_EXP_ABS},
   "hw_i2c_busy": ${HW_I2C_BUSY},
   "hw_pin_do": ${PIN_DO},
@@ -2815,7 +2864,11 @@ case "$STATUS_PART" in
         status_emit_live build_load_json
         ;;
     system)
-        cache_print_or_build "${CACHE_DIR}/system.json" 30 build_system_json
+        if [[ "$STATUS_SYSTEM_SETTINGS" == 1 ]]; then
+            status_emit_live build_system_json
+        else
+            cache_print_or_build "${CACHE_DIR}/system.json" 30 build_system_json
+        fi
         ;;
     services)
         if [ "${STATUS_SERVICES_FAST:-0}" = "1" ]; then
@@ -2826,7 +2879,12 @@ case "$STATUS_PART" in
         fi
         ;;
     hardware)
-        cache_print_or_build "${CACHE_DIR}/hardware.${HW_VARIANT}.json" 10 build_hardware_json
+        if [[ "&${QUERY_STRING:-}&" == *'&no_cache=1&'* ]] && ! status_block_enabled hardware; then
+            # Explicit readback in protected mode reads only the telemetry/holder records.
+            status_emit_live build_hardware_json
+        else
+            cache_print_or_build "${CACHE_DIR}/hardware.${HW_VARIANT}.json" 10 build_hardware_json
+        fi
         ;;
     priority)
         status_emit_live build_priority_json

@@ -82,7 +82,10 @@ cat > "$BOX/bin/sudo" <<'SH'
 #!/usr/bin/env bash
 printf 'sudo %s\n' "$*" >> "$STUB_CALLS"
 case "${STUB_SUDO:-ok}" in
-    ok)       printf '{"ok":true,"action":"%s"}\n' "${3:-}" ;;
+    ok)       case "${3:-}" in
+                  enable|disable) printf '{"ok":true,"queued":true}\n' ;;
+                  *) printf '{"ok":true,"action":"%s"}\n' "${3:-}" ;;
+              esac ;;
     fail)     printf '{"ok":false,"error":"still_running"}\n'; exit 1 ;;
     badcode)  printf '{"ok":false,"error":"x\\"y<script>"}\n'; exit 1 ;;
     hang)     exec sleep 30 ;;
@@ -94,6 +97,7 @@ chmod +x "$BOX/bin/sudo"
 # lines out (response JSON, verb).
 : > "$BOX/pkg/sa02m_homeconnect/__init__.py"
 cat > "$BOX/pkg/sa02m_homeconnect/api.py" <<'PY'
+PANEL_TOGGLE_PROTOCOL = 2
 import json, os, sys
 body = sys.stdin.read()
 with open(os.environ["STUB_CALLS"], "a", encoding="utf-8") as f:
@@ -207,8 +211,10 @@ echo "6. the four pinned verbs"
 for verb in enable disable restart unlink; do
     body='{"action":"x","pad":"Кухня — «тест»"}'
     run_cgi POST "$body" STUB_VERB="$verb"
-    one_doc "6 verb $verb → one JSON object, trigger ok, dispatch fields kept" \
-        'd.get("trigger") == "ok" and d.get("state") == "connected" and d.get("name") == "Посудомойка \"A\""'
+    expected=ok
+    case "$verb" in enable|disable) expected=queued ;; esac
+    one_doc "6 verb $verb → one JSON object, trigger $expected, dispatch fields kept" \
+        'd.get("trigger") == "'"$expected"'" and d.get("state") == "connected" and d.get("name") == "Посудомойка \"A\""'
     want="-n /usr/local/sbin/sa02m-homeconnect-web-trigger.sh $verb"
     if [ "$(ran sudo)" -eq 1 ] && [ "$(sudo_argv)" = "$want" ]; then
         ok "6 verb $verb → sudo argv exactly [$want]"
@@ -240,9 +246,16 @@ echo "9. helper hang is bounded"
 t0=$(date +%s)
 run_cgi POST '{"action":"enable"}' STUB_VERB=enable STUB_SUDO=hang
 t1=$(date +%s)
-one_doc "9a hung helper → trigger timeout" 'd.get("trigger") == "timeout"'
+one_doc "9a hung helper → trigger timeout" 'd.get("ok") is False and d.get("error") == "transition_unavailable" and d.get("trigger") == "timeout"'
 [ $((t1 - t0)) -le 15 ] && ok "9b answered in $((t1 - t0)) s (budget 11 s + slack, under nginx's 20 s)" \
     || bad "9b took $((t1 - t0)) s"
+
+# A partial www-only refresh must not call the previous dispatcher for a toggle.
+sed -i.bak '/^PANEL_TOGGLE_PROTOCOL = 2$/d' "$BOX/pkg/sa02m_homeconnect/api.py"
+run_cgi POST '{"action":"enable"}' STUB_VERB=enable
+one_doc "9c old module requires full delivery" 'd.get("error") == "full_update_required"'
+[ "$(ran api)" -eq 0 ] && [ "$(ran sudo)" -eq 0 ] || bad "9c old dispatch or sudo reached"
+mv "$BOX/pkg/sa02m_homeconnect/api.py.bak" "$BOX/pkg/sa02m_homeconnect/api.py"
 
 echo "10. dispatch failure"
 for mode in garbage silent crash; do

@@ -1022,6 +1022,7 @@ html[data-theme="light"] .nav-sub-item.active { color: var(--btn-primary-hover);
   white-space: nowrap; text-decoration: none;
   box-shadow: var(--shadow-sm);
 }
+.btn[hidden] { display: none !important; }
 .btn:hover:not(:disabled)  {
   background: var(--bg-hover); border-color: var(--border-md);
   box-shadow: var(--shadow);
@@ -1157,9 +1158,9 @@ html[data-theme="light"] .nav-sub-item.active { color: var(--btn-primary-hover);
   white-space: nowrap;
   text-align: right;
 }
-.hw-status-val.on  { color: var(--green); }
-.hw-status-val.off { color: var(--text-sec); }
-.hw-status-val.na  { color: var(--text-dim); font-weight: 600; }
+.hw-status-val.on  { color: var(--chip-green-fg); }
+.hw-status-val.off { color: var(--chip-cyan-fg); }
+.hw-status-val.na  { color: var(--text-sec); font-weight: 600; }
 /* Кнопки: подсветка «текущее состояние» — нейтрально; доступное действие — зелёное (вкл) / красное (выкл) */
 .hw-io-btn.hw-io-current {
   background: var(--bg-panel) !important;
@@ -1185,7 +1186,7 @@ html[data-theme="light"] .nav-sub-item.active { color: var(--btn-primary-hover);
    слева (.nav-item.active). «н/д» — приглушённая. */
 .hw-item-body-toggle { grid-template-columns: 1fr; }
 .hw-toggle-btn { width: 100%; justify-content: center; font-weight: 600; }
-.hw-toggle-btn.na { color: var(--text-dim); }
+.hw-toggle-btn.na { color: var(--text-sec); }
 .btn.hw-active-blue {
   background: var(--cyan-dim, rgba(34, 211, 238, .12)) !important;
   color: var(--cyan) !important;
@@ -1193,7 +1194,7 @@ html[data-theme="light"] .nav-sub-item.active { color: var(--btn-primary-hover);
   font-weight: 600;
 }
 /* HW discrete-output toggle state colour (Operator 2026-07-19): ON → green,
-   OFF → neutral grey, «н/д» stays dim. Tokened chip colours work in both themes;
+   OFF → cyan, unavailable readings stay dim. Tokened chip colours work in both themes;
    no color-mix (older embedded WebKit lacks it). */
 .btn.hw-on {
   background: var(--chip-green-bg) !important;
@@ -1202,15 +1203,10 @@ html[data-theme="light"] .nav-sub-item.active { color: var(--btn-primary-hover);
   font-weight: 600;
 }
 .btn.hw-off {
-  color: var(--text-sec) !important;
-  /* Distinct fill + border so an OFF toggle still reads as a button (Operator
-     2026-07-19: the flat OFF state blended into the card). --bg-card contrasts
-     with the hw-item's --bg-panel in both themes. */
-  background: var(--bg-card) !important;
-  border-color: var(--border-md) !important;
-  font-weight: 600;
+  color: var(--chip-cyan-fg) !important;
+  background: var(--chip-cyan-bg) !important;
+  border-color: var(--chip-cyan-fg) !important;
 }
-.hw-hint       { font-size: 13px; color: var(--text-sec); line-height: 1.45; }
 
 /* Native disclosure keeps quality reachable without hover or unsolicited text. */
 #tab-dashboard [data-status-parts] { position: relative; }

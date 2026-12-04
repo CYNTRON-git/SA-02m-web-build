@@ -46,13 +46,8 @@ def decision(results):
 
 
 def blocks_finding(scope,row,policy):
-    independently_excluded=(scope=="opcua-native" and row.get("package")=="OpenSSL"
-        and row.get("locations")==["opcua:sa02m-mqtt-opcua"] and row.get("review_sha256")==policy["opcua_review_sha256"]
-        and row.get("applicability")=="not_affected")
-    if scope == "homekit" and row.get("package") == "OpenSSL" and row.get("applicability") == "not_affected":
-        independently_excluded = (row.get("review_sha256") == policy["homekit_review_sha256"] and
-            row.get("locations") == ["HomeKit lock:cryptography-50.0.2-cp311-abi3-manylinux_2_31_armv7l.whl!cryptography/hazmat/bindings/_rust.abi3.so"])
-    return bool(set(row["levels"]).intersection(policy["blocking"])) and not independently_excluded
+    # The current OpenSSL evidence has no matching upstream ranges or approved VEX dispositions.
+    return bool(set(row["levels"]).intersection(policy["blocking"]))
 
 
 def aggregate(records, matches, inventory, cvss):
@@ -178,9 +173,19 @@ def execute(args):
             for s in scopes:
                 inv.gaps[s].append(str(exc))
             return None
+    node_policy = node.read_json(node.POLICY)
+    def compare_openssl(cases, version):
+        inv.file("Node semver interpreter", args.tool_dir / "node")
+        with tempfile.TemporaryDirectory(dir=out) as stage:
+            work = Path(stage)
+            node.tools_verified(node_policy, args.tool_dir)
+            module = node.semver_module(args.artifact_dir, REPO, work, node_policy)
+            return node.range_matches({"openssl": cases}, {"openssl": [version]}, args.tool_dir / "node", module, work)
+
     def load_native_review():
         require(targets.get("openssl_review"),"independent OPC UA OpenSSL evidence missing")
-        return openssl.load(inv,REPO,args.targets.parent/targets["openssl_review"],policy["opcua_review_sha256"])
+        return openssl.load(inv,REPO,args.targets.parent/targets["openssl_review"],policy["opcua_review_sha256"],
+                            policy["openssl_cna_archive_sha256"],compare_openssl)
     native_review=isolate(["opcua-native"],load_native_review)
     if native_review:
         for name,data in targets["devices"].items():
@@ -273,18 +278,10 @@ def execute(args):
         if "tracker_git" in ubuntu:
             results["ubuntu"]["tracker_git"]=ubuntu["tracker_git"]
         inv.gaps["ubuntu"].extend(ubuntu["gaps"])
-    node_policy=node.read_json(node.POLICY)
-    inv.file("Node semver interpreter",args.tool_dir/"node")
     def homekit_scan():
-        require(targets.get("openssl_review"),"OpenSSL CNA archive missing")
-        archive=args.targets.parent/targets["openssl_review"]/"openssl-release-metadata.tar.gz"
-        with tempfile.TemporaryDirectory(dir=out) as stage:
-            work=Path(stage)
-            node.tools_verified(node_policy,args.tool_dir)
-            module=node.semver_module(args.artifact_dir,REPO,work,node_policy)
-            def compare(cases,version):
-                return node.range_matches({"openssl":cases},{"openssl":[version]},args.tool_dir/"node",module,work)
-            return openssl.homekit(inv.hk_native,archive,policy["openssl_cna_archive_sha256"],net,compare,cvss)
+        require(targets.get("openssl_review"), "OpenSSL CNA archive missing")
+        archive = args.targets.parent / targets["openssl_review"] / "openssl-release-metadata.tar.gz"
+        return openssl.homekit(inv.hk_native, archive, policy["openssl_cna_archive_sha256"], net, compare_openssl, cvss)
     if inv.hk_native:
         component=isolate(["homekit"],homekit_scan)
         if component:

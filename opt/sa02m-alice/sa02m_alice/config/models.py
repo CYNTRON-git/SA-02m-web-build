@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
+from urllib.parse import urlsplit
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -19,10 +21,57 @@ _ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 _NAME_RE = re.compile(r"^[\w \-./+]{1,64}$", re.UNICODE)
 _MQTT_RE = re.compile(r"^/devices/[A-Za-z0-9_./+-]+$")
 
+# These new instances have a single wire unit. The universal counter is unitless.
+MEASUREMENT_UNITS = {
+    "meter": None,
+    "water_meter": "unit.cubic_meter",
+    "gas_meter": "unit.cubic_meter",
+    "heat_meter": "unit.gigacalorie",
+    "pm1_density": "unit.density.mcg_m3",
+    "pm2.5_density": "unit.density.mcg_m3",
+    "pm10_density": "unit.density.mcg_m3",
+    "food_level": "unit.percent",
+}
+LOCAL_MEASUREMENT_UNITS = {
+    "carbon_monoxide": "unit.ppm",
+    "flow_rate": "unit.cubic_meter_per_hour",
+    "rainfall": "unit.millimeter",
+}
+
+VIDEO_STREAM = "devices.capabilities.video_stream"
+
+
+def video_source(device: Dict[str, Any]) -> Optional[str]:
+    """An operator-supplied, public HTTPS playlist. The board never fetches it."""
+    url = device.get("video_stream_url")
+    if device.get("type") != "devices.types.camera" or not isinstance(url, str) or not 0 < len(url) <= 2048:
+        return None
+    if not url.isascii() or any(ord(c) < 33 or ord(c) == 127 or c in "\\#" for c in url):
+        return None
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").rstrip(".").lower()
+        if "?" in url and not re.fullmatch(r"(?:v|version)=[0-9]{1,10}(?:\.[0-9]{1,10}){0,3}", parsed.query):
+            return None
+        if (parsed.scheme != "https" or parsed.username is not None or parsed.password is not None
+                or not host or not parsed.path.strip("/") or parsed.port == 0):
+            return None
+        try:
+            if not ipaddress.ip_address(host).is_global:
+                return None
+        except ValueError:
+            labels = host.split(".")
+            if (len(labels) < 2 or labels[-1] in {"local", "localhost", "internal", "lan", "home"}
+                    or not re.fullmatch(r"[a-z][a-z0-9-]*", labels[-1])
+                    or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                           for label in labels)):
+                return None
+    except ValueError:
+        return None
+    return url
+
+
 # Float-property instance allowlist (docs/contracts/alice-mqtt-mapping.md).
-# Wider than the UI's kind list on purpose: hand-edited configs may bind
-# illumination/battery/water level or an energy meter; anything else is
-# rejected before it reaches Yandex.
 FLOAT_INSTANCES = {
     "temperature",
     "humidity",
@@ -36,11 +85,11 @@ FLOAT_INSTANCES = {
     "battery_level",
     "water_level",
     "electricity_meter",
+    *MEASUREMENT_UNITS,
 }
 
 # Event-property instances → the values Yandex accepts for each
-# (docs/contracts/alice-mqtt-mapping.md). The UI offers only `motion`; the
-# rest are hand-edit surface, same as the wider float allowlist.
+# (docs/contracts/alice-mqtt-mapping.md).
 EVENT_INSTANCES = {
     "motion": frozenset(("detected", "not_detected")),
     "open": frozenset(("opened", "closed")),
@@ -64,6 +113,7 @@ EVENT_INSTANCES = {
 # item (client/device_registry.py). Widen deliberately: nothing downstream
 # re-checks these (docs/contracts/alice-mqtt-mapping.md).
 CLOUD_ONLY_FLOAT_INSTANCES = {
+    *LOCAL_MEASUREMENT_UNITS,
     "target_distance",
     "supply_temperature",
     "return_water_temperature",
@@ -119,6 +169,7 @@ MODE_INSTANCES = {
 }
 
 CLOUD_ONLY_EVENT_INSTANCES = {
+    "rain": frozenset(("dry", "wet")),
     "plant_state": frozenset(("run", "stop", "alarm")),
     "unit_status": None,      # free text from the PLC status table
     "alarm": frozenset(("alarm", "normal")),
@@ -368,6 +419,8 @@ def _validate_mqtt_item(item: Dict[str, Any], kind: str) -> Tuple[Optional[Dict[
     t = str(item.get("type") or "")
     # A capability typed as a property (or vice versa) would be silently
     # discovered wrong — pin the namespace per kind.
+    if t == VIDEO_STREAM:
+        return None, "video streams require a camera URL"
     prefix = "devices.capabilities." if kind == "capability" else "devices.properties."
     if not t.startswith(prefix):
         return None, "invalid %s type" % kind
@@ -390,7 +443,11 @@ def _validate_mqtt_item(item: Dict[str, Any], kind: str) -> Tuple[Optional[Dict[
         if not allowed:
             return None, "invalid float property instance"
         unit = params.get("unit")
-        if not isinstance(unit, str) or not _UNIT_RE.match(unit):
+        unit_table = LOCAL_MEASUREMENT_UNITS if instance in LOCAL_MEASUREMENT_UNITS else MEASUREMENT_UNITS
+        if instance in unit_table:
+            if unit != unit_table[instance] or (unit is None and "unit" in params):
+                return None, "invalid float property unit"
+        elif not isinstance(unit, str) or not _UNIT_RE.match(unit):
             return None, "invalid float property unit"
     elif t == "devices.properties.event":
         err = _validate_event_item(item)
@@ -594,6 +651,11 @@ def validate_device(dev: Dict[str, Any], *, partial: bool = False) -> Tuple[Opti
         if dtype not in CATALOG_DEVICE_TYPES:
             return None, "invalid device type"
         out["type"] = dtype
+    if "video_stream_url" in out:
+        if out["video_stream_url"] == "":
+            del out["video_stream_url"]
+        elif not video_source(out):
+            return None, "Use a public HTTPS playlist URL without credentials or a fragment. Only a numeric v or version query is supported."
     # `room_id` is checked for SHAPE only here: this validator is pure and
     # cannot know which rooms exist. `config/api.py::upsert_device` refuses a
     # shape-valid id that names no room.

@@ -65,7 +65,7 @@ function hwLogicalFromPayload(v) {
   return -1;
 }
 
-// Channels rendered as a single toggle button (green when ON, grey when OFF).
+// Channels rendered as a single toggle button (green when ON, cyan when OFF).
 // usb_power keeps its power-state status line + Сброс button.
 const HW_TOGGLE_CHANNELS = new Set(['do', 'beeper', 'alarm_led']);
 
@@ -74,11 +74,12 @@ function hwToggleBtn(channel) {
 }
 
 /** Reflect a toggle channel's logical state on its single button.
- *  ON → green (hw-on), OFF → grey (hw-off), unknown/-1 → «н/д» (na). */
+ *  ON → green (hw-on), OFF → cyan (hw-off), unknown/-1 → «н/д» (na). */
 function updateHwToggleBtn(channel, nv) {
   const btn = hwToggleBtn(channel);
   if (!btn) return;
   const words = HW_STATE_WORDS[channel] || ['ВЫКЛ', 'ВКЛ'];
+  btn.setAttribute('aria-description', uiT(nv === -1 ? 'Недоступно' : 'Доступно'));
   btn.classList.remove('hw-active-blue', 'hw-on', 'hw-off', 'na');
   btn.dataset.cur = String(nv);
   if (nv === -1) {
@@ -100,6 +101,7 @@ function applyHwChannel(stId, channel, v) {
   const el = document.getElementById(stId);
   const words = HW_STATE_WORDS[channel] || ['ВЫКЛ', 'ВКЛ'];
   if (!el) return;
+  el.setAttribute('aria-description', uiT(nv === -1 ? 'Недоступно' : 'Доступно'));
   if (nv === -1) {
     el.textContent = uiT('н/д');
     el.className = 'hw-status-val na';

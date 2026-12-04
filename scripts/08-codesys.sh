@@ -92,7 +92,7 @@ if [ "${skip_install:-0}" != "1" ]; then
         fi
     fi
 
-    if dpkg -s codesyscontrol >/dev/null 2>&1; then
+    if sa02m_codesys_package_installed; then
         _cur=$(dpkg -s codesyscontrol 2>/dev/null | awk -F': ' '/^Version:/{print $2; exit}')
         _new=$(dpkg-deb --field "$CODESYS_DEB" Version 2>/dev/null | tr -d '\r\n')
         if [ -n "$_cur" ] && [ "$_cur" = "$_new" ]; then
@@ -155,7 +155,7 @@ if [ -z "${SA02M_ROOTFS_BUILD:-}" ]; then
     log INFO "Автозапуск CODESYS/CodeMeter отключён политикой; запуск — вручную из веб-панели"
 
     # No start ⇒ a port/process check would be vacuous: verify by dpkg status.
-    if dpkg -s codesyscontrol >/dev/null 2>&1; then
+    if sa02m_codesys_package_installed; then
         log OK "codesyscontrol установлен (dpkg: $(dpkg -s codesyscontrol 2>/dev/null | awk -F': ' '/^Version:/{print $2; exit}'))"
     else
         log WARN "codesyscontrol отсутствует в dpkg — установка не удалась, см. $LOG_FILE"

@@ -142,10 +142,6 @@ esac
 python3 -c "import paho.mqtt" 2>/dev/null || sa02m_pkg_install_tier optional python3-paho-mqtt
 python3 -c "import yaml" 2>/dev/null || sa02m_pkg_install_tier optional python3-yaml
 python3 -c "import ensurepip, venv" 2>/dev/null || sa02m_pkg_install_tier optional python3-venv
-# The locked cryptography wheel is installed --no-deps: its C backend
-# `_cffi_backend` comes from apt, never from PyPI (requirements.lock header).
-python3 -c "import _cffi_backend" 2>/dev/null || sa02m_pkg_install_tier optional python3-cffi-backend
-
 # ── Unprivileged system user (D11) ─────────────────────────────────────────
 # No shell, no home, and never in www-data: that group would let this LAN
 # listener read the panel credentials, the gateway YAML and every Alice conf
@@ -217,8 +213,17 @@ esac
 # The probe imports what the daemon really loads: pyhap.accessory_driver pulls
 # zeroconf and (through the HAP server) cryptography + _cffi_backend; a bare
 # `import pyhap` would pass on a venv missing any of them. segno draws the QR.
-if sa02m_venv_install_locked "$VENV_DIR" "$OPT_SRC/requirements.lock" "pyhap.accessory_driver, segno" "$WHEELHOUSE"; then
+hk_product_wheels=("$BASE_DIR"/opt/sa02m-python-manager/wheelhouse/*)
+if [ "${#hk_product_wheels[@]}" -ne 1 ] || [ ! -d "${hk_product_wheels[0]}" ]; then
+    log ERR "[06c-homekit] не найден каталог колёс штатной поставки"
+    exit 1
+fi
+if sa02m_venv_install_locked "$VENV_DIR" "$OPT_SRC/requirements.lock" "pyhap.accessory_driver, segno, cffi" "$WHEELHOUSE" "${hk_product_wheels[0]}" \
+        "$OPT_SRC/verify-locked.py" "$OPT_SRC/requirements.lock" "$BASE_DIR/opt/sa02m-python-manager/runtime.json"; then
     HK_DEPS=ok
+elif [ -x "$VENV_DIR/bin/python" ]; then
+    log ERR "[06c-homekit] не удалось обновить установленный HomeKit по новому lock. Проверьте $WHEELHOUSE"
+    exit 1
 else
     HK_DEPS=missing
     log WARN "[06c-homekit] зависимости HomeKit не установлены — карточка покажет «нет компонентов»; повторите install.sh --with-homekit при сети или с $WHEELHOUSE"
@@ -323,6 +328,10 @@ systemctl daemon-reload
 sa02m_svc_apply "$UNIT" app off
 
 # ── Privileged CGI helper + sudoers (before the CGI that calls them) ───────
+sa02m_atomic_install -m 0644 -o root -g root \
+    "$BASE_DIR/etc/systemd/system/sa02m-optional-transition-recover@.service" /etc/systemd/system/sa02m-optional-transition-recover@.service
+sa02m_atomic_install -m 0755 -o root -g root \
+    "$BASE_DIR/usr/local/sbin/sa02m-optional-transition.py" /usr/local/sbin/sa02m-optional-transition.py
 sa02m_atomic_install -m 0755 -o root -g root \
     "$BASE_DIR/usr/local/sbin/sa02m-homekit-web-trigger.sh" \
     /usr/local/sbin/sa02m-homekit-web-trigger.sh
