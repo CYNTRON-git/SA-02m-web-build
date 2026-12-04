@@ -76,3 +76,6 @@ etc/apt/*                   text eol=lf
 *.ttf   binary
 *.eot   binary
 *.otf   binary
+
+# Unified diff context lines preserve an otherwise empty source line.
+vendor-src/nodered/tar8-consumers.patch whitespace=-blank-at-eol
