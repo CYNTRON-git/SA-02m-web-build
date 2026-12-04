@@ -152,13 +152,13 @@ status_port_coordinator() {
 
 # Metadata measures the snapshot, not the time a cached response is served.
 status_emit_snapshot() {
-    local payload=$1 measured=$2 ttl=$3 now age
+    local payload=$1 measured=$2 ttl=$3 now age hardware_clock= uptime
     now=$EPOCHSECONDS
     age=$(( now - measured ))
     if (( age < 0 )); then age=null; fi
     if [[ "$payload" =~ \"hw_poll_disabled\"[[:space:]]*:[[:space:]]*1 ]]; then
         age=null
-        local tick uptime
+        local tick
         if [ "${STATUS_PART:-}" = hardware ] &&
            [[ "$payload" =~ \"hw_sample_uptime\"[[:space:]]*:[[:space:]]*([0-9]+) ]]; then
             tick=${BASH_REMATCH[1]}
@@ -173,7 +173,10 @@ status_emit_snapshot() {
         status_port_coordinator
         payload="${payload%?},\"port_coordinator\":${STATUS_PORT_COORDINATOR}}"
     fi
-    printf '%s,"_status_meta":{"measured_at":%s,"age_s":%s,"ttl_s":%s}}\n' "${payload%?}" "$measured" "$age" "$ttl"
+    if [[ "${STATUS_PART:-}" == hardware ]] && read -r uptime _ < /proc/uptime; then
+        hardware_clock=',"served_uptime":'${uptime%.*}
+    fi
+    printf '%s,"_status_meta":{"measured_at":%s,"age_s":%s,"ttl_s":%s%s}}\n' "${payload%?}" "$measured" "$age" "$ttl" "$hardware_clock"
 }
 
 status_cache_failure() {
@@ -2410,6 +2413,7 @@ print_hardware_json() {
   "hw_sample_time": ${HW_SAMPLE_TIME:-null},
   "hw_sample_uptime": ${HW_SAMPLE_UPTIME:-null},
   "hw_usb_source": "${HW_USB_SOURCE:-direct}",
+  "hw_usb_uptime": ${HW_USB_UPTIME:-null},
   "hw_i2c_expander_absent": ${HW_I2C_EXP_ABS},
   "hw_i2c_busy": ${HW_I2C_BUSY},
   "hw_pin_do": ${PIN_DO},
@@ -2501,6 +2505,7 @@ print_main_json() {
   "hw_sample_time": ${HW_SAMPLE_TIME:-null},
   "hw_sample_uptime": ${HW_SAMPLE_UPTIME:-null},
   "hw_usb_source": "${HW_USB_SOURCE:-direct}",
+  "hw_usb_uptime": ${HW_USB_UPTIME:-null},
   "hw_i2c_expander_absent": ${HW_I2C_EXP_ABS},
   "hw_i2c_busy": ${HW_I2C_BUSY},
   "hw_pin_do": ${PIN_DO},
@@ -2605,6 +2610,7 @@ print_core_json() {
   "hw_sample_time": ${HW_SAMPLE_TIME:-null},
   "hw_sample_uptime": ${HW_SAMPLE_UPTIME:-null},
   "hw_usb_source": "${HW_USB_SOURCE:-direct}",
+  "hw_usb_uptime": ${HW_USB_UPTIME:-null},
   "hw_i2c_expander_absent": ${HW_I2C_EXP_ABS},
   "hw_i2c_busy": ${HW_I2C_BUSY},
   "hw_pin_do": ${PIN_DO},
@@ -2710,6 +2716,7 @@ print_full_json() {
   "hw_sample_time": ${HW_SAMPLE_TIME:-null},
   "hw_sample_uptime": ${HW_SAMPLE_UPTIME:-null},
   "hw_usb_source": "${HW_USB_SOURCE:-direct}",
+  "hw_usb_uptime": ${HW_USB_UPTIME:-null},
   "hw_i2c_expander_absent": ${HW_I2C_EXP_ABS},
   "hw_i2c_busy": ${HW_I2C_BUSY},
   "hw_pin_do": ${PIN_DO},

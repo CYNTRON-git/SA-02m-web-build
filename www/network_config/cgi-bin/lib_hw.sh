@@ -827,7 +827,7 @@ sa02m_hw_panel_save_sysfs() {
 sa02m_hw_panel_readback() {
     local sample=${SA02M_HW_PANEL_SAMPLE:-/run/sa02m-hw-telemetry.sample} source=telemetry
     local boot variant tick stamp state out beep led usb extra current uptime
-    HW_SAMPLE_STATE=waiting HW_SAMPLE_UPTIME=null HW_SAMPLE_TIME=null HW_USB_SOURCE=unknown
+    HW_SAMPLE_STATE=waiting HW_SAMPLE_UPTIME=null HW_SAMPLE_TIME=null HW_USB_SOURCE=unknown HW_USB_UPTIME=null
     HW_DO=-1 HW_BEEP=-1 HW_LED=-1 HW_USB=-1
     if [[ "$HW_BACKEND" == gpio_sysfs ]]; then
         sample="${SA02M_HW_METRICS_CACHE}.gpio"
@@ -847,7 +847,7 @@ sa02m_hw_panel_readback() {
             HW_SAMPLE_TIME=$stamp HW_SAMPLE_UPTIME=$tick
             HW_DO=$out HW_BEEP=$beep HW_LED=$led
             if [[ "$source" == gpio && "$usb" != -1 ]] && ! sa02m_hw_usb_power_use_gpiod; then
-                HW_USB=$usb HW_USB_SOURCE=gpio_sysfs
+                HW_USB=$usb HW_USB_SOURCE=gpio_sysfs HW_USB_UPTIME=$tick
             fi
         fi
     fi
@@ -860,6 +860,7 @@ sa02m_hw_panel_readback() {
                mapfile -d '' -t argv 2>/dev/null < "/proc/$pid/cmdline" &&
                value=$(sa02m_hw_holder_level "$chip" "$SA02M_GPIO_USB_GPIOD_LINE" "${argv[@]}"); then
                 HW_USB=$value HW_USB_SOURCE=gpio_holder
+                if read -r uptime _ < /proc/uptime; then HW_USB_UPTIME=${uptime%.*}; fi
                 break
             fi
         done
