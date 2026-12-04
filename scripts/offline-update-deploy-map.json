@@ -186,6 +186,21 @@
       "mode": "0755",
       "owner": "root:root"
     },
+    "etc/sa02m-iface-canonical.sh": {
+      "dst": "/usr/local/sbin/sa02m-iface-canonical.sh",
+      "mode": "0755",
+      "owner": "root:root"
+    },
+    "etc/network/if-pre-up.d/sa02m-ethernet-mac": {
+      "dst": "/etc/network/if-pre-up.d/sa02m-ethernet-mac",
+      "mode": "0755",
+      "owner": "root:root"
+    },
+    "etc/systemd/system/mplc4.service.d/sa02m-ethernet-identity.conf": {
+      "dst": "/etc/systemd/system/mplc4.service.d/sa02m-ethernet-identity.conf",
+      "mode": "0644",
+      "owner": "root:root"
+    },
     "etc/sa02m-pre-start.sh": {
       "dst": "/usr/local/sbin/sa02m-pre-start.sh",
       "mode": "0755",

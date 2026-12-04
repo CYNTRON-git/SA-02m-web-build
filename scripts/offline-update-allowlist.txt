@@ -27,6 +27,9 @@ etc/sa02m-web-*.sh
 etc/sa02m-repair-web-env.sh
 etc/sa02m-commit-web-env.sh
 etc/sa02m-pre-start.sh
+etc/sa02m-iface-canonical.sh
+etc/network/if-pre-up.d/sa02m-ethernet-mac
+etc/systemd/system/mplc4.service.d/sa02m-ethernet-identity.conf
 etc/sa02m-beeper-override.sh
 etc/sa02m-conf-rm.sh
 etc/sa02m-iface-conf-write.sh

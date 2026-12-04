@@ -72,7 +72,11 @@ SERVICES_OPTIONAL_KEYS = ("enable", "restart_if_active", "restart_if_changed")
 # an older board then refuses such a pack up front with the honest
 # `E_COMPAT updater < min_updater`. Gate: fix-eth-ota-delivery.
 FIX_ETH_OTA_SINCE = "1.0.7.19"
-TIERED_DSTS = {"/usr/local/bin/fix-eth.sh": FIX_ETH_OTA_SINCE}
+TIERED_DSTS = {
+    "/usr/local/bin/fix-eth.sh": FIX_ETH_OTA_SINCE,
+    "/etc/network/if-pre-up.d/sa02m-ethernet-mac": "1.0.8.4",
+    "/etc/systemd/system/mplc4.service.d/sa02m-ethernet-identity.conf": "1.0.8.4",
+}
 VENDOR_INSTALL_SINCE = "1.0.8.2"
 RUNTIME_ACTIVATION_SINCE = "1.0.8.3"
 VENDOR_INSTALL_SOURCES = frozenset({"etc/sa02m-vendor-install.py", "etc/vendor-payloads.json", "etc/systemd/system/nodered.service"})
@@ -93,6 +97,8 @@ DST_PREFIX_RE = re.compile(
     r"etc/sa02m-update/trusted-keys/|"
     r"usr/local/bin/fix-eth\.sh$|"
     r"usr/local/share/sa02m/(vendor-payloads\.json|nodered\.service)$|"
+    r"etc/network/if-pre-up\.d/sa02m-ethernet-mac$|"
+    r"etc/systemd/system/mplc4\.service\.d/sa02m-ethernet-identity\.conf$|"
     r"etc/dhcp/dhclient-exit-hooks\.d/eth1-default-route$)"
 )
 

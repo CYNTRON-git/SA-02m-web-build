@@ -32,7 +32,7 @@ fails=0
 ok()  { printf 'ok    %s\n' "$1"; }
 bad() { printf 'FAIL  %s\n' "$1"; fails=$((fails + 1)); }
 
-sed '/^# ── main/,$d' "$SRC" > "$T/fn.sh"
+sed -e '/^# ── main/,$d' -e "s@/etc/sa02m_network.conf@$T/network.conf@g" "$SRC" > "$T/fn.sh"
 if ! grep -q '^udev_initialized() {' "$T/fn.sh" \
    || ! grep -q '^canonicalize_pair() {' "$T/fn.sh"; then
     echo "FAIL  could not extract the gate functions from $SRC (did the main marker move?)"
@@ -42,7 +42,10 @@ fi
 . "$T/fn.sh"
 
 # The §5.1 seam — the ONLY retarget — plus test-local log/state homes.
-SYS_NET="$ND"; UDEV_DB="$UD"
+SYS_NET="$ND"; UDEV_DB="$UD"; MAC_CONFIG="$T/mac.conf"; MAC_LOCK_DIR="$T"; SA02M_SID_NVMEM="$T/sid"
+unset SA02M_MAC_ETH0 SA02M_MAC_ETH1 IF_HWADDRESS
+printf '#!/bin/sh\ncat "%s" 2>/dev/null\n' "$T/ifquery.response" > "$BIN/ifquery"
+chmod +x "$BIN/ifquery"
 LOG_FILE="$T/gate.log"; RENAMED_STATE="$T/renamed"; LIVE_MODE=0
 
 # `ip` PATH shim: rename moves the sysfs dir; link show reports no altnames;
@@ -53,8 +56,11 @@ printf '%s\n' "\$*" >> "$T/ip-calls.log"
 case "\$*" in
     "-d link show"*)          exit 0 ;;
     "link property del"*)     exit 0 ;;
-    "link set dev "*" down")  exit 0 ;;
-    "link set dev "*" up")    exit 0 ;;
+    "link set dev "*" down")  printf '0x1002\n' > "$ND/\$4/flags"; exit 0 ;;
+    "link set dev "*" up")    printf '0x1003\n' > "$ND/\$4/flags"; exit 0 ;;
+    "link set dev "*" address "*)
+        [ "\${IP_SHIM_FAIL_MAC:-0}" = 0 ] || exit 2
+        printf '%s\n' "\$6" > "$ND/\$4/address"; exit 0 ;;
     "link set dev "*" name "*)
         if [ "\${IP_SHIM_FAIL_RENAME:-0}" = "1" ]; then
             echo "RTNETLINK answers: Device or resource busy" >&2
@@ -145,6 +151,76 @@ grep -q "link set dev end0 down" "$T/ip-calls.log" && grep -q "link set dev end0
     && ok "down before rename, up after failure (call journal)" || bad "down/up call sequence missing"
 [ -d "$ND/end0" ] && ok "board keeps its legacy name (still reachable)" || bad "legacy device gone after a failed rename"
 
+echo "── Persistent addresses across naming, pre-up and MPLC identity checks ──"
+for variant in one two; do
+    reset_tree; printf 'SA02M_MAC_ETH0=02:53:00:11:22:31\nSA02M_MAC_ETH1=02:53:00:11:22:32\n' > "$MAC_CONFIG"
+    mk_dev end0 13; mk_init 13; echo '02:00:00:00:00:ab' > "$ND/end0/address"
+    if [[ $variant == two ]]; then mk_dev eth1 14; mk_init 14; echo '02:00:00:00:00:ac' > "$ND/eth1/address"; fi
+    run_pair end0 eth0
+    if [[ $RC == 0 && $(cat "$ND/eth0/address") == 02:53:00:11:22:31 ]] &&
+        awk '/dev end0 address/ {set=NR} /dev end0 name eth0/ {ren=NR} END {exit !(set>0 && set<ren)}' "$T/ip-calls.log"; then
+        ok "$variant: persistent primary address precedes the hotplug rename"
+    else bad "$variant: random primary address escaped during rename"; fi
+    if [[ $variant == two ]]; then
+        run_pair end1 eth1
+        [[ $RC == 0 && $(cat "$ND/eth1/address") == 02:53:00:11:22:32 ]] && ok 'settled secondary uses its own override' || bad 'secondary MAC not assigned'
+    else [[ ! -e $ND/eth1 ]] || bad 'created an absent port'; fi
+    : > "$T/ip-calls.log"; sa02m_mac_apply eth0 eth0 verify && sa02m_mac_apply eth0 eth0 pre-up &&
+      [[ ! -s "$T/ip-calls.log" ]] && ok "$variant: pre-up and license checks leave a correct link unchanged" || bad 'repeated identity check mutated the link'
+done
+reset_tree; rm -f "$MAC_CONFIG"; printf '\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x20\x30\x40\xff' > "$SA02M_SID_NVMEM"
+for n in 0 1; do mk_dev "eth$n" "$((20+n))"; mk_init "$((20+n))"; echo '02:00:00:00:00:99' > "$ND/eth$n/address"; done
+! sa02m_mac_apply eth0 eth0 verify && ok 'MPLC refuses a random MAC without modifying it' || bad 'MPLC accepted a random MAC'
+sa02m_mac_apply eth0 eth0 pre-up && sa02m_mac_apply eth1 eth1 pre-up &&
+    [[ $(cat "$ND/eth0/address") == 02:53:20:30:40:fe && $(cat "$ND/eth1/address") == 02:53:20:30:40:ff ]] &&
+    ok 'late canonical hotplug: SID pair applied before network configuration' || bad 'SID-derived pair is wrong'
+printf 'hwaddress: ether 02:53:10:20:30:41\n' > "$T/ifquery.response"
+run_pair end0 eth0
+[[ $RC == 0 && $(cat "$ND/eth0/address") == 02:53:10:20:30:41 ]] &&
+    ok 'existing ifupdown-only license MAC retained' || bad 'lost existing ifupdown MAC'
+echo 'SA02M_MAC_ETH0=02:53:10:22:33:44' > "$MAC_CONFIG"
+: > "$T/ip-calls.log"
+! IF_HWADDRESS='ether 02:53:10:20:30:41' sa02m_mac_apply eth0 eth0 pre-up && [[ ! -s "$T/ip-calls.log" ]] &&
+    ok 'conflicting explicit addresses refuse DHCP before a mutation' || bad 'conflicting MACs went unnoticed'
+rm -f "$T/ifquery.response"
+! IP_SHIM_FAIL_MAC=1 sa02m_mac_apply eth0 eth0 pre-up && ok 'failed assignment refuses pre-up' || bad 'DHCP could run under the wrong address'
+! sa02m_mac_apply eth0 eth0 verify && ok 'license remains guarded after failed assignment' || bad 'wrong license identity accepted'
+# Exercise each installed entry point, including the actual hook and unit command.
+# Only fixture paths change. Neither ifup nor the host's sysfs/network is touched.
+sed -e "s|/sys/class/net|$ND|g;s|/run/udev/data|$UD|g;s|/etc/sa02m_network.conf|$T/network.conf|g" \
+    -e "s|/etc/sa02m-mac.conf|$MAC_CONFIG|g;s|MAC_LOCK_DIR=/run|MAC_LOCK_DIR=$T|;s|/var/log/sa02m-iface-canonical.log|$T/gate.log|g" \
+    -e "s|/run/sa02m-iface-canonical.renamed|$T/entry-renamed|g;s|/sys/bus/nvmem/devices/sunxi-sid0/nvmem|$SA02M_SID_NVMEM|g" "$SRC" > "$T/canonical"
+chmod +x "$T/canonical"
+mkdir "$T/if-pre-up.d"
+sed "s|/usr/local/sbin/sa02m-iface-canonical.sh|$T/canonical|" etc/network/if-pre-up.d/sa02m-ethernet-mac > "$T/if-pre-up.d/sa02m-ethernet-mac"
+chmod +x "$T/if-pre-up.d/sa02m-ethernet-mac"
+guard=$(sed -n 's@^ExecStartPre=/usr/local/sbin/sa02m-iface-canonical.sh @@p' etc/systemd/system/mplc4.service.d/sa02m-ethernet-identity.conf)
+[[ "$guard" == --verify-primary ]] || bad 'MPLC lacks the primary identity pre-start verification'
+printf '0x1002\n' > "$ND/eth0/flags"
+if "$T/canonical" "$guard"; then bad 'wrong primary MAC passed installed license guard'; fi
+IFACE=lo run-parts "$T/if-pre-up.d" && [[ ! -e "$T/entry-renamed" ]] || bad 'unrelated pre-up invoked global boot canonicalization'
+if IFACE=eth0 run-parts "$T/if-pre-up.d" && "$T/canonical" "$guard" &&
+   [[ $(cat "$ND/eth0/address") == 02:53:10:22:33:44 ]]; then
+    ok 'real ifupdown hook and unit pre-start command use the same verified address'
+else bad 'installed paths failed to protect a late primary interface'; fi
+
+# A USB NIC or two physical ifindices cannot inherit the primary identity.
+mk_dev end0 50; mk_init 50; echo 02:00:00:00:00:88 > "$ND/end0/address"
+: > "$T/ip-calls.log"
+run_pair end0 eth0
+if [[ $RC != 0 ]] && ! IFACE=eth0 run-parts "$T/if-pre-up.d" && ! IFACE=end0 run-parts "$T/if-pre-up.d" &&
+    ! "$T/canonical" "$guard" && [[ ! -s "$T/ip-calls.log" && $(cat "$ND/end0/address") == 02:00:00:00:00:88 ]]; then
+    ok 'two distinct live ifindices refuse canonical, pre-up and license entries'
+else bad 'ambiguous names modified an interface or admitted an invalid license'; fi
+rm -rf "$ND/eth0"; : > "$T/ip-calls.log"
+IFACE=end0 run-parts "$T/if-pre-up.d" && [[ $(cat "$ND/end0/address") == 02:53:10:22:33:44 ]] &&
+    ok 'a lone late legacy port has the expected MAC before its own ifup' || bad 'legacy pre-up skipped the port'
+rm -rf "$ND/end0"; mk_dev eth0 51; mk_init 51
+echo 02:00:00:00:00:99 > "$ND/eth0/address"; mkdir -p "$T/devices/platform/usb1/1-1"; ln -s "$T/devices/platform/usb1/1-1" "$ND/eth0/device"
+: > "$T/ip-calls.log"
+if ! IFACE=eth0 run-parts "$T/if-pre-up.d" && ! "$T/canonical" "$guard" && [[ ! -s "$T/ip-calls.log" ]]; then
+    ok 'single external USB adapter cannot inherit the embedded primary identity'
+else bad 'external adapter inherited the licensed address'; fi
 echo "---"
 if [ "$fails" = 0 ]; then echo "iface-canonical-gate: all checks passed"; else echo "iface-canonical-gate: $fails check(s) FAILED"; fi
 exit $(( fails > 0 ))  # never the count: 77 reads SKIP, 256 reads PASS (run.mjs SKIP_EXIT)

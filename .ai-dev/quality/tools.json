@@ -959,7 +959,7 @@
       "config": null,
       "run": "bash scripts/dev/test-iface-canonical-gate.sh",
       "beat": "build",
-      "covers": ["etc/sa02m-iface-canonical.sh", "scripts/dev/test-iface-canonical-gate.sh"],
+      "covers": ["etc/sa02m-iface-canonical.sh", "etc/sa02m-pre-start.sh", "etc/network/if-pre-up.d/sa02m-ethernet-mac", "etc/systemd/system/mplc4.service.d/sa02m-ethernet-identity.conf", "scripts/02-network.sh", "scripts/dev/test-iface-canonical-gate.sh"],
       "init": "bash (stdlib only, no deps) — run on demand: bash scripts/dev/test-iface-canonical-gate.sh"
     },
     {
@@ -986,7 +986,7 @@
       "config": null,
       "run": "bash scripts/dev/test-iface-dns-ensure.sh",
       "beat": "build",
-      "covers": ["usr/local/sbin/", "etc/sa02m-pre-start.sh", "etc/fix-eth.sh", "etc/systemd/system/", "scripts/02-network.sh", "etc/sa02m-update-runner.sh", "scripts/pack-offline-update.py", "docs/contracts/boot-network-dns.md", "scripts/dev/test-iface-dns-ensure.sh", "scripts/dev/lib_path_mask.sh"],
+      "covers": ["usr/local/sbin/", "etc/sa02m-iface-canonical.sh", "etc/fix-eth.sh", "etc/systemd/system/", "scripts/02-network.sh", "etc/sa02m-update-runner.sh", "scripts/pack-offline-update.py", "docs/contracts/boot-network-dns.md", "scripts/dev/test-iface-dns-ensure.sh", "scripts/dev/lib_path_mask.sh"],
       "init": "bash (stdlib only, no deps) — run on demand: bash scripts/dev/test-iface-dns-ensure.sh"
     },
     {

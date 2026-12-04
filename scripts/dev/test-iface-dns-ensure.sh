@@ -766,13 +766,11 @@ model_ifup() {
 
 # Exercise the shipped MAC function without sourcing the boot script or using
 # the host's sysfs/config/IP command. Only the extracted function runs.
-MAC_SRC=${MAC_PRE_START_SRC:-etc/sa02m-pre-start.sh}
+MAC_SRC=etc/sa02m-iface-canonical.sh
 MAC_APPLY="$T/mac-apply.sh"
-sed -n '/^sa02m_mac_apply() {/,/^}$/p' "$MAC_SRC" |
-    sed -e "s#/sys/class/net/#$SYS/#g" -e "s#/etc/sa02m-mac\.conf#$T/mac.conf#g" > "$MAC_APPLY"
-if ! grep -q '^sa02m_mac_apply() {' "$MAC_APPLY" || ! grep -q '^}$' "$MAC_APPLY" \
-    || grep -Eq '"/sys/|/etc/sa02m-mac\.conf' "$MAC_APPLY"; then
-    echo "FAIL  missing or unretargeted MAC function"; exit 1
+sed -n -e '/^sa02m_mac_port_unambiguous() {/,/^}/p' -e '/^sa02m_mac_apply() (/ ,/^)/p' "$MAC_SRC" > "$MAC_APPLY"
+if ! grep -q '^sa02m_mac_apply() (' "$MAC_APPLY" || ! grep -q '^)$' "$MAC_APPLY"; then
+    echo "FAIL  missing MAC function"; exit 1
 fi
 OLD_MAC=02:53:b4:4c:14:bf
 STABLE_MAC=02:53:f9:42:bc:1f
@@ -788,7 +786,9 @@ seed_mac() {
 run_mac_apply() (
     SA02M_MAC_ETH0=$STABLE_MAC
     SA02M_MAC_ETH1=02:53:f9:42:bc:20
-    logp() { printf '%s\n' "$*" >> "$LOGGED"; }
+    MAC_CONFIG="$T/mac.conf"; MAC_LOCK_DIR="$T"; SYS_NET="$SYS"
+    unset IF_HWADDRESS
+    log() { printf '%s\n' "$*" >> "$LOGGED"; }
     ip() {
         printf '%s\n' "$*" >> "$CALLS"
         [ "$#" -ge 5 ] && [ "$1 $2 $3" = "link set dev" ] && [ "$4" = eth0 ] || return 2
@@ -801,7 +801,7 @@ run_mac_apply() (
         esac
     }
     . "$MAC_APPLY"
-    sa02m_mac_apply
+    sa02m_mac_apply eth0 eth0 pre-up
 )
 
 reset; conf_static eth0 "hwaddress ether $STABLE_MAC"
