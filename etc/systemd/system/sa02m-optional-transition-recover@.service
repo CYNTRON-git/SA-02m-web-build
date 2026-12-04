@@ -1,0 +1,16 @@
+[Unit]
+Description=Recover interrupted SA-02m %i service change
+ConditionPathExists=/var/lib/sa02m-optional-transitions/%i.pending
+After=local-fs.target
+StartLimitIntervalSec=20min
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/local/sbin/sa02m-optional-transition.py recover %i read
+TimeoutStartSec=5min
+Restart=on-failure
+RestartSec=15s
+
+[Install]
+WantedBy=multi-user.target

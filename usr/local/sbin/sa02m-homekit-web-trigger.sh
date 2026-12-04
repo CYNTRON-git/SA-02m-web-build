@@ -151,17 +151,17 @@ PY
 }
 
 hk_enable() {
-    timeout 10 systemctl unmask "$UNIT" >/dev/null 2>&1 || true
-    timeout 10 systemctl enable "$UNIT" >/dev/null 2>&1 || true
-    timeout 10 systemctl restart "$UNIT" >/dev/null 2>&1 || true
+    timeout 40 systemctl unmask "$UNIT" >/dev/null 2>&1 || return 1
+    timeout 40 systemctl enable --no-reload "$UNIT" >/dev/null 2>&1 || return 1
+    timeout 120 systemctl start "$UNIT" >/dev/null 2>&1 || return 1
     echo '{"ok":true,"action":"enable"}'
 }
 
 hk_disable() {
     local since
     since=$(date +%s 2>/dev/null) || since=0
-    timeout 10 systemctl stop "$UNIT" >/dev/null 2>&1 || true
-    timeout 10 systemctl disable "$UNIT" >/dev/null 2>&1 || true
+    timeout 60 systemctl stop "$UNIT" >/dev/null 2>&1 || return 1
+    timeout 40 systemctl disable --no-reload "$UNIT" >/dev/null 2>&1 || return 1
     # A stopped daemon cannot withdraw its own setup code.
     rm -f -- "$SETUP_FILE" 2>/dev/null || true
     hk_write_disabled_status "$since"
@@ -256,4 +256,27 @@ hk_main() {
 
 # <<< FUNCTIONS
 
+# systemd owns the operation before it may save the requested flag. The sudoers
+# exposes only the original one-word verbs, never this worker-only entry point.
+if [ "$#" -eq 2 ] && [ "$1" = --apply-service ]; then
+    case "$2" in
+        enable) hk_enable ;;
+        disable) hk_disable ;;
+        *) exit 2 ;;
+    esac
+    exit 0
+fi
+case "${1:-}" in
+    enable|disable)
+        if [ "$#" -ne 1 ] || [ ! -f "$UNIT_FILE" ] || [ ! -x /usr/local/sbin/sa02m-optional-transition.py ]; then
+            echo '{"ok":false,"error":"not_installed"}'; exit 1
+        fi
+        if /usr/bin/systemd-run --quiet --no-block --collect --unit=sa02m-homekit-panel-transition \
+            --property=Type=oneshot --property=TimeoutStartSec=8min \
+            --property=OnFailure=sa02m-optional-transition-recover@homekit.service \
+            /usr/bin/python3 -I -B /usr/local/sbin/sa02m-optional-transition.py apply homekit "$1"; then
+            echo '{"ok":true,"queued":true}'; exit 0
+        fi
+        echo '{"ok":false,"error":"transition_unavailable"}'; exit 1 ;;
+esac
 hk_main "$@"

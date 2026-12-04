@@ -35,6 +35,27 @@ _CONTROL_RE = re.compile(r"^[a-z_]{1,32}$")
 _LIVE = frozenset(s for s in C.STATES if s not in C.EXIT_ONCE_STATES and s != C.STATE_NOT_INSTALLED)
 
 
+PANEL_TOGGLE_PROTOCOL = 2
+
+
+def toggle_worker_installed() -> bool:
+    if not os.access('/usr/local/sbin/sa02m-optional-transition.py', os.X_OK):
+        return False
+    try:
+        with open('/usr/local/sbin/sa02m-homeconnect-web-trigger.sh', 'rb') as f:
+            return b'--unit=sa02m-homeconnect-panel-transition' in f.read(65536)
+    except OSError:
+        return False
+
+
+def transition_phase(now: float) -> str:
+    record = _read_json('/run/sa02m-homeconnect-panel-transition.json') or {}
+    phase = record.get('phase', '')
+    if phase == 'working' and now > _int(record.get('until')):
+        return 'restore_failed'
+    return phase if phase in ('working', 'failed', 'restore_failed', 'done') else ''
+
+
 def footprint_installed() -> bool:
     """The install.sh footprint (D9): unit, package, daemon user. A board that
     got the package by OTA alone lacks the user ⇒ `not_installed`."""
@@ -156,6 +177,7 @@ def merged_status(now: Optional[float] = None) -> Response:
         "reason": reason,
         "message": _str(st.get("message")) if daemon_view else "",
         "enabled": conf.enabled,
+        "transition": transition_phase(now),
         "linked": linked,
         "host": conf.host,
         "client_id": conf.client_id,
@@ -263,6 +285,16 @@ def cli(argv: List[str], stdin: BinaryIO, stdout: BinaryIO) -> int:
                 body = None
         if body is None and method.upper() == "POST":
             response = {"ok": False, "error": "invalid_json"}
+        elif (method.upper() == "POST" and isinstance(body, dict)
+              and body.get("action") in ("enable", "disable")):
+            # Nothing persistent changes until PID 1 accepts the operation.
+            if footprint_installed() and not toggle_worker_installed():
+                response = {"ok": False, "error": "full_update_required"}
+            elif footprint_installed():
+                verb = body["action"]
+                response = {"ok": True, "action": verb}
+            else:
+                response = {"ok": False, "error": "not_installed"}
         else:
             response, verb = dispatch(method, body if body is not None else {})
     if verb not in C.TRIGGER_VERBS:
