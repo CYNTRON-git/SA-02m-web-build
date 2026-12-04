@@ -1,0 +1,17 @@
+[Unit]
+Description=SA-02m AirPlay 2 audio receiver
+ConditionPathExists=/etc/sa02m-airplay2/receiver.conf
+Requires=avahi-daemon.service sa02m-airplay2-clock.service
+After=avahi-daemon.service sa02m-airplay2-clock.service sound.target
+
+[Service]
+ExecStart=/usr/lib/sa02m-airplay2/shairport-sync -c /etc/sa02m-airplay2/receiver.conf
+DynamicUser=yes
+SupplementaryGroups=audio
+NoNewPrivileges=yes
+LimitRTPRIO=5
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,8 @@
+// Set address to the selected LAN address, and replace AUDIO_MODULE with the ALSA card ID.
+general = {
+    name = "CYNTRON SA-02m 1ETH";
+    interface = "eth0";
+    address = "192.168.1.136";
+    output_backend = "alsa";
+};
+alsa = { output_device = "hw:CARD=AUDIO_MODULE,DEV=0"; };
