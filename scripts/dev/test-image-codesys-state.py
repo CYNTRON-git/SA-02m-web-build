@@ -27,6 +27,10 @@ def fixture(root, uid=65534, gid=65534):
         value = ('synthetic '+path).encode()
         put(path, value)
         pkg.setdefault(name, []).append((path, hashlib.md5(value).hexdigest()))
+    trust = factory.PLC+'/.pki/trusted/cert/test-ca.der'
+    value = b'public local trust anchor'
+    put(trust,value)
+    pkg['codesyscontrol'].append((trust,hashlib.md5(value).hexdigest()))
     for name, files in pkg.items():
         put('var/lib/dpkg/info/'+name+'.list',''.join('/'+path+'\n' for path, _ in files).encode())
         put('var/lib/dpkg/info/'+name+'.md5sums',''.join(md+'  '+path+'\n' for path, md in files).encode())
@@ -42,7 +46,6 @@ def fixture(root, uid=65534, gid=65534):
             os.chown(leaf,uid,gid)
             os.chown(leaf.parent,uid,gid)
     (root/factory.PKI/'key_exportable').mkdir()
-    put(factory.PLC+'/.pki/trusted/cert/test-ca.der', b'public local trust anchor')
     return private
 
 
@@ -95,12 +98,26 @@ class FactoryStateTests(unittest.TestCase):
     def test_out_of_scope_license_suffix_and_nested_backup(self):
         extra=self.root/'other/vendor-backup'
         extra.mkdir(parents=True)
-        for name in ('saved.wbc','unknown.WibuCmActLic','Catalogue.WibuCmHt','FS98miniHead.winsecurity'):
+        for name in ('saved.wbc','saved.wbb','extra.WibuCmLif','unknown.WibuCmActLic','Catalogue.WibuCmHt','FS98miniHead.winsecurity'):
             duplicate=extra/name
             duplicate.write_bytes(b'unknown donor archive')
             with self.assertRaisesRegex(ValueError,'outside its reviewed location'):
                 self.inspect()
             duplicate.unlink()
+
+    def test_refuses_operator_trust_or_quarantine_without_deleting(self):
+        extra=self.root/factory.PLC/'.pki/trusted/cert/other-ca.der'
+        extra.write_bytes(b'operator trust')
+        with self.assertRaisesRegex(ValueError,'template and package owner'):
+            self.inspect()
+        self.assertEqual(extra.read_bytes(),b'operator trust')
+        extra.unlink()
+        unknown=self.root/factory.PLC/'.pki/quarantine/pending'
+        unknown.parent.mkdir()
+        unknown.write_bytes(b'old peer')
+        with self.assertRaisesRegex(ValueError,'trust or quarantine'):
+            self.inspect()
+        self.assertTrue(unknown.exists())
 
     def test_package_ownership_and_unmodified_public_template(self):
         path=self.root/'var/lib/dpkg/info/other.list'

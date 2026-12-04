@@ -82,13 +82,38 @@ class Image:
             with open(f'/proc/self/fd/{fd}', encoding='utf-8', errors='surrogateescape') as f:
                 yield from f
 
+    def trust_templates(self):
+        """Only an installed, unmodified system/vendor certificate can enter a factory trust store."""
+        home = PLC + '/.pki'
+        stores = {'': {'own', 'trusted', 'quarantine', 'untrusted'}, '/trusted': {'cert', 'crl'},
+                  '/quarantine': set(), '/untrusted': set()}
+        for subpath, allowed in stores.items():
+            parent = self.directory(home + subpath)
+            if parent is not None:
+                st = os.fstat(parent)
+                if st.st_uid or st.st_gid or st.st_mode & 0o022 or set(os.listdir(parent)) - allowed:
+                    raise ValueError('unexpected PLC trust or quarantine state')
+        templates = {}
+        for subpath in ('/trusted/cert', '/trusted/crl'):
+            path = home + subpath
+            parent = self.directory(path)
+            if parent is None:
+                continue
+            st = os.fstat(parent)
+            if st.st_uid or st.st_gid or st.st_mode & 0o022:
+                raise ValueError('untrusted PLC certificate directory')
+            for name in os.listdir(parent):
+                templates[path + '/' + name] = {'codesyscontrol', 'ca-certificates'}
+        return templates
+
     def package_ownership(self, candidates):
         """Consult the image's actual dpkg file lists before any unlink."""
         parent = self.directory('var/lib/dpkg/info')
         if parent is None:
             raise ValueError('missing offline dpkg metadata')
         registered = {}
-        public_paths = set(PUBLIC)
+        templates = {path: {owner} for path, owner in PUBLIC.items()}
+        templates.update(self.trust_templates())
         for name in os.listdir(parent):
             if not name.endswith('.list'):
                 continue
@@ -97,20 +122,22 @@ class Image:
                 path = raw.rstrip('\n').removeprefix('/')
                 if path in candidates:
                     raise ValueError('refusing to remove a package-owned file')
-                if path in public_paths:
+                if path in templates:
                     if path in registered:
                         raise ValueError('ambiguous vendor template owner')
                     registered[path] = package
-        for path, package in PUBLIC.items():
+        for path, packages in templates.items():
             directory, _, filename = path.rpartition('/')
             leaf = self.directory(directory)
             present = leaf is not None and filename in os.listdir(leaf)
             owner = registered.get(path)
             if not present and owner is None:
                 continue
-            if not present or not owner or owner.split(':', 1)[0] != package:
+            if not present or not owner or owner.split(':', 1)[0] not in packages:
                 raise ValueError('vendor template and package owner disagree')
-            digest = file_info(leaf, filename, self.mid, 'md5')[1]
+            st, digest = file_info(leaf, filename, self.mid, 'md5')
+            if st.st_uid or st.st_gid or st.st_mode & 0o022:
+                raise ValueError('untrusted package file owner or mode')
             trusted = [line.rstrip('\n').split(None, 1) for line in self.lines(parent, owner + '.md5sums')]
             if [s[0] for s in trusted if len(s) == 2 and s[1] == path] != [digest]:
                 raise ValueError('vendor template differs from dpkg metadata')
@@ -191,7 +218,7 @@ class Image:
                 relative = (Path(directory) / name).as_posix()
                 if relative in candidates or relative in PUBLIC:
                     continue
-                if name.casefold().endswith(('.wbc', '.wibucmactlic', '.wibucmactdyn', '.wibucmht')) or name in SPOOL_FILES:
+                if name.casefold().endswith(('.wbc', '.wbb', '.wibucmactlic', '.wibucmactdyn', '.wibucmht', '.wibucmlif')) or name in SPOOL_FILES:
                     raise ValueError('CodeMeter state copy outside its reviewed location')
                 st = os.stat(name, dir_fd=parent, follow_symlinks=False)
                 if stat.S_ISREG(st.st_mode) and st.st_size in sizes:
