@@ -502,6 +502,10 @@ function startAllBackgroundPartPollTimers(gen) {
   });
 }
 
+function hwMetricsPayloadValid(d) {
+  return !!(d && (d.hw_configured !== undefined || d.hw_poll_disabled !== undefined));
+}
+
 function applyStatusSnapshot(reply, epochs) {
   epochs = epochs || Object.assign({}, _statusSnapshotEpochs);
   const snapshot = reply && reply.snapshot;
@@ -518,7 +522,10 @@ function applyStatusSnapshot(reply, epochs) {
     const original = parts[part];
     if ((part !== 'hardware' && !isStatusBlockEnabled(part)) || (original && original._status_disabled === true)) {
       if (part in backgroundLoaded) backgroundLoaded[part] = true;
-      delete statusFreshness[part];
+      if (part === 'hardware') {
+        statusFreshness.hardware = {warming: true};
+        renderHardwareReadings(true);
+      } else delete statusFreshness[part];
       return;
     }
     if (!original) {
@@ -528,12 +535,17 @@ function applyStatusSnapshot(reply, epochs) {
     }
     const accepted = statusSnapshotBodyAllowed(part, reply, epochs);
     if (!accepted && (part !== 'services' || !_lastPartStatus.services)) return;
+    if (part === 'hardware' && !hwMetricsPayloadValid(original)) {
+      noteStatusFailure(part, new Error('Missing hardware status'));
+      return;
+    }
     const data = Object.assign({}, accepted ? original : _lastPartStatus.services);
     const sourceMeta = original._status_meta || {};
     if (accepted) data._status_meta = Object.assign({}, sourceMeta, {
       age_s: Number.isFinite(sourceMeta.age_s) && sourceMeta.age_s >= 0 && elapsed >= 0
         ? sourceMeta.age_s + elapsed : null
     });
+    if (part === 'hardware' && accepted) data._status_meta.served_uptime = reply.served_uptime;
     if (part === 'services') {
       const coordinator = parts.coordinator;
       data.port_coordinator = Object.assign({}, coordinator && coordinator.port_coordinator);
@@ -623,7 +635,6 @@ function initStatusPolling() {
   bindStatusPollingLifecycle();
   if (!statusPageActive()) return;
   resetBackgroundLoadedFlags();
-  clearHwHintPending();
   _statusBlocksConfig = null;
   const gen = _statusPollGeneration;
   let pollingStarted = false;
@@ -735,7 +746,7 @@ function statusStaleAfter(part, ttlMs, refreshBudgetMs) {
   return (ttlMs || 0) + statusPollDeadlineMs(part);
 }
 /* Existing freshness tick; update local quality only when it changes. */
-function renderStatusFreshness() {
+function renderStatusFreshness(reconcileHardware) {
   const now = statusMonotonicNow();
   Object.keys(statusFreshness).forEach(function (part) {
     if (!isStatusBlockEnabled(part)) return;
@@ -744,11 +755,13 @@ function renderStatusFreshness() {
     const state = f.warming ? 'warming' : f.error ? 'error' : age == null ? 'unknown' : age > statusStaleAfter(part, f.ttlMs, f.refreshBudgetMs) ? 'stale' : 'fresh';
     f.state = state;
   });
+  renderHardwareReadings(reconcileHardware === true);
   renderDashboardCardQuality();
 }
 function renderDashboardCardQuality() {
   const rank = {fresh: 0, warming: 1, stale: 2, unknown: 3, error: 4};
   document.querySelectorAll('#tab-dashboard [data-status-parts]').forEach(function (card) {
+    if (card.dataset.statusParts === 'hardware') return;
     const parts = card.dataset.statusParts.split(' ').filter(isStatusBlockEnabled);
     const issues = [];
     let state = 'fresh';
@@ -786,7 +799,7 @@ function noteStatusFailure(part, err) {
   f.warming = false;
   f.error = String(err && err.message || 'Request failed');
   if (statusFailures[part] >= 5) setStatusPartPause(part, 25000);
-  renderStatusFreshness();
+  renderStatusFreshness(part === 'hardware');
 }
 function noteStatusSuccess(part, data) {
   statusFailures[part] = 0;
@@ -1412,91 +1425,75 @@ function applyVariantVisibility(variant) {
 }
 
 let _lastHwMetrics = null;
+let _hwSampleReceived = 0;
+let _hwPresentationKey = '';
 
-function hwMetricsPayloadValid(d) {
-  return !!(d && (d.hw_configured !== undefined || d.hw_poll_disabled !== undefined));
-}
-
-function clearHwHintPending() {
-  const hint = document.getElementById('hw-hint');
-  if (!hint) return;
-  hint.textContent = '';
-  hint.style.display = 'none';
+function hwReadingFresh(d, usb) {
+  const quality = statusFreshness.hardware;
+  if (quality && (quality.error || quality.warming)) return false;
+  const meta = d._status_meta || {};
+  let age = meta.age_s;
+  if (!usb && (d.hw_i2c_busy === 1 || d.hw_i2c_expander_absent === 1)) return false;
+  if (d.hw_poll_disabled === 1) {
+    if (usb ? !['gpio_holder', 'gpio_sysfs'].includes(d.hw_usb_source)
+            : !['measured', 'measured_gpio'].includes(d.hw_sample_state)) return false;
+    const tick = usb ? d.hw_usb_uptime : d.hw_sample_uptime;
+    if (!Number.isFinite(tick) || !Number.isFinite(meta.served_uptime)) return false;
+    age = meta.served_uptime - tick;
+  }
+  if (!Number.isFinite(age) || age < 0) return false;
+  const elapsed = statusMonotonicNow() - _hwSampleReceived;
+  return elapsed >= 0 && age * 1000 + elapsed <= statusStaleAfter('hardware',
+    Number.isFinite(meta.ttl_s) ? Math.max(0, meta.ttl_s) * 1000 : 0, statusRefreshBudgetMs(meta));
 }
 
 function applyHardwareStatus(d) {
   if (!hwMetricsPayloadValid(d)) return;
+  if (d !== _lastHwMetrics) _hwSampleReceived = statusMonotonicNow();
   _lastHwMetrics = d;
   const gpioRefresh = document.getElementById('hw-sysfs-refresh');
   if (gpioRefresh) gpioRefresh.hidden = !(d.hw_poll_disabled === 1 && d.hw_backend === 'gpio_sysfs');
-  const hint = document.getElementById('hw-hint');
-  if (hint) {
-    let msg = '';
-    if (d.hw_i2c_busy === 1) {
-      msg = 'ШИНА I2C ЗАНЯТА ДРУГОЙ СЛУЖБОЙ';
-    } else if (d.hw_i2c_expander_absent === 1) {
-      msg = 'НЕТ СВЯЗИ С МИКРОСХЕМОЙ РАСШИРЕНИЯ I2C';
-    } else if (d.hw_configured === 0 && d.hw_poll_disabled !== 1) {
-      msg = 'Каналы не заданы — отредактируйте /etc/sa02m_hw.conf';
-    }
-    const messages = msg ? [uiT(msg)] : [];
-    if (d.hw_poll_disabled === 1) {
-      if ((d.hw_sample_state === 'measured' || d.hw_sample_state === 'measured_gpio') && Number.isFinite(d.hw_sample_time)) {
-        const at = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium' }).format(d.hw_sample_time * 1000);
-        messages.push(uiT(d.hw_sample_state === 'measured_gpio' ? 'Последнее чтение GPIO' : 'Последнее чтение выходов') + ' ' + at);
-      } else if (d.hw_sample_state === 'gpio_waiting') {
-        messages.push(uiT('Ожидается ручное чтение GPIO'));
-      } else if (d.hw_sample_state === 'gpio_unavailable') {
-        messages.push(uiT('Нет доступных для чтения линий GPIO'));
-      } else if (d.hw_sample_state === 'init_failed') {
-        messages.push(uiT('Телеметрия не подтвердила инициализацию расширителя I²C'));
-      } else if (d.hw_sample_state === 'waiting') {
-        messages.push(uiT('Пока нет измерения телеметрии для этой платы'));
-      } else if (d.hw_sample_state === 'no_channels') {
-        messages.push(uiT('В телеметрии нет настроенных выходов'));
-      } else if (d.hw_sample_state === 'no_reply') {
-        messages.push(uiT('Расширитель I²C не ответил телеметрии'));
-      } else if (d.hw_sample_state === 'read_unavailable') {
-        messages.push(uiT('Телеметрия не получила доступ к шине I²C'));
-      } else {
-        // Earlier firmware supplies the saved values without source metadata.
-        messages.push(uiT('Сохранённые показания; автоопрос отключён'));
-        const age = d._status_meta && d._status_meta.age_s;
-        if (typeof age !== 'number' || !Number.isFinite(age) || age < 0) {
-          messages.push(uiT('Возраст данных неизвестен'));
-        }
-      }
-      if (d.hw_usb_source === 'gpio_holder') {
-        messages.push(uiT('Питание USB по состоянию управляющей линии GPIO'));
-      } else if (d.hw_usb_source === 'gpio_sysfs') {
-        messages.push(uiT('Питание USB по последнему чтению GPIO'));
-      } else if (d.hw_usb_source === 'unknown' && d.hw_pin_usb_power === 1) {
-        messages.push(uiT('Нет подтверждения состояния линии питания USB'));
-      }
-    }
-    hint.textContent = messages.join(' · ');
-    hint.style.display = messages.length ? '' : 'none';
-  }
   if (d.hw_variant !== undefined) applyVariantVisibility(d.hw_variant);
-  applyHwChannel('hw-do-st', 'do', d.hw_do);
-  applyHwChannel('hw-beep-st', 'beeper', d.hw_beeper);
-  applyHwChannel('hw-led-st', 'alarm_led', d.hw_alarm_led);
-  let usbPl = d.hw_usb_power;
-  clearPendingUsbPowerIfServerMatches(usbPl);
-  // An older cached producer exposes only the legacy wall-clock deadline.
-  const usbPending = typeof pendingUsbPowerMonotonicUntil === 'number'
-    ? performance.now() < pendingUsbPowerMonotonicUntil
-    : Date.now() < pendingUsbPowerUntil;
-  if (pendingUsbPowerVal !== null && usbPending) {
-    usbPl = pendingUsbPowerVal;
-  }
-  applyHwChannel('hw-usb-st', 'usb_power', usbPl);
+  renderHardwareReadings(true);
   const pin = (k, legacy) => (d[k] !== undefined ? !!d[k] : !!legacy);
   const anyHw = !!d.hw_configured;
   setHwChannelBtns('do',        pin('hw_pin_do', anyHw));
   setHwChannelBtns('beeper',    pin('hw_pin_beeper', anyHw));
   setHwChannelBtns('alarm_led', pin('hw_pin_alarm_led', anyHw));
   setHwChannelBtns('usb_power', pin('hw_pin_usb_power', anyHw));
+}
+
+function renderHardwareReadings(force) {
+  const quality = statusFreshness.hardware;
+  const unavailable = quality && (quality.error || quality.warming);
+  if (!_lastHwMetrics && !(force && unavailable)) return;
+  const d = _lastHwMetrics || {};
+  const ioFresh = hwReadingFresh(d, false);
+  const usbFresh = hwReadingFresh(d, true);
+  let usbPl = usbFresh ? d.hw_usb_power : null;
+  if (usbFresh) clearPendingUsbPowerIfServerMatches(usbPl);
+  // Acknowledged manual power changes have a bounded local confirmation.
+  const usbPending = typeof pendingUsbPowerMonotonicUntil === 'number'
+    ? performance.now() < pendingUsbPowerMonotonicUntil
+    : Date.now() < pendingUsbPowerUntil;
+  // An observed readback failure also retires an earlier acknowledged USB value.
+  if (unavailable) pendingUsbPowerVal = null;
+  if (pendingUsbPowerVal !== null && usbPending) {
+    usbPl = pendingUsbPowerVal;
+  }
+  const values = [
+    ioFresh && d.hw_pin_do !== 0 ? d.hw_do : null,
+    ioFresh && d.hw_pin_beeper !== 0 ? d.hw_beeper : null,
+    ioFresh && d.hw_pin_alarm_led !== 0 ? d.hw_alarm_led : null,
+    d.hw_pin_usb_power !== 0 ? usbPl : null,
+  ];
+  const key = values.join('|');
+  if (!force && key === _hwPresentationKey) return;
+  _hwPresentationKey = key;
+  applyHwChannel('hw-do-st', 'do', values[0]);
+  applyHwChannel('hw-beep-st', 'beeper', values[1]);
+  applyHwChannel('hw-led-st', 'alarm_led', values[2]);
+  applyHwChannel('hw-usb-st', 'usb_power', values[3]);
 }
 
 function applyRs485Status(d) {
@@ -1601,7 +1598,7 @@ function fetchBackgroundPart(part, applyFn, force, onDone, manualGpio) {
     })
       .then(d => {
         if (epochAtStart !== null && epochAtStart !== mainStatusEpoch) return;
-        if (d.error) return;
+        if (part === 'hardware' && !hwMetricsPayloadValid(d)) throw new Error('Missing hardware status');
         if (part === 'services' && force) {
           statusSnapshotBarrier('services');
           _statusSnapshotBodyRevision.services = 'readback:' + _statusSnapshotEpochs.services;

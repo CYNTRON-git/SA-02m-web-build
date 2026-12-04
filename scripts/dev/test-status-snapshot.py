@@ -618,6 +618,8 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual((sample['hw_do'], sample['hw_beeper'], sample['hw_alarm_led'], sample['hw_usb_power']),
                          (1, 0, 1, 1))
         self.assertEqual((sample['hw_sample_state'], sample['hw_usb_source']), ('measured_gpio', 'gpio_sysfs'))
+        self.assertEqual(sample['hw_usb_uptime'], sample['hw_sample_uptime'])
+        self.assertGreaterEqual(sample['_status_meta']['served_uptime'], sample['hw_usb_uptime'])
         (sysfs/'gpio4/value').write_text('0\n')
         retained = poll()
         self.assertEqual((retained['hw_do'], retained['hw_sample_time']), (1, sample['hw_sample_time']))
