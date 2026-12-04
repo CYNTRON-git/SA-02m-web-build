@@ -139,6 +139,148 @@ udev_initialized() {
     [ -e "$UDEV_DB/n$ifindex" ]
 }
 
+# ── MAC: постоянные адреса из SID (eFUSE) ──────────────────────────────────
+# У платы нет аппаратного MAC: DT-ячейки nvmem у &emac/&gmac закомментированы,
+# а u-boot подставляет в local-mac-address СЛУЧАЙНЫЙ адрес при каждой загрузке
+# (видно в /proc/device-tree/soc/ethernet@*/local-mac-address). Следствия:
+#   • MPLC Protect выводит SystemKey из MAC → Request key «плавает», и выданная
+#     лицензия становится недействительной после первой же перезагрузки;
+#   • стенд/учёт не могут опознать плату между прогонами.
+# SID (sunxi-sid0) — eFUSE процессора: уникален для каждого кристалла и не
+# меняется, поэтому MAC считаем из него. Адрес постоянен для платы и уникален
+# в партии. eth0 — чётный последний байт, eth1 = eth0 + 1 (пары плат не
+# пересекаются). Явный override — SA02M_MAC_ETH0/ETH1 в /etc/sa02m-mac.conf.
+SA02M_SID_NVMEM=/sys/bus/nvmem/devices/sunxi-sid0/nvmem
+
+sa02m_mac_from_sid() {
+  local sid_hex b2 b3 b4 b5
+  [ -r "$SA02M_SID_NVMEM" ] || return 1
+  sid_hex=$(od -An -tx1 -N16 "$SA02M_SID_NVMEM" 2>/dev/null | tr -d ' \n')
+  [ ${#sid_hex} -eq 32 ] || return 1
+  # последние 4 байта SID (word3) уникальны для кристалла
+  b2=${sid_hex:24:2}; b3=${sid_hex:26:2}; b4=${sid_hex:28:2}; b5=${sid_hex:30:2}
+  case "$b2$b3$b4$b5" in 00000000|ffffffff) return 1 ;; esac
+  b5=$(printf '%02x' $(( 0x$b5 & 0xfe )))   # чётный: eth1 = +1 без пересечений
+  printf '02:53:%s:%s:%s:%s\n' "$b2" "$b3" "$b4" "$b5"
+}
+
+sa02m_mac_next() {   # 02:53:aa:bb:cc:dd → 02:53:aa:bb:cc:(dd+1)
+  local hex=${1//:/} next
+  printf -v next '%012x' "$(( 16#$hex + 1 ))"
+  [[ ${#next} == 12 ]] || return 1
+  printf '%s:%s:%s:%s:%s:%s\n' "${next:0:2}" "${next:2:2}" "${next:4:2}" "${next:6:2}" "${next:8:2}" "${next:10:2}"
+}
+
+# Resolve by logical port before renaming a device. The kernel keeps its address
+# across RTM_SETLINK rename, so the add/move event cannot expose a random MAC.
+MAC_CONFIG=/etc/sa02m-mac.conf
+MAC_LOCK_DIR=/run
+
+# Linux keeps ifindex across a rename. Confirm both readings a second time
+# before refusing two different devices; a disappearing old name is normal.
+sa02m_mac_port_unambiguous() {
+    local canonical=$1 candidate=$2 legacy="end${1#eth}" eth_idx old_idx eth_again old_again device
+    device=$(readlink -f "$SYS_NET/$candidate/device" 2>/dev/null) || device=
+    if [[ "$device" =~ /usb[0-9]+/ ]]; then
+        log ERROR "$candidate: external USB network interface cannot own the onboard MAC"
+        return 1
+    fi
+    if [[ -d "$SYS_NET/$canonical" && -d "$SYS_NET/$legacy" ]]; then
+        IFS= read -r eth_idx < "$SYS_NET/$canonical/ifindex" &&
+            IFS= read -r old_idx < "$SYS_NET/$legacy/ifindex" &&
+            IFS= read -r eth_again < "$SYS_NET/$canonical/ifindex" &&
+            IFS= read -r old_again < "$SYS_NET/$legacy/ifindex" || {
+                [[ ! -d "$SYS_NET/$canonical" || ! -d "$SYS_NET/$legacy" ]]; return $?
+            }
+        if [[ ! "$eth_idx" =~ ^[1-9][0-9]*$ || ! "$old_idx" =~ ^[1-9][0-9]*$ ||
+              "$eth_idx" != "$old_idx" || "$eth_again" != "$eth_idx" || "$old_again" != "$old_idx" ]]; then
+            log ERROR "$canonical: conflicting interface indices for $canonical and $legacy"
+            return 1
+        fi
+    fi
+    return 0
+}
+
+sa02m_mac_apply() (
+    local iface=$1 canonical=$2 mode=${3:-apply} want="" base="" cur flags was_up=0 rc=0 stanza opts
+    if [[ -f "$MAC_CONFIG" ]]; then
+        # Existing root-managed operator overrides are authoritative for this boot.
+        . "$MAC_CONFIG" || return 1
+    fi
+    case "$canonical:$iface" in
+        eth0:eth0|eth0:end0) want=${SA02M_MAC_ETH0:-} ;;
+        eth1:eth1|eth1:end1) want=${SA02M_MAC_ETH1:-} ;;
+        *) return 1 ;;
+    esac
+    # Older installations can own the licensed address in the effective
+    # ifupdown stanza (including sourced files). During ifup its parsed value
+    # is already supplied to the hook, so never recurse into ifquery there.
+    if [[ "$mode" == pre-up ]]; then
+        stanza=${IF_HWADDRESS:-}
+    else
+        opts=$(timeout 2 ifquery --no-mappings "$canonical" 2>/dev/null) || opts=
+        stanza=$(printf '%s\n' "$opts" | sed -n 's/^hwaddress:[[:space:]]*//p')
+    fi
+    stanza=${stanza#ether }
+    if [[ -n "$stanza" ]]; then
+        if [[ -n "$want" && "${want,,}" != "${stanza,,}" ]]; then
+            log ERROR "$canonical: conflict between MAC override and ifupdown hwaddress"
+            return 1
+        fi
+        want=$stanza
+    fi
+    if [[ -z "$want" ]]; then
+        base=${SA02M_MAC_ETH0:-$(sa02m_mac_from_sid || true)}
+        if [[ -z "$base" ]]; then
+            log WARN "$canonical: MAC override and usable SID unavailable"
+            [[ "$mode" != verify ]]; return $?
+        fi
+        want=$base
+        if [[ "$canonical" == eth1 ]]; then
+            [[ "$base" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || return 1
+            want=$(sa02m_mac_next "$base") || return 1
+        fi
+    fi
+    want=${want,,}
+    if [[ ! "$want" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ || "$want" == 00:00:00:00:00:00 ]] ||
+        (( 16#${want:0:2} & 1 )); then
+        log ERROR "$canonical: configured Ethernet MAC is invalid"
+        return 1
+    fi
+    # ifup and udev may converge on the same port. fd closes on every exit.
+    exec 9>"$MAC_LOCK_DIR/sa02m-mac-$canonical.lock" || return 1
+    flock -w 5 9 || return 1
+    sa02m_mac_port_unambiguous "$canonical" "$iface" || return 1
+    IFS= read -r cur < "$SYS_NET/$iface/address" || return 1
+    [[ "${cur,,}" == "$want" ]] && return 0
+    if [[ "$mode" == verify ]]; then
+        log ERROR "$canonical: expected Ethernet identity is not active"
+        return 1
+    fi
+    if ! IFS= read -r flags < "$SYS_NET/$iface/flags" ||
+        [[ ! "$flags" =~ ^0x[0-9a-fA-F]{1,8}$ ]]; then
+        log ERROR "$iface: cannot read administrative state for MAC assignment"
+        return 1
+    fi
+    was_up=$((flags & 1))
+    if (( was_up )) && ! ip link set dev "$iface" down; then
+        log ERROR "$iface: could not bring the link down for MAC assignment"
+        return 1
+    fi
+    if ! ip link set dev "$iface" address "$want" ||
+        ! IFS= read -r cur < "$SYS_NET/$iface/address" || [[ "${cur,,}" != "$want" ]]; then
+        log ERROR "$iface: expected MAC was not applied"
+        rc=1
+    else
+        log OK "$iface: stable MAC applied for $canonical"
+    fi
+    if (( was_up )) && ! ip link set dev "$iface" up; then
+        log ERROR "$iface: не удалось восстановить состояние UP"
+        rc=1
+    fi
+    return "$rc"
+)
+
 # ── canonicalize_pair <legacy> <canonical> ────────────────────────────────
 # 0 = pair ended canonical or absent; 1 = legacy still present after a failure.
 canonicalize_pair() {
@@ -155,7 +297,7 @@ canonicalize_pair() {
     while :; do
         if [ -d "$SYS_NET/$canonical" ] && udev_initialized "$canonical"; then
             log INFO "$canonical: already canonical (settled)"
-            return 0
+            sa02m_mac_apply "$canonical" "$canonical"; return $?
         fi
         if [ -d "$SYS_NET/$legacy" ] && udev_initialized "$legacy"; then
             break    # settled legacy device — rename it below
@@ -175,7 +317,7 @@ canonicalize_pair() {
     if [ "$degraded" = "1" ]; then
         if [ -d "$SYS_NET/$canonical" ]; then
             log WARN "$canonical: udev db entry absent after ${WAIT_SECS}s — treating current name as settled"
-            return 0
+            sa02m_mac_apply "$canonical" "$canonical"; return $?
         fi
         if [ ! -d "$SYS_NET/$legacy" ]; then
             log INFO "$legacy: absent after ${WAIT_SECS}s — nothing to do"
@@ -193,6 +335,7 @@ canonicalize_pair() {
     #    no altnames, and its failure never aborts the rename that follows.
     #    NOTE: this necessity is reasoned, NOT verified on real hardware — see
     #    the honesty section of docs/contracts/ethernet-iface-naming.md.
+    sa02m_mac_port_unambiguous "$canonical" "$legacy" || return 1
     if ip -d link show "$legacy" 2>/dev/null \
         | grep -qE "^[[:space:]]*altname[[:space:]]+${canonical}[[:space:]]*$"; then
         log INFO "$legacy: holds altname $canonical — dropping it before the rename"
@@ -209,6 +352,13 @@ canonicalize_pair() {
         ip link set dev "$legacy" down 2>/dev/null || true
     fi
 
+    if ! sa02m_mac_apply "$legacy" "$canonical"; then
+        if [[ ! -d "$SYS_NET/$legacy" && -d "$SYS_NET/$canonical" ]]; then
+            sa02m_mac_apply "$canonical" "$canonical"; return $?
+        fi
+        if (( was_up )); then ip link set dev "$legacy" up || true; fi
+        return 1
+    fi
     if err=$(ip link set dev "$legacy" name "$canonical" 2>&1); then
         log OK "$legacy -> $canonical: renamed"
         if [ "$LIVE_MODE" = "1" ] && [ "$was_up" = "1" ]; then
@@ -227,6 +377,7 @@ canonicalize_pair() {
     if [ ! -d "$SYS_NET/$legacy" ]; then
         if [ -d "$SYS_NET/$canonical" ]; then
             log INFO "$legacy -> $canonical: legacy vanished mid-flight, canonical present — converged by a concurrent run (${err:-})"
+            sa02m_mac_apply "$canonical" "$canonical"; return $?
         else
             log INFO "$legacy: vanished mid-flight — nothing to do"
         fi
@@ -244,6 +395,15 @@ canonicalize_pair() {
 }
 
 # ── main ──────────────────────────────────────────────────────────────────
+case "${1:-}" in
+    --if-pre-up)
+        case "${IFACE:-}" in
+            eth0|eth1) sa02m_mac_apply "$IFACE" "$IFACE" pre-up; exit $? ;;
+            end0|end1) sa02m_mac_apply "$IFACE" "eth${IFACE#end}" pre-up; exit $? ;;
+            *) exit 0 ;;
+        esac ;;
+    --verify-primary) sa02m_mac_apply eth0 eth0 verify; exit $? ;;
+esac
 rotate_log
 : > "$RENAMED_STATE" 2>/dev/null || true
 

@@ -19,6 +19,12 @@ if [ -f "$ETC_DIR/sa02m-iface-canonical.sh" ]; then
     sa02m_atomic_install -m 755 "$ETC_DIR/sa02m-iface-canonical.sh" /usr/local/sbin/sa02m-iface-canonical.sh
 fi
 
+install -d -m 755 /etc/network/if-pre-up.d
+sa02m_atomic_install -m 755 "$ETC_DIR/network/if-pre-up.d/sa02m-ethernet-mac" /etc/network/if-pre-up.d/sa02m-ethernet-mac || exit 1
+
+install -d -m 755 /etc/systemd/system/mplc4.service.d
+sa02m_atomic_install -m 644 "$ETC_DIR/systemd/system/mplc4.service.d/sa02m-ethernet-identity.conf" /etc/systemd/system/mplc4.service.d/sa02m-ethernet-identity.conf || exit 1
+
 if [ -f "$ETC_DIR/systemd/sa02m-iface-canonical.service" ]; then
     log INFO "Установка sa02m-iface-canonical.service"
     sa02m_atomic_install -m 644 "$ETC_DIR/systemd/sa02m-iface-canonical.service" \
