@@ -552,6 +552,26 @@ class SnapshotTests(unittest.TestCase):
             self.assertIsNone(stale['_status_meta']['age_s'])
             self.assertEqual(stale['hw_do'], -1)
 
+    def test_system_settings_bypass_dashboard_cache_and_disabled_block(self):
+        cgi, env = self.fixture()
+        blocks = self.path/'blocks.conf'
+        blocks.write_text('SA02M_STATUS_ENABLE_SYSTEM=1\n')
+        config = self.path/'storage.conf'
+        config.write_text('STORAGE_AUTO_FORMAT=0\n')
+        script = cgi/'status.cgi'
+        script.write_text(script.read_text().replace('/etc/sa02m_storage.conf', str(config)))
+        env.update(STATUS_BLOCKS_CONF=str(blocks))
+        def request(query):
+            return self.request(script, {**env, 'QUERY_STRING':query})['storage_auto_format']
+        self.assertEqual(request('part=system'), 0)
+        config.write_text('STORAGE_AUTO_FORMAT=1\n')
+        self.assertEqual(request('part=system'), 0, 'ordinary dashboard reads keep the existing TTL')
+        self.assertEqual(request('part=system&settings=1'), 1)
+        blocks.write_text('SA02M_STATUS_ENABLE_SYSTEM=0\n')
+        self.assertEqual(request('part=system&settings=1'), 1)
+        config.write_text('STORAGE_AUTO_FORMAT=0\n')
+        self.assertEqual(request('part=system&settings=1'), 0)
+
     def test_all_shipped_usb_holder_argvs_match_only_the_configured_line(self):
         script = """
           . "$1"

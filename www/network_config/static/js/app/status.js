@@ -10,6 +10,8 @@
 const STATUS_SNAPSHOT_INTERVAL_MS = 6000;
 const STATUS_SNAPSHOT_TIMEOUT_MS = 3000;
 let _statusSnapshotMode = false;
+let _systemSettingsRequest = 0;
+let _storageFormatPending = false;
 let _statusSnapshotBusy = false;
 let _statusSnapshotLastFetchMs = -Infinity;
 let _statusSnapshotBoot = null;
@@ -1145,7 +1147,7 @@ function applyLoadStatus(d) {
   }
 }
 
-function applySystemStatus(d) {
+function applySystemStatus(d, fromSettings) {
   _lastSystemStatus = d;
   if (d.cpu_model) setText('cpu-model',   d.cpu_model);
   else setText('cpu-model', '\u00a0');
@@ -1166,6 +1168,13 @@ function applySystemStatus(d) {
 
   updateCpuProfileTile(d);
 
+  const settings = document.getElementById('tab-system');
+  if (fromSettings || !(settings && settings.classList && settings.classList.contains('active'))) {
+    applyStorageAutoFormat(d);
+  }
+}
+
+function applyStorageAutoFormat(d) {
   const btn = document.getElementById('storage-format-toggle');
   const lbl = document.getElementById('storage-format-toggle-label');
   if (btn) {
@@ -1176,7 +1185,7 @@ function applySystemStatus(d) {
     const ready = installed && valueKnown;
     btn.dataset.storageReady = ready ? '1' : '0';
     btn.dataset.storageOn = on ? '1' : '0';
-    btn.disabled = !ready;
+    btn.disabled = !ready || _storageFormatPending;
     btn.className = 'btn btn-danger system-action-btn';
     const label = !installedKnown || (installed && !valueKnown) ? 'Нет данных'
       : !installed ? 'НЕ УСТАНОВЛЕНО' : on ? 'ВКЛЮЧЕНО' : 'ОТКЛЮЧЕНО';
@@ -1223,7 +1232,10 @@ function fetchWithTimeout(url, options, timeoutMs) {
 
 function setStorageAutoFormat(enabled) {
   const btn = document.getElementById('storage-format-toggle');
-  if (!btn || btn.disabled || btn.dataset.storageReady !== '1') return;
+  if (!btn || btn.disabled || btn.dataset.storageReady !== '1' || _storageFormatPending) return;
+  _systemSettingsRequest++;
+  _storageFormatPending = true;
+  btn.disabled = true;
   const body = 'enabled=' + encodeURIComponent(enabled ? '1' : '0');
   fetchWithTimeout('cgi-bin/storage_format_set.cgi', {
     method: 'POST',
@@ -1233,16 +1245,19 @@ function setStorageAutoFormat(enabled) {
   }, 12000)
     .then(function (r) { return r.json(); })
     .then(function (j) {
-      if (j.ok) {
-        fetchSystemWidget();
-        toast(enabled ? 'ВКЛЮЧЕНО' : 'ОТКЛЮЧЕНО', 'success');
-      } else if (j.error === 'storage_tools_not_installed') {
-        toast('На устройстве не установлен storage-mount (запустите установщик)', 'error');
+      _storageFormatPending = false;
+      if (j.ok && (j.storage_auto_format === 0 || j.storage_auto_format === 1)) {
+        applyStorageAutoFormat({storage_mount_installed: 1, storage_auto_format: j.storage_auto_format});
+        toast(j.storage_auto_format ? 'ВКЛЮЧЕНО' : 'ОТКЛЮЧЕНО', 'success');
       } else {
-        toast('Ошибка: ' + (j.error || 'unknown'), 'error');
+        fetchSystemWidget();
+        toast(j.error === 'storage_tools_not_installed' ? 'На устройстве не установлен storage-mount (запустите установщик)'
+          : 'Ошибка: ' + (j.error || 'unknown'), 'error');
       }
     })
     .catch(function (e) {
+      _storageFormatPending = false;
+      fetchSystemWidget();
       if (e && e.name === 'AbortError') {
         toast('Таймаут запроса — интерфейс не завис, повторите', 'error');
       } else {
@@ -1701,7 +1716,19 @@ function fetchStatusMain(force) {
 }
 
 function fetchSystemWidget() {
-  fetchBackgroundPart('system', applySystemStatus);
+  if (_storageFormatPending) return;
+  const request = ++_systemSettingsRequest;
+  applyStorageAutoFormat({});
+  // This form is outside the dashboard poll generation. A tab switch may retire
+  // that generation while this explicit, authenticated settings request is in flight.
+  return fetchWithTimeout('cgi-bin/status.cgi?part=system&settings=1', {
+    credentials: 'same-origin', cache: 'no-store'
+  }, 12000).then(function (r) {
+    if (!r.ok) throw new Error('Settings unavailable');
+    return r.json();
+  }).then(function (d) {
+    if (request === _systemSettingsRequest && !d.error) applySystemStatus(d, true);
+  }).catch(function () { /* An unverified setting remains disabled. */ });
 }
 
 function shortGitSha(sha) {

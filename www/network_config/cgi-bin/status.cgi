@@ -33,6 +33,13 @@ case "${QUERY_STRING:-}" in
     *part=core*)     STATUS_PART=core ;;
 esac
 
+# An explicit System settings visit reads the installed policy directly. The
+# dashboard's visibility flag and TTL do not describe the editable settings form.
+STATUS_SYSTEM_SETTINGS=0
+if [[ "$STATUS_PART" == system && "&${QUERY_STRING:-}&" == *'&settings=1&'* ]]; then
+    STATUS_SYSTEM_SETTINGS=1
+fi
+
 # Opt-in fast services list: skip the `sudo CTL list` disabled/masked
 # refinement so «Службы» paints its real rows early (a cold build is still ~4 s
 # on the board, bench 1.135 2026-11-11); the full poll refines a moment later. Strict allow-list — only the literal fast=1 flag on part=services
@@ -1741,7 +1748,7 @@ is_rt_kernel_status() {
 }
 
 gather_system_metrics() {
-    if ! status_block_enabled system; then
+    if [[ "$STATUS_SYSTEM_SETTINGS" != 1 ]] && ! status_block_enabled system; then
         BOARD=""
         CPU_MODEL=""
         KERNEL_VER=""
@@ -2850,7 +2857,11 @@ case "$STATUS_PART" in
         status_emit_live build_load_json
         ;;
     system)
-        cache_print_or_build "${CACHE_DIR}/system.json" 30 build_system_json
+        if [[ "$STATUS_SYSTEM_SETTINGS" == 1 ]]; then
+            status_emit_live build_system_json
+        else
+            cache_print_or_build "${CACHE_DIR}/system.json" 30 build_system_json
+        fi
         ;;
     services)
         if [ "${STATUS_SERVICES_FAST:-0}" = "1" ]; then
