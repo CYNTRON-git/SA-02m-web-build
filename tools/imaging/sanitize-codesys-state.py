@@ -18,6 +18,9 @@ CMACT = 'var/lib/CodeMeter/CmAct'
 SPOOL = 'var/spool/ctmp'
 PLC = 'var/opt/codesys'
 PKI = PLC + '/.pki/own'
+USER_CFG = 'etc/codesyscontrol/CODESYSControl_User.cfg'
+ASSIGNMENTS = {(b'cmpusermgr', b'asymmetricauthkey'): '/key/',
+               (b'cmpsecurechannel', b'certificatehash'): '/cert/'}
 CMACT_FILE = re.compile(r'[0-9]{7}_[a-fA-F0-9]{40}\.(?:wbc|WibuCmActLic|WibuCmActDyn)')
 SPOOL_FILES = {'BuHt.winsecurity', 'FS98miniHead.winsecurity'}
 PUBLIC = {
@@ -208,6 +211,74 @@ class Image:
                 candidates[path] = (parent, info, digest)
         return candidates
 
+    def config_change(self, candidates):
+        directory, _, name = USER_CFG.rpartition('/')
+        parent = self.directory(directory)
+        if parent is None or name not in os.listdir(parent):
+            return None
+        info, digest = file_info(parent, name, self.mid)
+        if info.st_uid or info.st_gid or info.st_mode & 0o022 or info.st_size > 1 << 20:
+            raise ValueError('untrusted PLC user configuration')
+        owned = {}
+        for path in candidates:
+            for kind in ASSIGNMENTS.values():
+                if path.startswith(PKI + kind):
+                    owned.setdefault(kind, set()).add(Path(path).stem.lower().encode())
+        with opened(name, os.O_RDONLY | os.O_NOFOLLOW, parent) as fd:
+            with os.fdopen(fd, 'rb', closefd=False) as f:
+                old = f.read()
+        if hashlib.sha256(old).hexdigest() != digest:
+            raise ValueError('PLC user configuration changed during inspection')
+        section = b''
+        seen = set()
+        kept = []
+        for line in old.splitlines(keepends=True):
+            stripped = line.strip()
+            header = re.fullmatch(rb'\[([^]\r\n]+)\]\s*(?:[;#].*)?', stripped)
+            if header:
+                section = header[1].strip().lower()
+            elif stripped.startswith(b'['):
+                raise ValueError('ambiguous PLC configuration section')
+            elif b'=' in stripped and not stripped.startswith((b';', b'#')):
+                key, value = stripped.split(b'=', 1)
+                field = (section, key.strip().lower())
+                if field in ASSIGNMENTS:
+                    if field in seen or value.strip().lower() not in owned.get(ASSIGNMENTS[field], set()):
+                        raise ValueError('unverified PLC key or certificate assignment')
+                    seen.add(field)
+                    continue
+            kept.append(line)
+        clean = b''.join(kept)
+        for values in owned.values():
+            if any(value in clean.lower() for value in values):
+                raise ValueError('obsolete PLC identity in an unreviewed configuration field')
+        return (parent, info, digest, clean) if seen else None
+
+    def reset_assignments(self, change):
+        parent, planned, original, clean = change
+        name = USER_CFG.rsplit('/', 1)[1]
+        latest, digest = file_info(parent, name, self.mid)
+        if digest != original or latest.st_ctime_ns != planned.st_ctime_ns or not os.path.samestat(planned, latest):
+            raise ValueError('PLC user configuration changed before replacement')
+        with opened(name, os.O_RDONLY | os.O_NOFOLLOW, parent) as source:
+            output, staged = tempfile.mkstemp(prefix='.sa02m-factory-config-', dir=f'/proc/self/fd/{parent}')
+            try:
+                with os.fdopen(output, 'wb') as f:
+                    f.write(clean)
+                    f.flush()
+                    os.fchown(f.fileno(), latest.st_uid, latest.st_gid)
+                    os.fchmod(f.fileno(), stat.S_IMODE(latest.st_mode))
+                    for key in os.listxattr(source):
+                        os.setxattr(f.fileno(), key, os.getxattr(source, key))
+                    os.fsync(f.fileno())
+                os.replace(Path(staged).name, name, src_dir_fd=parent, dst_dir_fd=parent)
+                os.fsync(parent)
+            finally:
+                try:
+                    os.unlink(Path(staged).name, dir_fd=parent)
+                except FileNotFoundError:
+                    pass
+
     def reject_stray_copies(self, candidates, fingerprints):
         sizes = {size for size, _ in fingerprints}
         def fail(exc):
@@ -286,11 +357,21 @@ def sanitize(root, device, image, apply, fingerprints):
         target = Image(fd, mid, stack)
         plan = target.plan()
         target.package_ownership(plan)
-        known = source_fingerprints(fingerprints, fd, plan_fingerprints(plan), apply)
-        target.reject_stray_copies(plan, known)
-        if plan and not apply:
+        config = target.config_change(plan)
+        current = plan_fingerprints(plan)
+        skip_paths = set(plan)
+        if config:
+            _, prior, digest, _ = config
+            current.add((prior.st_size, digest))
+            skip_paths.add(USER_CFG)
+        known = source_fingerprints(fingerprints, fd, current, apply)
+        target.reject_stray_copies(skip_paths, known)
+        if (plan or config) and not apply:
             raise ValueError('donor CodeMeter or PLC state remains')
         check_no_submounts(mid)
+        # Reset references first. A retry may find a clean config with pending private files.
+        if config:
+            target.reset_assignments(config)
         for path, (parent, before, digest) in plan.items():
             name = path.rsplit('/', 1)[1]
             after, now = file_info(parent, name, mid)
