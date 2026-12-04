@@ -120,7 +120,7 @@ class Image:
 
     def plan(self):
         candidates = {}
-        scopes = (CMACT, SPOOL, PKI, PKI + '/cert', PKI + '/key', PLC)
+        scopes = (CMACT, SPOOL, PKI, PKI + '/cert', PKI + '/key', PKI + '/key_exportable', PLC)
         cm_identity = None
         for scope in scopes:
             parent = self.directory(scope)
@@ -142,10 +142,15 @@ class Image:
                     raise ValueError('unexpected CodeMeter storage owner')
             elif owner.st_uid or owner.st_gid or owner.st_mode & 0o022:
                 raise ValueError('untrusted PLC storage')
-            for name in os.listdir(parent):
+            entries = os.listdir(parent)
+            if scope == PKI + '/key_exportable' and entries:
+                raise ValueError('unexpected contents in the exportable PLC key store')
+            if scope == PLC and set(entries) & POLICY_FILES not in (set(), POLICY_FILES):
+                raise ValueError('incomplete PLC object permission policy pair')
+            for name in entries:
                 path = scope + '/' + name
                 if scope == PKI:
-                    if name not in ('cert', 'key'):
+                    if name not in ('cert', 'key', 'key_exportable'):
                         raise ValueError('unreviewed entry below PLC own PKI')
                     continue
                 if scope == PLC:
