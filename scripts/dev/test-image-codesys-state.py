@@ -95,6 +95,28 @@ class FactoryStateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'file type'): self.inspect()
         self.assertTrue(spare.is_file())
 
+    def test_resets_only_matching_runtime_assignments(self):
+        path = self.root/factory.USER_CFG
+        path.parent.mkdir(parents=True)
+        original = b'; special comment\r\n[CmpUserMgr]\r\nSecurity.UserMgmtEnforce=YES\r\n'
+        manager = b'AsymmetricAuthKey=' + b'2'*40 + b'\r\n'
+        channel = b'[CmpSecureChannel]\r\nSECURITY.CommunicationMode=ONLY_ENCRYPTED\r\n'
+        certificate = b'CertificateHash = ' + b'1'*40 + b'\r\n'
+        path.write_bytes(original+manager+channel+certificate)
+        os.chmod(path, 0o640)
+        os.setxattr(path, 'user.fixture', b'preserved')
+        change = self.image.config_change(self.inspect())
+        self.image.reset_assignments(change)
+        self.assertEqual(path.read_bytes(), original+channel)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(os.getxattr(path, 'user.fixture'), b'preserved')
+        self.assertIsNone(self.image.config_change(self.inspect()))
+        for bad in (manager+manager, b'AsymmetricAuthKey='+b'3'*40+b'\n',
+                    b'; captured other reference '+b'2'*40+b'\n'):
+            path.write_bytes(original+bad)
+            with self.assertRaises(ValueError): self.image.config_change(self.inspect())
+            self.assertEqual(path.read_bytes(), original+bad)
+
     def test_out_of_scope_license_suffix_and_nested_backup(self):
         extra=self.root/'other/vendor-backup'
         extra.mkdir(parents=True)
