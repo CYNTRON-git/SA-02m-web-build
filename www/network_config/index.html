@@ -1729,6 +1729,11 @@
                  on an optgroup would let applyDataI18n() textContent-wipe options. -->
           </select>
         </div>
+        <div class="field" id="sh-video-field" hidden>
+          <label for="sh-video-url" data-i18n="Публичный HLS-поток для Алисы">Публичный HLS-поток для Алисы</label>
+          <input type="url" id="sh-video-url" maxlength="2048" autocomplete="off" spellcheck="false" aria-describedby="sh-video-hint">
+          <small id="sh-video-hint" data-i18n="Необязательно. Готовый HTTPS-плейлист без паролей и токенов. Допустима числовая версия ?v=1.">Необязательно. Готовый HTTPS-плейлист без паролей и токенов. Допустима числовая версия ?v=1.</small>
+        </div>
         <div class="field sh-field-half" id="sh-icon-field" hidden>
           <label for="sh-dev-icon" data-i18n="Значок">Значок</label>
           <select id="sh-dev-icon">
