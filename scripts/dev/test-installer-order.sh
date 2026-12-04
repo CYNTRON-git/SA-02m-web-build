@@ -165,8 +165,9 @@ echo "── 3. 06-alice.sh: the Carel package lands before the tree that import
 # beside its consumer. The import is fail-soft, so a tear degrades rather than
 # crash-loops — but the ORDER is the same floor as the other two, and until
 # this pin it was guarded only by the comment at the call site.
-order_pin scripts/06-alice.sh "3a Carel pkg → alice rsync" '^[[:space:]]*sa02m_install_carel_pkg ' '^[[:space:]]*rsync '
-order_pin scripts/06-alice.sh "3b SPODES pkg → alice rsync" '^[[:space:]]*sa02m_install_spodes_pkg ' '^[[:space:]]*rsync '
+alice_tree='^[[:space:]]*sa02m_rsync_code_tree "\$OPT_SRC" "\$INSTALL_DIR"([[:space:]]|$)'
+order_pin scripts/06-alice.sh "3a Carel pkg → alice rsync" '^[[:space:]]*sa02m_install_carel_pkg ' "$alice_tree"
+order_pin scripts/06-alice.sh "3b SPODES pkg → alice rsync" '^[[:space:]]*sa02m_install_spodes_pkg ' "$alice_tree"
 
 echo "── 4. install.sh: every module runs through sa02m_run_module, which syncs ──"
 raw_bash=$(stripped_count install.sh '^[[:space:]]*bash "\$SCRIPT_DIR/scripts/')

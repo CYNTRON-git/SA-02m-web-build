@@ -230,7 +230,8 @@ def installer_rootfs(folder, *, active_peer=False, service_hook=False):
     installer = re.sub(r"(?<![A-Za-z0-9_$}])/(?:opt|etc|var|usr/lib/systemd|lib/systemd)(?=/)",
                        lambda match: str(destination) + match[0], installer)
     (scripts / "11-devices.sh").write_text(installer)
-    (scripts / "lib.sh").write_text('''check_root() { :; }
+    (scripts / "lib.sh").write_text('''source "$FIXTURE_INSTALL_LIB"
+check_root() { :; }
 log() { printf '%s\\n' "$*"; }
 sa02m_render_nginx_site() { return 1; }
 sa02m_svc_capture() { printf 'capture %s\\n' "$*"; }
@@ -242,6 +243,7 @@ sa02m_atomic_install() { install "$@"; }
     (shim / "systemctl").write_text("#!/bin/sh\necho forbidden-manager-call >&2\nexit 79\n")
     (shim / "systemctl").chmod(0o755)
     env = {**os.environ, "SA02M_ROOTFS_BUILD": "1", "PATH": str(shim) + ":/usr/bin:/bin",
+           "FIXTURE_INSTALL_LIB": str(ROOT / "scripts/lib.sh"),
            "STAND_DEVICES_EVENTS_STATE_DIR": str(destination / "var/lib/sa02m-devices/event-journal"),
            "STAND_DEVICES_EVENTS_BOOTSTRAP_DIR": str(destination / "var/lib/sa02m-devices-journal-init"),
            "STAND_DEVICES_EVENTS_UPDATE_DIR": str(destination / "var/lib/sa02m-update")}

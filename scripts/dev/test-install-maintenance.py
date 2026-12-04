@@ -385,6 +385,7 @@ class GuardTests(unittest.TestCase):
         # installs as the running user, so the case runs unprivileged and the
         # root:root request is still asserted below.
         (stage / "scripts/lib.sh").write_text(
+            'source "$FIXTURE_INSTALL_LIB"\n'
             'check_root() { :; }\n'
             'getent() { return 1; }\nid() { return 1; }\n'
             'groupadd() { echo group >> "$COMMANDS"; }\n'
@@ -409,6 +410,7 @@ class GuardTests(unittest.TestCase):
         module = stage / "scripts/03a-port-coordinator.sh"
         module.write_text(source)
         env = {**os.environ, "SA02M_ROOTFS_BUILD": "1", "SA02M_INSTALL_GUARDED": "1",
+               "FIXTURE_INSTALL_LIB": str(ROOT / "scripts/lib.sh"),
                "TARGET": str(target), "COMMANDS": str(commands), "OWNERS": str(owners)}
         seed = "root:root %s/etc/sa02m/port-coordinator.json" % target
         for expected in ('{"seed":true}', '{"operator":"preserved"}'):
@@ -423,6 +425,7 @@ class GuardTests(unittest.TestCase):
             # is installed only while absent.
             self.assertEqual(owners.read_text().splitlines(), [
                 "root:root %s/etc/sa02m" % target,
+                "root:root %s/opt/sa02m-port-coordinator" % target,
                 *([seed] if expected == '{"seed":true}' else []),
                 "root:root %s/etc/systemd/system/sa02m-port-coordinator.service" % target,
             ])

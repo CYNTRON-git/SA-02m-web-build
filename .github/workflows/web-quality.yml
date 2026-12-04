@@ -38,8 +38,10 @@ jobs:
       QUALITY_STRICT: '1'
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch the fixed oldest Home API pilot baseline
-        run: git fetch --no-tags --depth=1 origin 5e367530de3ab283e1060c32017091bdf75b25e3
+      - name: Fetch historical Home API and released updater fixtures
+        run: |
+          git fetch --no-tags --depth=1 origin 5e367530de3ab283e1060c32017091bdf75b25e3
+          git fetch --no-tags --depth=1 origin b835a3dd9a07221eb609d75d8d0119a4d263247a
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
