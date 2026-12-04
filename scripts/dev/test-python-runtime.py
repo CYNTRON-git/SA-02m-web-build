@@ -1,11 +1,13 @@
 #!/usr/bin/python3
 # comment-mutation-proof-exempt: exercises wheel contents, runtime entry points, native integrity and refusal on filesystem mutations.
 """Offline product catalogue, trust and consumer-boundary regressions."""
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from email.parser import BytesParser
+import hashlib
 import io
 import json
 import os
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -23,6 +25,9 @@ from integrity import Unavailable, sha, tree_digest, trusted
 from native_guard import stamp,check
 import runtime
 from runtime import Catalogue
+
+sys.path.insert(0,str(ROOT/"opt/sa02m-runtime-transition"))
+import retirement
 
 
 class RuntimeTest(unittest.TestCase):
@@ -82,7 +87,8 @@ class RuntimeTest(unittest.TestCase):
         self.assertTrue(entry["target"].endswith("/sa02m-mqtt-opcua-managed.py"))
         self.assertTrue((ROOT/entry["source"]).read_text().count("/sa02m-mqtt-opcua.py -c")==1)
         native=group["native"]
-        self.assertEqual(native["openssl"],"4.0.3")
+        self.assertEqual(native["openssl"],"4.1.1")
+        self.assertEqual(self.manifest["packages"]["cryptography"]["version"], "51.0.1")
         path=CAT/"wheelhouse"/self.manifest["wheelset"]
         for pin,ident in native["members"].items():
             with zipfile.ZipFile(path/self.manifest["packages"][pin]["file"]) as wheel:
@@ -169,6 +175,97 @@ class RuntimeTest(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):cat.validate()
                 wheel.write_bytes(bytes(len(saved)))
                 with self.assertRaisesRegex(Unavailable,"file mismatch"):cat.validate()
+
+    @unittest.skipUnless(sys.platform == "linux" and os.geteuid() == 0, "requires root-owned cache under /run")
+    def test_stage_homekit_from_full_kit_refuses_stale_or_foreign_wheels(self):
+        stage = runpy.run_path(str(ROOT/"scripts/stage-homekit-wheels.py"))["stage"]
+        with tempfile.TemporaryDirectory(dir="/run") as folder:
+            root = Path(folder)
+            src, dest = root/"source", root/"destination"
+            wheels = src/"vendor/homekit"
+            refs = src/"vendor-src/admission/homekit"
+            lockbase = src/"opt/sa02m-homekit"
+            for path in (wheels,refs,lockbase):
+                path.mkdir(parents=True)
+            blob = b"the authenticated distribution"
+            digest = hashlib.sha256(blob).hexdigest()
+            name = "private-1.0-cp312-cp312-linux_armv7l.whl"
+            (wheels/name).write_bytes(blob)
+            (refs/"package-files.json").write_text(json.dumps({"wheels":{name:{"bytes":len(blob),"sha256":digest}}}))
+            (lockbase/"requirements.lock").write_text("private==1.0 --hash=sha256:"+digest+"\n")
+            self.assertEqual(stage(src,dest),1)
+            self.assertEqual((dest/name).read_bytes(),blob)
+            (wheels/name).write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError,"incorrect locked wheel"):
+                stage(src,dest)
+            self.assertEqual((dest/name).read_bytes(),blob)
+            (wheels/name).write_bytes(blob)
+            foreign = dest/"user-1-py3-none-any.whl"
+            foreign.write_bytes(b"retain")
+            with self.assertRaisesRegex(ValueError,"unrecognized existing wheel"):
+                stage(src,dest)
+            self.assertEqual(foreign.read_bytes(),b"retain")
+
+    def test_bind_aliases_use_decoded_underlying_mount_root(self):
+        folder = Path("/real base/releases/old")
+        own, alias = list(retirement.mounts(
+            b"12 1 8:1 / / rw - ext4 /dev/root rw\n"
+            b"14 1 8:1 /real\\040base/releases/old /alt rw - ext4 /dev/root rw\n"))
+        self.assertFalse(retirement.mounted_alias(folder, b"8:1", folder, own, [own]))
+        self.assertTrue(retirement.mounted_alias(folder, b"8:1", folder, own, [own,alias]))
+        self.assertTrue(retirement.mounted_alias(folder, b"8:1", folder, own,
+                        [own,(b"8:1",folder.parent,Path("/another"))]))
+
+    @unittest.skipUnless(sys.platform == "linux" and os.geteuid() == 0, "requires root-owned release state on Linux")
+    def test_retire_only_previous_stock_after_new_boot_and_retry(self):
+        with tempfile.TemporaryDirectory(dir="/run") as tmp, ExitStack() as patches:
+            root = Path(tmp)
+            base, wheels, state = (root / name for name in ("python", "wheels", "state"))
+            for dest in (base/"releases", wheels, state):
+                dest.mkdir(parents=True)
+            oldhash = sorted(retirement.OLD_MANIFESTS)[0]
+            rid, newrid, manifest = "1"*64, "2"*64, "3"*64
+            old = base/"releases"/rid
+            old.mkdir()
+            (old/"owned").write_text("owned")
+            selected = {"release_id": newrid, "manifest_sha256": manifest}
+            previous = {"boot_id":"previous", "phase":"owned", "source":"source"}
+            result = {"phase":"complete", "source":"source", "boot_id":"current", "runtime":selected}
+            index = base/("prepared-"+oldhash+".json")
+            index.write_text(json.dumps({"release_id":rid}))
+            (state/"active").write_text(json.dumps(selected))
+            for key, value in (("BASE",base),("STATE",state),("WHEELS",wheels),("PENDING",state/"pending"),
+                               ("ACTIVE",state/"active")):
+                patches.enter_context(patch.object(retirement,key,value))
+            catalogue = SimpleNamespace(identity=manifest,manifest={"wheelset":"new","groups":{}})
+            patches.enter_context(patch.object(runtime,"Catalogue",return_value=catalogue))
+            def verify(folder, *args):
+                self.assertEqual((folder/"owned").read_text(), "owned")
+            patches.enter_context(patch.object(retirement,"verify_release",side_effect=verify))
+            sentinel = base/"releases"/("9"*64)
+            sentinel.mkdir()
+            (sentinel/"foreign").write_text("retain")
+            retirement.retire(dict(previous,boot_id="current"),result,"current")
+            self.assertTrue(old.exists())
+            (state/"pending").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "previous_python_release_unverified"):
+                retirement.retire(dict(previous, boot_id="current"), result, "current")
+            self.assertTrue(old.exists() and index.exists())
+            (state/"pending").unlink()
+            with (old/"owned").open() as handle:
+                with self.assertRaises(BlockingIOError):
+                    retirement.retire(previous,result,"current")
+                self.assertEqual(handle.read(), "owned")
+            self.assertTrue((state/"pending").is_file())
+            with patch.object(retirement.shutil,"rmtree",side_effect=OSError("power loss after rename")):
+                with self.assertRaisesRegex(OSError,"power loss"):
+                    retirement.retire(previous,result,"current")
+            self.assertTrue((old.parent/(".retired-pyca50-"+rid)).exists())
+            self.assertTrue(index.is_file())
+            retirement.retire(dict(previous,boot_id="current"),result,"current")
+            self.assertFalse(index.exists() or old.exists() or (state/"pending").exists())
+            self.assertTrue((sentinel/"foreign").is_file())
+            self.assertEqual(json.loads((state/"active").read_bytes()),selected)
 
     @unittest.skipUnless(os.geteuid() == 0, "requires a trusted venv under /run")
     def test_group_probe_budget_for_preparation_and_verification(self):

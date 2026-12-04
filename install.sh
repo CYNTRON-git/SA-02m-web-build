@@ -283,6 +283,9 @@ sa02m_run_module() {
     sync
     return "$rc"
 }
+if [ -e "$SCRIPT_DIR/vendor/homekit" ] || [ -L "$SCRIPT_DIR/vendor/homekit" ]; then
+    /usr/bin/python3 -I "$SCRIPT_DIR/scripts/stage-homekit-wheels.py"
+fi
 sa02m_run_module 01-system.sh
 sa02m_run_module 02-network.sh
 sa02m_run_module 03-webserver.sh
@@ -350,7 +353,17 @@ sync
 if [ "${SA02M_SKIP_HOMEKIT:-0}" != "1" ] && [ -f "$SCRIPT_DIR/scripts/06c-homekit.sh" ] \
    && { [ "${SA02M_WITH_HOMEKIT:-0}" = "1" ] || id -u sa02m-homekit >/dev/null 2>&1; }; then
     log INFO "──── Опциональный модуль: Apple HomeKit (sa02m-homekit) ────"
-    sa02m_run_module 06c-homekit.sh || log WARN "06c-homekit.sh завершился с ошибкой"
+    hk_existing=0
+    [ ! -x /opt/sa02m-homekit-venv/bin/python ] || hk_existing=1
+    hk_rc=0
+    sa02m_run_module 06c-homekit.sh || hk_rc=$?
+    if [ "$hk_rc" -ne 0 ]; then
+        if [ "$hk_existing" = 1 ]; then
+            log ERR "Обновление ранее установленного HomeKit прервано"
+            exit "$hk_rc"
+        fi
+        log WARN "06c-homekit.sh завершился с ошибкой"
+    fi
 fi
 # BSH Home Connect client — OPT-IN, read-only (Operator decisions Q-E/Q-G;
 # docs/contracts/home-connect.md), never in the factory image. Same gate shape

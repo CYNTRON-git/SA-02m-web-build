@@ -14,6 +14,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from files import ACTIVE, CACHE, HEX, MANAGER, STATE, boot, bounded_command, directory, optional, read, release_groups, source_id, sync, write_json
 import image_epoch
+import retirement
 from units import before_images, discover, install, restore, rollback_dropins, stop, validate_journal, verify_dropins, verify_processes
 
 EPOCH = STATE / 'epoch.json'
@@ -380,7 +381,10 @@ def main():
                 print(json.dumps(status('pending', 'ordinary_reboot_required', identity)))
                 return 75
             try:
-                result = activate(identity, boot())
+                current_boot = boot()
+                previous_epoch = optional(EPOCH)
+                result = activate(identity, current_boot)
+                retirement.retire(previous_epoch, result, current_boot)
             except (ValueError, OSError, subprocess.SubprocessError):
                 if JOURNAL.exists():
                     rollback(optional(JOURNAL))

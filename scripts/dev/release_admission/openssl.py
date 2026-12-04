@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .providers import canonical, require, sha
 
 
-def load(inventory, repo, folder, expected_digest):
+def load(inventory, repo, folder, expected_digest, expected_archive, range_matches):
     report=inventory.file("independent OpenSSL review",folder/"review.md")
     require(sha(report)==expected_digest,"unregistered independent OpenSSL review")
     block,=re.findall(r"^```json\r?\n(.*?)\r?\n```",report.read_text(encoding="utf-8"),re.S|re.M)
@@ -34,25 +34,26 @@ def load(inventory, repo, folder, expected_digest):
     require(native["openssl"]==artifact["openssl_version"] and native["members"]["cryptography"]==
             {"path":artifact["elf"],"sha256":artifact["elf_sha256"]},"reviewed OpenSSL ELF changed")
     with zipfile.ZipFile(inventory.wheelhouse/artifact["wheel"]) as wheel:
-        sbom,=[p for p in wheel.namelist() if p.endswith(".dist-info/sboms/sbom.json")]
-        require(hashlib.sha256(wheel.read(sbom)).hexdigest()==artifact["component_sbom_sha256"] and
-                wheel.getinfo(artifact["elf"]).file_size==artifact["elf_bytes"],"reviewed native SBOM changed")
+        component, = [n for n in wheel.namelist() if n.endswith(".dist-info/sboms/sbom.json")]
+        rust, = [n for n in wheel.namelist() if n.endswith(".dist-info/sboms/cryptography-rust.cyclonedx.json")]
+        expected = {component: artifact["component_sbom_sha256"], rust: artifact["rust_sbom_sha256"]}
+        observed = {n: hashlib.sha256(wheel.read(n)).hexdigest() for n in wheel.namelist()
+                    if "/sboms/" in n and n.endswith(".json")}
+        require(observed == expected and hashlib.sha256(wheel.read(artifact["elf"])).hexdigest() == artifact["elf_sha256"]
+                and wheel.getinfo(artifact["elf"]).file_size == artifact["elf_bytes"], "reviewed native bytes changed")
+        upstream, = json.loads(wheel.read(component))["components"]
+        require(upstream["name"] == "openssl" and upstream["version"] == native["openssl"] and
+                upstream["purl"].startswith("pkg:generic/openssl@" + native["openssl"] + "?"), "reviewed OpenSSL identity changed")
     archive=inventory.file("reviewed OpenSSL CNA archive",folder/"openssl-release-metadata.tar.gz")
     metrics=inventory.file("reviewed external OpenSSL metrics",folder/"native-cve-metrics.json")
-    require(sha(archive)==inputs["upstream_archive_sha256"] and sha(metrics)==inputs["metrics_sha256"],
+    require(sha(archive) == inputs["upstream_archive_sha256"] == expected_archive and sha(metrics) == inputs["metrics_sha256"],
             "reviewed advisory provenance changed")
-    blobs={}
-    with tarfile.open(archive) as source:
-        for member in source:
-            if re.fullmatch(r"[^/]+/secjson/CVE-[0-9]{4}-[0-9]+\.json",member.name):
-                require(member.isfile() and member.size<2**20,"oversized CNA record")
-                raw=source.extractfile(member).read()
-                name=member.name.rsplit("/",1)[1]
-                require(name not in blobs,"duplicate upstream CNA record")
-                blobs[name]=hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
-    scored={r["id"]:r for r in json.loads(metrics.read_bytes())}
-    require(len(blobs)==inputs["upstream_records"] and {r["id"] for r in review["records"]}==set(scored)
-            and len(scored)==review["summary"]["all_matching"],"incomplete reviewed catalogue")
+    blobs, ranges, other, _ = catalogue(archive)
+    verify_range_evidence(ranges, other, inputs, review["records"], native["openssl"], range_matches)
+    scores = json.loads(metrics.read_bytes())
+    scored = {row["id"]: row for row in scores}
+    require(len(blobs) == inputs["upstream_records"] and {r["id"] for r in review["records"]} == set(scored)
+            and len(scores) == len(scored) == review["summary"]["all_matching"], "incomplete reviewed catalogue")
     return review,blobs,scored
 
 
@@ -140,9 +141,7 @@ def evaluate(bundle,transport,inventory):
     return findings,gaps
 
 
-def homekit(component,archive_path,expected_archive,transport,range_matches,cvss):
-    """Only the provider's semver ranges go through upstream semver; preserve other grammars as gaps."""
-    require(sha(archive_path)==expected_archive,"unregistered upstream OpenSSL archive")
+def catalogue(archive_path):
     blobs={}
     ranges={}
     other=[]
@@ -151,8 +150,10 @@ def homekit(component,archive_path,expected_archive,transport,range_matches,cvss
         for member in archive:
             if not re.fullmatch(r"[^/]+/secjson/CVE-\d{4}-\d+\.json",member.name):
                 continue
+            require(member.isfile() and 0 < member.size < 2**20, "invalid CNA record")
             raw=archive.extractfile(member).read()
             filename=member.name.rsplit("/",1)[1]
+            require(filename not in blobs, "duplicate CNA record")
             blobs[filename]=hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
             identifier=filename[:-5]
             cna_digests[identifier]=hashlib.sha256(raw).hexdigest()
@@ -173,11 +174,37 @@ def homekit(component,archive_path,expected_archive,transport,range_matches,cvss
                     ranges[str(len(ranges))]={"id":identifier,"expression":expr,"range":row,
                         "vendor":[m["other"]["content"]["text"].strip().upper() for m in cna.get("metrics",[]) if "other" in m]}
     require(blobs and ranges,"empty OpenSSL catalogue")
-    verify_catalogue(transport,blobs)
-    version=component["version"]
-    cases=[{"id":key,"vulnerable_versions":row["expression"]} for key,row in ranges.items()]
-    matches=range_matches(cases,version)
-    selected=[ranges[key] for (_,v,key),hit in matches.items() if hit]
+    return blobs, ranges, other, cna_digests
+
+
+def matched_ranges(ranges, version, range_matches):
+    cases = [{"id": key, "vulnerable_versions": row["expression"]} for key, row in ranges.items()]
+    matched = range_matches(cases, version)
+    require(set(matched) == {("openssl", version, key) for key in ranges}
+            and all(type(value) is bool for value in matched.values()), "incomplete OpenSSL range comparison")
+    return [ranges[key] for (_, _, key), hit in matched.items() if hit]
+
+
+def legacy_digest(rows):
+    def encode(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return hashlib.sha256(encode(sorted(rows, key=encode))).hexdigest()
+
+
+def verify_range_evidence(ranges, other, inputs, review_rows, version, range_matches):
+    require(len(ranges) == inputs["compared_semver_ranges"] and len(other) == inputs["legacy_ranges"]
+            and legacy_digest(other) == inputs["legacy_rows_sha256"], "OpenSSL range coverage changed")
+    matches = {row["id"] for row in matched_ranges(ranges, version, range_matches)}
+    require(len(matches) == len(review_rows) and matches == {row["id"] for row in review_rows},
+            "OpenSSL matching advisory membership changed")
+
+
+def homekit(component, archive_path, expected_archive, transport, range_matches, cvss):
+    require(sha(archive_path) == expected_archive, "unregistered upstream OpenSSL archive")
+    blobs, ranges, other, cna_digests = catalogue(archive_path)
+    verify_catalogue(transport, blobs)
+    version = component["version"]
+    selected = matched_ranges(ranges, version, range_matches)
     gaps=[f"{len(other)} upstream custom or non-semver OpenSSL ranges require provider assessment"] if other else []
     def join(row):
         identifier=row["id"]
