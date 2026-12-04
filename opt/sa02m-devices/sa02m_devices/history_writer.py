@@ -17,10 +17,11 @@ from __future__ import annotations
 import math
 import sqlite3
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
-from sa02m_devices import history_store, event_journal_state as journal
+from sa02m_devices import carel_history_profile as profile, history_store, event_journal_state as journal
 from sa02m_devices.device_events import (
     carel_state_restore,
     carel_state_save,
@@ -29,6 +30,7 @@ from sa02m_devices.device_events import (
     ensure_events_schema_on,
 )
 from sa02m_devices.history_write import (
+    _as_device_list,
     insert_carel_sample,
     insert_mr_sample,
     insert_mtd_sample,
@@ -104,6 +106,9 @@ class ArchiveWriter:
         self.conn: sqlite3.Connection | None = None
         self._identity: tuple[int, int] | None = None
         self.last_flush_m: float | None = None
+        self._profile_ready = False
+        self._profile_retry = 0.0
+        self._profile_paused = False
         self.dropped = 0
         self._pending: list[tuple[dict[str, Any], bool, journal.Capture]] = []
 
@@ -161,11 +166,27 @@ class ArchiveWriter:
         except BaseException:
             conn.close()
             raise
+        self._profile_ready = False
+        self._profile_retry = 0.0
         drop_legacy_carel_table(conn)
         self.conn = conn
         info = self.path.stat()
         self._identity = (info.st_dev, info.st_ino)
         return conn
+
+    def _prepare_project(self, conn):
+        if self._profile_ready or time.monotonic() < self._profile_retry or not any(
+            d.get("id") in profile.PROJECT_IDS for snap, _, _ in self._pending for d in _as_device_list(snap.get("carel"))
+        ):
+            return
+        try:
+            self._profile_ready = profile.recover_rotations(
+                self.path, conn, time.time() - history_store.RETENTION_S,
+            )
+        except (OSError, sqlite3.Error, journal.JournalStateError) as exc:
+            _err(f"Carel archive recovery deferred: {exc}")
+        if not self._profile_ready:
+            self._profile_retry = time.monotonic() + profile.HEARTBEAT_S
 
     def _drop_conn(self) -> None:
         conn, self.conn = self.conn, None
@@ -195,12 +216,22 @@ class ArchiveWriter:
             insert_mtd_sample(snap, conn=conn)
         # A detector failure costs its own events only, never the samples —
         # as when each ran in its own connection.
+        units = _as_device_list(snap.get("carel"))
+        project_present = any(item.get("id") in profile.PROJECT_IDS for item in units)
+        profile_space = not project_present or (self._profile_ready and profile.change_fits(conn, 1))
+        if project_present and self._profile_paused == profile_space:
+            self._profile_paused = not profile_space
+            _err("Carel project archive resumed" if profile_space else
+                 "Carel project archive paused: storage reserve or pending rotation recovery")
+        event_snap = snap if profile_space else {
+            **snap, "carel": [item for item in units if item.get("id") not in profile.PROJECT_IDS]
+        }
         before = carel_state_save()
         conn.execute("SAVEPOINT ev")
         try:
             created = detect_ce_events(snap, path=self.path, conn=conn,
                                        generation=captured.generation) if emit else []
-            created += detect_carel_events(snap, path=self.path, conn=conn,
+            created += detect_carel_events(event_snap, path=self.path, conn=conn,
                                             generation=captured.generation, emit=emit)
         except Exception as exc:  # noqa: BLE001
             conn.execute("ROLLBACK TO ev")
@@ -212,8 +243,8 @@ class ArchiveWriter:
             conn.execute("RELEASE ev")
         # A fresh detector must seed from the preceding archived observation,
         # not from the current sample it is about to compare against that seed.
-        if mr_due:
-            insert_carel_sample(snap, conn=conn)
+        if mr_due or project_present:
+            insert_carel_sample(snap, conn=conn, project_only=not mr_due, profile_space=profile_space)
         return created
 
     def flush(self, *, now_m: float | None = None) -> list[dict[str, Any]]:
@@ -238,6 +269,7 @@ class ArchiveWriter:
             domains = [destination, *(item[2].domain for item in self._pending)]
             with journal.guards(domains, tolerate_invalid=True) as states:
                 conn = self.open()
+                self._prepare_project(conn)
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     created: list[dict[str, Any]] = []
@@ -269,7 +301,10 @@ class ArchiveWriter:
                 f"archive: {self.dropped} snapshot(s) were dropped while the "
                 "archive was unwritable"
             )
-            self.dropped = 0
+            self._profile_ready = False
+        self._profile_retry = 0.0
+        self._profile_paused = False
+        self.dropped = 0
         return created
 
     def purge(self) -> dict[str, int]:

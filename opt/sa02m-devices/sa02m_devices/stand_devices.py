@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from sa02m_devices import carel_history_profile as profile
+
 DEFAULT_CACHE_DIR = Path(
     os.environ.get("SA02M_MQTT_CACHE_DIR", "/run/sa02m-modbus-mqtt")
 )
@@ -697,7 +699,7 @@ def _build_carel(
     if not raw:
         return None
     controls = raw.get("controls") if isinstance(raw.get("controls"), dict) else {}
-    if not controls:
+    if not controls and str(raw.get("device") or fallback_id) not in profile.PROJECT_IDS:
         return None
     errors = raw.get("errors") if isinstance(raw.get("errors"), dict) else {}
     device_id = str(raw.get("device") or fallback_id or "")
@@ -716,8 +718,8 @@ def _build_carel(
         label = f"{sku} № {'—' if a is None else a} · {host}"
     else:
         label = f"{sku} № {'—' if a is None else a} порт {'—' if p is None else p}"
-    plant = str(controls.get("plant_state") or "").strip().lower()
-    return {
+    plant = "" if errors.get("plant_state") else str(controls.get("plant_state") or "").strip().lower()
+    card = {
         "id": device_id,
         "kind": "carel",
         "sku": sku,
@@ -733,24 +735,41 @@ def _build_carel(
         "plant_state_text": CAREL_PLANT_RU.get(
             plant, str(controls.get("unit_status_text") or plant or "—")
         ),
-        "unit_on": _f(controls.get("unit_on")),
+        "unit_on": _carel_metric(controls, errors, "unit_on"),
         "unit_status_text": str(controls.get("unit_status_text") or ""),
         "supply_temp": _carel_metric(controls, errors, "supply_temp"),
         "return_water_temp": _carel_metric(controls, errors, "return_water_temp"),
         "room_temp": _carel_metric(controls, errors, "room_temp"),
         "outdoor_temp": _carel_metric(controls, errors, "outdoor_temp"),
         "setpoint": _carel_metric(controls, errors, "setpoint"),
+        "system_on": _carel_metric(controls, errors, "system_on"),
+        "pump": _carel_metric(controls, errors, "pump"),
+        "supply_fan_cmd": _carel_metric(controls, errors, "supply_fan_cmd"),
+        "active_setpoint": _carel_metric(controls, errors, "active_setpoint"),
+        "supply_fan_pct": _carel_metric(controls, errors, "supply_fan_pct"),
         "setpoint_summer": _carel_metric(controls, errors, "setpoint_summer"),
         "season": _f(controls.get("season")),
         "heat_valve": _carel_metric(controls, errors, "heat_valve"),
         "fan_supply": _carel_metric(controls, errors, "fan_supply"),
         "fan_exhaust": _carel_metric(controls, errors, "fan_exhaust"),
         "fan_step": _carel_metric(controls, errors, "fan_step"),
-        "alarm": _f(controls.get("alarm")),
-        "alarm_count": _f(controls.get("alarm_count")),
-        "alarm_text": str(controls.get("alarm_text") or ""),
+        "alarm": _carel_metric(controls, errors, "alarm"),
+        "alarm_count": _carel_metric(controls, errors, "alarm_count"),
+        "alarm_text": "" if errors.get("alarm_text") else str(controls.get("alarm_text") or ""),
         "alerts": [],
     }
+
+    if device_id in profile.PROJECT_IDS:
+        alarm_word = _carel_metric(controls, errors, "alarm_word_301")
+        if alarm_word is not None and (not alarm_word.is_integer() or not 0 <= alarm_word <= 65535):
+            alarm_word = None
+        for col in profile.CAREL_COLUMNS:
+            if col != "plant_state":
+                card[col] = profile.valid_value(col, card.get(col), alarm_word) if ok_flag else None
+        if not ok_flag:
+            card["plant_state"] = ""
+            card["plant_state_text"] = "—"
+    return card
 
 
 def _build_mtd(raw: dict[str, Any] | None, *, fallback_id: str = "") -> dict[str, Any]:

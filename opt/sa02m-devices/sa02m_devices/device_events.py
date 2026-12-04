@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from sa02m_devices import event_journal_state as journal
+from sa02m_devices import carel_history_profile as profile, event_journal_state as journal
 
 from sa02m_devices.device_history_db import (
     CAREL_PLANT_STATE_CODE,
@@ -143,6 +143,7 @@ def ensure_events_schema_on(conn: sqlite3.Connection) -> None:
     home of the journal DDL (`_connect` and the logger's batch writer)."""
     indexes = (
         ("idx_device_events_ts", "ts DESC", ""),
+        ("idx_project_events_ts", "device_id, ts DESC, id DESC", profile.PROJECT_PREDICATE),
         ("idx_device_events_dedup", "device_id, kind, phase, ts", ""),
         ("idx_device_events_generation_ts", "journal_generation, ts DESC, id DESC", ""),
         ("idx_device_events_generation_dedup", "journal_generation, device_id, kind, phase, ts", ""),
@@ -258,6 +259,12 @@ def _insert_event(
         generation=generation,
     ):
         return False
+    if device_id in profile.PROJECT_IDS:
+        from sa02m_devices.history_store import EVENT_RETENTION_S
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        if profile.trim_events(conn, device_id, ts - EVENT_RETENTION_S, profile.MAX_EVENTS - 1) is None:
+            return False
     conn.execute(
         """
         INSERT INTO device_events(
@@ -608,8 +615,14 @@ def _detect_carel(
     created: list[dict[str, Any]] = []
     for dev in carel_list:
         did = str(dev.get("id") or "").strip()
-        meta = parse_device_id(did)
+        if did in profile.PROJECT_IDS and (
+            dev.get("ok") is False or not profile.space_available(Path(key_path))
+        ):
+            continue
+        meta = dev if dev.get("location_source") else parse_device_id(did)
         alarm_now = _f(dev.get("alarm"))
+        if did in profile.PROJECT_IDS:
+            alarm_now = profile.valid_value("alarm", alarm_now)
         plant_now = carel_plant_code(dev.get("plant_state"))
         key = (key_path, did)
         prev = _CAREL_PREV.get(key)
@@ -775,17 +788,21 @@ def purge_events(
     """Delete journal rows older than `cutoff`. `conn` given: inside the
     caller's open transaction."""
     cut = float(cutoff if cutoff is not None else time.time() - 30 * 86400)
+    def purge(database):
+        count = database.execute(
+            "DELETE FROM device_events WHERE ts<? AND device_id NOT IN (?,?)", (cut, *profile.PROJECT_IDS),
+        ).rowcount
+        for did in profile.PROJECT_IDS:
+            count += profile.trim_events(database, did, cut, profile.MAX_EVENTS) or 0
+        return count
+
     if conn is not None:
-        n = conn.execute("DELETE FROM device_events WHERE ts < ?", (cut,)).rowcount
-        return int(n or 0)
+        return purge(conn)
     with journal.event_operation(path):
         conn = _connect(path)
         try:
             with conn:
-                n = conn.execute(
-                    "DELETE FROM device_events WHERE ts < ?", (cut,)
-                ).rowcount
-            return int(n or 0)
+                return purge(conn)
         finally:
             conn.close()
 

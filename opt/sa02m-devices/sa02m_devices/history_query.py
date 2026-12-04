@@ -8,6 +8,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from sa02m_devices import carel_history_profile as profile
 from sa02m_devices.history_metrics import (
     AHU_GROUP,
     AHU_PREFIX,
@@ -107,7 +108,7 @@ def _round_series_values(
             if not pair or len(pair) < 2:
                 continue
             try:
-                y = round(float(pair[1]), decimals)
+                y = None if pair[1] is None else round(float(pair[1]), decimals)
             except (TypeError, ValueError):
                 continue
             pts.append([pair[0], y])
@@ -238,6 +239,7 @@ def history(
     # caller names one (the export's energy max). Absent both → avg, as before.
     agg = agg or str(meta.get("agg") or "avg")
     did = (device_id or "").strip() or None
+    observations = {}
     parts: list[list[dict[str, Any]]] = []
     for dbfile in _read_paths(path):
         if not dbfile.is_file():
@@ -256,6 +258,13 @@ def history(
                 ).fetchone()
                 if row:
                     did = str(row[0])
+            if meta["table"] == "carel_samples" and did in profile.PROJECT_IDS:
+                field = meta["fields"][0]
+                observations.update(conn.execute(
+                    f"SELECT ts, {field} FROM carel_samples WHERE device_id=? "
+                    "AND ts BETWEEN ? AND ? ORDER BY ts", (did, t0 - profile.GAP_S, t1)
+                ))
+                continue
             parts.append(
                 _query_series(
                     conn,
@@ -272,6 +281,12 @@ def history(
         finally:
             conn.close()
     series = _merge_series_lists(parts)
+    if observations:
+        field = meta["fields"][0]
+        points = profile.trend_points(sorted(observations.items()), t0, t1, bucket_s,
+                                      discrete=meta["unit"] not in profile.DEADBANDS)
+        if points:
+            series = [{"field": field, "label": meta["labels"][field], "points": points}]
     dec = meta.get("decimals")
     if isinstance(dec, int):
         series = _round_series_values(series, dec)
@@ -416,6 +431,7 @@ def history_carel(
     return {
         **one,
         "metric": mid,
+        **({"explicit_gaps": True} if one.get("device_id") in profile.PROJECT_IDS else {}),
         "series": _ahu_series(one.get("series") or [], str(one.get("unit") or "")),
     }
 
@@ -467,6 +483,8 @@ def history_carel_batch(
         "device_id": did,
         "metrics": metrics,
     })
+    if did in profile.PROJECT_IDS:
+        out["explicit_gaps"] = True
     return out
 
 

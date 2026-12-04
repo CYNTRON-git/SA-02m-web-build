@@ -302,7 +302,7 @@ def test_the_carel_column_list_has_one_home(tmp_path: Path):
     """`CAREL_COLUMNS` (derived from the `ahu_` METRICS group) is what the DDL,
     the writer and the pivot all read — a metric added to METRICS reaches the
     table without a second edit, and cannot drift out of the archive."""
-    assert len(CAREL_COLUMNS) == 13
+    assert len(CAREL_COLUMNS) == 18
     assert list(CAREL_METRIC_META) == list(CAREL_COLUMNS)
     assert HISTORY_GROUPS["ahu"] == [f"ahu_{c}" for c in CAREL_COLUMNS]
     for col in CAREL_COLUMNS:
@@ -314,7 +314,7 @@ def test_the_carel_column_list_has_one_home(tmp_path: Path):
     db = tmp_path / "fresh.db"
     ensure_schema(db)
     cols = [str(r[1]) for r in _rows(db, "PRAGMA table_info(carel_samples)")]
-    assert cols == ["ts", "device_id", *CAREL_COLUMNS]
+    assert cols == ["ts", "device_id", *CAREL_COLUMNS, "ahu_analog_ts", "ahu_checkpoint_ts"]
 
 
 # ── the writer ───────────────────────────────────────────────────────

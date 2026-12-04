@@ -128,6 +128,21 @@ _CREATE_MTD = """
 """
 
 
+def _ensure_carel_columns(conn: sqlite3.Connection) -> None:
+    # An existing wide archive predates the CRST feedback fields. Serialize
+    # concurrent first opens before checking again, as ALTER lacks IF NOT EXISTS.
+    required = (*CAREL_COLUMNS, "ahu_analog_ts", "ahu_checkpoint_ts")
+    def missing():
+        present = {r[1] for r in conn.execute("PRAGMA table_info(carel_samples)")}
+        return [col for col in required if col not in present]
+
+    if missing():
+        conn.execute("BEGIN IMMEDIATE")
+        with conn:
+            for col in missing():
+                conn.execute(f"ALTER TABLE carel_samples ADD COLUMN {col} REAL")
+
+
 def _ensure_ce_power_phase_cols(conn: sqlite3.Connection) -> None:
     cols = {
         str(r[1])
@@ -348,6 +363,7 @@ def _connect(path: Path | None = None) -> sqlite3.Connection:
     )
     # Before the `with conn:` block: the pivot script owns its own transaction.
     _migrate_carel_to_wide(conn)
+    _ensure_carel_columns(conn)
     with conn:
         if _needs_pk_migration(conn, "dtv_samples"):
             _migrate_table(conn, "dtv_samples", _CREATE_DTV)
@@ -433,6 +449,16 @@ def _rotate_guarded(p: Path) -> dict[str, Any]:
     p.replace(archive)
     ensure_schema(p)
     ensure_events_schema(p)
+    from sa02m_devices import carel_history_profile as profile, event_journal_state as journal
+    import time
+    conn = _connect(p)
+    try:
+        conn.execute("PRAGMA synchronous=FULL")
+        profile.recover_rotations(p, conn, time.time() - RETENTION_S, [archive])
+    except (OSError, sqlite3.Error, journal.JournalStateError) as exc:
+        log.warning("Carel archive transfer deferred after rotation: %s", exc)
+    finally:
+        conn.close()
     _sync_directory(p.parent)
     return {
         "rotated": True,

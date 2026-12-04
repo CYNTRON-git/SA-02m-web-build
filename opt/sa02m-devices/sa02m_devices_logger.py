@@ -110,7 +110,8 @@ def logger_tick(target, state: LoggerState, *, now_m: float | None = None) -> No
     replays the buffer in tick order in one transaction: dtv/ce rows (every
     tick) → MR/MTD rows (MR_INTERVAL_S) → CE spike events + Carel
     alarm/state edges (every tick, cooldown 0, at the tick's own ts) → Carel
-    rows (MR_INTERVAL_S). After a written batch: rotate → purge.
+    rows (MR_INTERVAL_S for legacy devices, change-driven for the two
+    project AHUs). After a written batch: rotate → purge.
     Storage-target resolution and the eMMC promote stay in main(): they change
     `target`, this body only writes to it.
     """
@@ -122,7 +123,7 @@ def logger_tick(target, state: LoggerState, *, now_m: float | None = None) -> No
     except Exception:  # noqa: BLE001
         pass
     writer = _writer_for(target, state)
-    # MR-02m AI and Carel on their own (slower) cadence — same already-built
+    # MR-02m AI and legacy Carel use their slower cadence — same already-built
     # snap, no extra bus/MQTT I/O; only the SQLite write is added.
     mr_due = now_m - state.last_mr >= MR_INTERVAL_S
     writer.add(snap, mr_due=mr_due, captured=captured)

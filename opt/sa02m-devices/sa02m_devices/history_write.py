@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from sa02m_devices import carel_history_profile as profile
 from sa02m_devices.history_metrics import (
     CAREL_COLUMNS,
     _DTV_SENSOR_COLUMNS,
@@ -244,7 +245,7 @@ _CAREL_INSERT_SQL = (
 )
 
 
-def _insert_carel(conn: sqlite3.Connection, ts: float, carel: dict[str, Any]) -> None:
+def _insert_carel(conn, ts, carel, *, profile_space=None) -> None:
     """Одна широкая строка на такт: колонка на метрику, NULL — не снято.
 
     An unfitted probe, a non-finite reading and an unknown `plant_state` word all
@@ -261,10 +262,19 @@ def _insert_carel(conn: sqlite3.Connection, ts: float, carel: dict[str, Any]) ->
             values.append(None)
             continue
         try:
-            values.append(float(val))
+            value = float(val)
+            values.append(profile.valid_value(col, value) if device_id in profile.PROJECT_IDS else value)
         except (TypeError, ValueError):
             values.append(None)
-    if any(v is not None for v in values):
+    if device_id in profile.PROJECT_IDS:
+        if profile_space is None:
+            path = profile.connection_path(conn)
+            profile_space = path is None or profile.space_available(path)
+        if profile_space:
+            if carel.get("ok") is False:
+                values = [None] * len(CAREL_COLUMNS)
+            profile.record(conn, ts, device_id, values, RETENTION_S)
+    elif any(v is not None for v in values):
         conn.execute(_CAREL_INSERT_SQL, (ts, device_id, *values))
 
 
@@ -327,21 +337,34 @@ def insert_carel_sample(
     path: Path | None = None,
     *,
     conn: sqlite3.Connection | None = None,
+    project_only: bool = False,
+    profile_space: bool | None = None,
 ) -> None:
     """Записать Carel AHU из снимка (та же 10 с каденция, что у MR)."""
     ts = float(snapshot.get("ts") or time.time())
     items = _as_device_list(snapshot.get("carel"))
+    if project_only:
+        items = [d for d in items if d.get("id") in profile.PROJECT_IDS]
     if not items:
         return
     if conn is not None:
         for item in items:
-            _insert_carel(conn, ts, item)
+            _insert_carel(conn, ts, item, profile_space=profile_space)
         return
     conn = _connect(path)
     try:
+        target = profile.connection_path(conn)
+        if target and any(d.get("id") in profile.PROJECT_IDS for d in items):
+            conn.execute("PRAGMA synchronous=FULL")
+            from sa02m_devices.event_journal_state import JournalStateError
+            try:
+                profile_space = profile.recover_rotations(target, conn, ts - RETENTION_S) and profile.space_available(target)
+            except (OSError, sqlite3.Error, JournalStateError) as exc:
+                log.warning("Carel archive recovery deferred: %s", exc)
+                profile_space = False
         with conn:
             for item in items:
-                _insert_carel(conn, ts, item)
+                _insert_carel(conn, ts, item, profile_space=profile_space)
     finally:
         conn.close()
 
@@ -376,7 +399,10 @@ def _purge_samples(conn: sqlite3.Connection, cutoff: float) -> tuple[int, ...]:
     c2 = conn.execute("DELETE FROM ce_samples WHERE ts < ?", (cutoff,)).rowcount
     purge_ce_roll(conn, cutoff)
     c3 = conn.execute("DELETE FROM mr_samples WHERE ts < ?", (cutoff,)).rowcount
-    c4 = conn.execute("DELETE FROM carel_samples WHERE ts < ?", (cutoff,)).rowcount
+    c4 = conn.execute("DELETE FROM carel_samples WHERE ts < ? AND device_id NOT IN (?,?)",
+                      (cutoff, *profile.PROJECT_IDS)).rowcount
+    for did in profile.PROJECT_IDS:
+        c4 += profile.trim(conn, did, cutoff, profile.MAX_ROWS) or 0
     c5 = conn.execute("DELETE FROM mtd_samples WHERE ts < ?", (cutoff,)).rowcount
     return c1, c2, c3, c4, c5
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from sa02m_devices.stand_storage_path import emmc_staging_path
-from sa02m_devices import event_journal_state as journal
+from sa02m_devices import carel_history_profile as profile, event_journal_state as journal
 
 # THE roster of history tables a promote must carry — one home for both
 # `_db_has_rows()` («is there anything to promote?») and `merge_db_into()`
@@ -82,7 +82,10 @@ def _merge_table(
         return 0
     col_list = ", ".join(cols)
     placeholders = ", ".join("?" for _ in cols)
-    rows = src.execute(f"SELECT {col_list} FROM {table}").fetchall()
+    if table == "carel_samples":
+        rows = src.execute(f"SELECT {col_list} FROM {table} WHERE device_id NOT IN (?,?)", profile.PROJECT_IDS)
+    else:
+        rows = src.execute(f"SELECT {col_list} FROM {table}")
     n = 0
     for row in rows:
         dst.execute(
@@ -90,6 +93,9 @@ def _merge_table(
             row,
         )
         n += 1
+    if table == "carel_samples" and profile.has_project_rows(src):
+        from sa02m_devices.history_store import RETENTION_S
+        n += profile.merge_samples(dst, src, time.time() - RETENTION_S)
     return n
 
 
@@ -118,10 +124,19 @@ def _event_predicate(source: journal.State, destination: journal.State):
     return f"({left}) AND ({right})", (*left_args, *right_args)
 
 
-def _merge_events(dst, src, source, destination) -> int:
-    from sa02m_devices.device_events import validate_event_tags
+def _merge_events(dst, src, source, destination, *, project_only=False) -> int:
+    from sa02m_devices.device_events import _GENERATION_INVALID, validate_event_tags
 
-    validate_event_tags(src)
+    # Closed rotations can predate journal generations. Read their historical
+    # rows with the native legacy tag, without rewriting the unrelated events.
+    table = "device_events"
+    columns_src = {r[1] for r in src.execute("PRAGMA table_info(device_events)")}
+    if "journal_generation" not in columns_src:
+        table = "(SELECT *, 'legacy' AS journal_generation FROM device_events)"
+    elif any(r[1] == "idx_device_events_invalid_generation" for r in src.execute("PRAGMA index_list(device_events)")):
+        validate_event_tags(src)
+    elif src.execute("SELECT 1 FROM device_events WHERE " + _GENERATION_INVALID + " LIMIT 1").fetchone():
+        raise journal.JournalStateError("invalid stored event generation")
     predicate, args = _event_predicate(source, destination)
     columns = ("journal_generation", "device_id", "kind", "phase", "ts",
                "port_num", "addr", "value", "ref_value", "message")
@@ -129,11 +144,28 @@ def _merge_events(dst, src, source, destination) -> int:
     values = ", ".join("?" for _ in columns)
     equal = " AND ".join(f"{name} IS ?" for name in columns)
     total = 0
-    for row in src.execute(f"SELECT {names} FROM device_events WHERE {predicate}", args):
-        total += dst.execute(
-            f"INSERT INTO device_events ({names}) SELECT {values} "
-            f"WHERE NOT EXISTS (SELECT 1 FROM device_events WHERE {equal})", (*row, *row)
-        ).rowcount
+    insert = (f"INSERT INTO device_events ({names}) SELECT {values} "
+              f"WHERE NOT EXISTS (SELECT 1 FROM device_events WHERE {equal})")
+    if not project_only:
+        other = f"SELECT {names} FROM {table} WHERE {predicate} AND device_id NOT IN (?,?)"
+        for row in src.execute(other, (*args, *profile.PROJECT_IDS)):
+            total += dst.execute(insert, (*row, *row)).rowcount
+    from sa02m_devices.history_store import EVENT_RETENTION_S
+    cutoff = time.time() - EVENT_RETENTION_S
+    for did in profile.PROJECT_IDS:
+        select = (f"SELECT {names} FROM {table} WHERE {predicate} AND device_id=? AND ts>=? "
+                  "ORDER BY ts DESC, id DESC LIMIT ?")
+        rows = src.execute(select, (*args, did, cutoff, profile.MAX_EVENTS))
+        # Insert older first so equal-timestamp native IDs preserve edge order.
+        selected = list(reversed(rows.fetchall()))
+        for start in range(0, len(selected), 128):
+            if not profile.change_fits(dst, min(128, len(selected) - start)):
+                raise sqlite3.OperationalError("insufficient free space for Carel event transfer")
+            for row in selected[start:start + 128]:
+                total += dst.execute(insert, (*row, *row)).rowcount
+            if profile.trim_events(dst, did, cutoff, profile.MAX_EVENTS) is None:
+                raise sqlite3.OperationalError("insufficient free space to trim Carel events")
+
     return total
 
 
@@ -192,6 +224,11 @@ def copy_db(src: Path, dst: Path) -> dict[str, Any]:
         reader = sqlite3.connect(src.resolve().as_uri() + "?mode=ro", uri=True)
         target = sqlite3.connect(temporary)
         try:
+            if profile.has_project_rows(reader) or profile.has_project_rows(reader, "device_events"):
+                copy_size = reader.execute("PRAGMA page_count").fetchone()[0] * reader.execute("PRAGMA page_size").fetchone()[0]
+                available = profile.storage.free_bytes(dst.parent)
+                if available < profile.storage.MIN_FREE_BYTES + copy_size + 256 * 1024:
+                    raise sqlite3.OperationalError("insufficient free space for Carel archive copy")
             reader.backup(target, pages=256)
             device_events.ensure_events_schema_on(target)
             device_events.validate_event_tags(target)
@@ -199,6 +236,16 @@ def copy_db(src: Path, dst: Path) -> dict[str, Any]:
             target.execute("PRAGMA synchronous=FULL")
             with target:
                 target.execute(f"DELETE FROM device_events WHERE NOT ({predicate})", args)
+                if profile.has_project_rows(target):
+                    from sa02m_devices.history_store import RETENTION_S
+                    for did in profile.PROJECT_IDS:
+                        if profile.trim(target, did, time.time() - RETENTION_S, profile.MAX_ROWS) is None:
+                            raise sqlite3.OperationalError("insufficient free space to trim Carel archive copy")
+                if profile.has_project_rows(target, "device_events"):
+                    from sa02m_devices.history_store import EVENT_RETENTION_S
+                    for did in profile.PROJECT_IDS:
+                        if profile.trim_events(target, did, time.time() - EVENT_RETENTION_S, profile.MAX_EVENTS) is None:
+                            raise sqlite3.OperationalError("insufficient free space to trim Carel events")
             if target.execute("PRAGMA integrity_check").fetchone() != ("ok",):
                 raise sqlite3.DatabaseError("copied archive failed integrity check")
         except BaseException:

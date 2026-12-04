@@ -201,6 +201,31 @@ METRICS: dict[str, dict[str, Any]] = {
         "device": "carel",
         "decimals": 1,
     },
+    "ahu_active_setpoint": {
+        "table": "carel_samples", "fields": ["active_setpoint"],
+        "labels": {"active_setpoint": "Действующая уставка"},
+        "label": "Действующая уставка", "unit": "°C", "device": "carel", "decimals": 1,
+    },
+    "ahu_supply_fan_pct": {
+        "table": "carel_samples", "fields": ["supply_fan_pct"],
+        "labels": {"supply_fan_pct": "Выход приточного вентилятора"},
+        "label": "Выход приточного вентилятора", "unit": "%", "device": "carel", "decimals": 0,
+    },
+    "ahu_system_on": {
+        "table": "carel_samples", "fields": ["system_on"],
+        "labels": {"system_on": "Работа системы"},
+        "label": "Работа системы", "unit": "", "device": "carel", "decimals": 0, "agg": "max",
+    },
+    "ahu_pump": {
+        "table": "carel_samples", "fields": ["pump"],
+        "labels": {"pump": "Насос"},
+        "label": "Насос", "unit": "", "device": "carel", "decimals": 0, "agg": "max",
+    },
+    "ahu_supply_fan_cmd": {
+        "table": "carel_samples", "fields": ["supply_fan_cmd"],
+        "labels": {"supply_fan_cmd": "Команда приточного вентилятора"},
+        "label": "Команда приточного вентилятора", "unit": "", "device": "carel", "decimals": 0, "agg": "max",
+    },
     "ahu_heat_valve": {
         "table": "carel_samples",
         "fields": ["heat_valve"],
@@ -328,6 +353,8 @@ HISTORY_GROUPS: dict[str, list[str]] = {
         # State group — the fault-forensics half of the archive: WHEN the alarm
         # appeared is read from these, not from the temperatures.
         "ahu_alarm", "ahu_alarm_count", "ahu_plant_state", "ahu_unit_on",
+        "ahu_active_setpoint", "ahu_supply_fan_pct",
+        "ahu_system_on", "ahu_pump", "ahu_supply_fan_cmd",
     ],
     "mtd": ["mtd_illuminance", "mtd_target_distance", "mtd_presence"],
 }
@@ -422,10 +449,10 @@ def carel_plant_code(value: Any) -> int | None:
         except ValueError:
             return None
     try:
-        code = int(float(value))
-    except (TypeError, ValueError):
+        code = float(value)
+    except (TypeError, ValueError, OverflowError):
         return None
-    return code if code in CAREL_PLANT_STATE_CODE.values() else None
+    return int(code) if code in CAREL_PLANT_STATE_CODE.values() else None
 
 
 # Per-sensor ДТВ archive columns (added to dtv_samples via idempotent ALTER-ADD,

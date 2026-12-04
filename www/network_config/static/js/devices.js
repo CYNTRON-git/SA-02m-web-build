@@ -89,6 +89,10 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.3";
     ["fan_exhaust", "Вытяжка"],
     ["fan_step", "Ступень вент."],
   ];
+  const CAREL_PROJECT_METRICS = [
+    ["active_setpoint", "Действующая уставка"], ["supply_fan_pct", "Выход приточного вентилятора"],
+    ["system_on", "Работа системы"], ["pump", "Насос"], ["supply_fan_cmd", "Команда приточного вентилятора"],
+  ];
   /* Chart chips. Prefix matches METRICS (ДТВ already owns `presence`). */
   const MTD_METRICS = [
     ["mtd_illuminance", "Освещённость"],
@@ -2253,7 +2257,7 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.3";
 
   function flattenPoints(series) {
     const all = [];
-    (series || []).forEach((s) => (s.points || []).forEach((p) => all.push(p)));
+    (series || []).forEach((s) => (s.points || []).forEach((p) => { if (Number.isFinite(p[1])) all.push(p); }));
     return all;
   }
 
@@ -2776,18 +2780,53 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.3";
     return { tipA, tipB, delta };
   }
 
-  function nearestPoint(pts, xMs) {
+  function drawHistoryLine(ctx, points, xScale, yScale, stepped) {
+    let previous = null;
+    let count = 0;
+    function finish() {
+      if (count === 1) {
+        ctx.beginPath();
+        ctx.arc(xScale(previous[0]), yScale(previous[1]), 3, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (count) ctx.stroke();
+      count = 0;
+      previous = null;
+    }
+    for (const p of points) {
+      if (!Number.isFinite(p[1])) { finish(); continue; }
+      if (!count) {
+        ctx.beginPath();
+        ctx.moveTo(xScale(p[0]), yScale(p[1]));
+      } else {
+        if (stepped) ctx.lineTo(xScale(p[0]), yScale(previous[1]));
+        ctx.lineTo(xScale(p[0]), yScale(p[1]));
+      }
+      previous = p;
+      count++;
+    }
+    finish();
+  }
+
+  function stepField(field) {
+    return ["system_on", "unit_on", "pump", "supply_fan_cmd", "alarm", "alarm_count", "fan_step", "plant_state"].includes(field);
+  }
+
+  function nearestPoint(pts, xMs, stepped) {
     if (!pts || !pts.length) return null;
-    let best = pts[0];
-    let bestD = Math.abs(pts[0][0] - xMs);
-    for (let i = 1; i < pts.length; i++) {
-      const d = Math.abs(pts[i][0] - xMs);
-      if (d < bestD) {
-        bestD = d;
-        best = pts[i];
+    let best = null;
+    let distance = Infinity;
+    let latest = null;
+    for (const p of pts) {
+      if (p[0] <= xMs && (!latest || p[0] >= latest[0])) latest = p;
+      if (!Number.isFinite(p[1])) continue;
+      const delta = Math.abs(p[0] - xMs);
+      if (delta < distance) {
+        distance = delta;
+        best = p;
       }
     }
-    return best;
+    if (latest && latest[1] == null) return null;
+    return stepped ? latest : best;
   }
 
   function hitSeriesAtX(drawSeries, xMs, unitNote, normalize) {
@@ -2814,7 +2853,7 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.3";
         });
         return;
       }
-      const plotHit = nearestPoint(plotPts, xMs);
+      const plotHit = nearestPoint(plotPts, xMs, stepField(ser.field));
       if (!plotHit) return;
       const rawHit = nearestPoint(rawPts, plotHit[0]) || plotHit;
       rows.push({
@@ -3406,25 +3445,9 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.3";
       if (bars) return;
       const idx = ser._ci;
       const pts = ser.points || [];
-      if (pts.length < 2) {
-        if (pts.length === 1) {
-          ctx.fillStyle = COLORS[idx % COLORS.length];
-          ctx.beginPath();
-          ctx.arc(xScale(pts[0][0]), yScale(pts[0][1]), 3, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        return;
-      }
-      ctx.strokeStyle = COLORS[idx % COLORS.length];
+      ctx.strokeStyle = ctx.fillStyle = COLORS[idx % COLORS.length];
       ctx.lineWidth = 2;
-      ctx.beginPath();
-      pts.forEach(([x, y], i) => {
-        const px = xScale(x);
-        const py = yScale(y);
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      });
-      ctx.stroke();
+      drawHistoryLine(ctx, pts, xScale, yScale, stepField(ser.field));
     });
 
     // Measure marks (0→1→2) + hover preview while < 2 marks
@@ -3832,7 +3855,7 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.3";
         : activeDevice === "dtv"
         ? DTV_METRICS
         : activeDevice === "carel"
-        ? CAREL_METRICS
+        ? CAREL_METRICS.concat(["carel-p1", "carel-p2"].includes(activeDeviceId) ? CAREL_PROJECT_METRICS : [])
         : CE_METRICS;
     const ids = metrics.map((m) => m[0]);
     activeMetric =
