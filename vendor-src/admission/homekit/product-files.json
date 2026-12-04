@@ -32,8 +32,8 @@
     "sha256": "4ca9fd088734ebb5f6011dc06c069200aed288488a880bb717de72fc24df8892"
   },
   "opt/sa02m-alice/sa02m_alice/client/main.py": {
-    "bytes": 43606,
-    "sha256": "5afc6aed913288d257b84997745d6aa259dec7d78124c321991b0f439b395eac"
+    "bytes": 43454,
+    "sha256": "3fc82d47815585903114b1431df7300b3ca8ddc8ba32c455f536dc93055e3bfc"
   },
   "opt/sa02m-alice/sa02m_alice/client/mqtt_link.py": {
     "bytes": 13283,
@@ -52,8 +52,8 @@
     "sha256": "8e13fd5e2ba043130d2c1c0fbba98695e455bbed16a4ee696cc50db99ae013cf"
   },
   "opt/sa02m-alice/sa02m_alice/client/state_sender.py": {
-    "bytes": 15355,
-    "sha256": "d41aca2c50367b79e536582d637e0760faa8342b8ed697d7dd9762eb57ad679e"
+    "bytes": 16426,
+    "sha256": "83389afe0de451800a119d3f0b3a41bd59c16bbaf352fa9fdb79bd2c40cc0e81"
   },
   "opt/sa02m-alice/sa02m_alice/common/__init__.py": {
     "bytes": 53,
