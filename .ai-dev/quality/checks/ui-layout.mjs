@@ -315,10 +315,6 @@ const FONT_WHITELIST = [
 // disabled state (WCAG 1.4.3 exempts inactive components) — never a fixable label
 // buried to force green. Seeded from the 1.0.5.39 "закрепить контраст" run.
 const CONTRAST_WHITELIST = [
-  { match: '.hw-toggle-btn.na', floor: 1.5,
-    reason: 'Unavailable HW-channel toggle «н/д»: --text-dim label by design (main.css .hw-toggle-btn.na) — a muted inactive state, WCAG 1.4.3 inactive-component exemption.' },
-  { match: '.hw-status-val.na', floor: 1.5,
-    reason: 'Unavailable HW-channel status value «н/д»: --text-dim readout by design (main.css .hw-status-val.na) — muted inactive state.' },
   { match: '.rs485-port-skeleton .rv', floor: 1.65,
     reason: 'RS-485 skeleton placeholder value «0» shown before the first real poll: --text-dim by design (main.css .rs485-port-skeleton .rv) — inactive/loading channel.' },
   { match: '#storage-format-toggle-label', floor: 1.8,
