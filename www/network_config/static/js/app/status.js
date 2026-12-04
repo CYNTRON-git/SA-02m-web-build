@@ -1412,6 +1412,8 @@ function clearHwHintPending() {
 function applyHardwareStatus(d) {
   if (!hwMetricsPayloadValid(d)) return;
   _lastHwMetrics = d;
+  const gpioRefresh = document.getElementById('hw-sysfs-refresh');
+  if (gpioRefresh) gpioRefresh.hidden = !(d.hw_poll_disabled === 1 && d.hw_backend === 'gpio_sysfs');
   const hint = document.getElementById('hw-hint');
   if (hint) {
     let msg = '';
@@ -1424,10 +1426,37 @@ function applyHardwareStatus(d) {
     }
     const messages = msg ? [uiT(msg)] : [];
     if (d.hw_poll_disabled === 1) {
-      messages.push(uiT('Сохранённые показания; автоопрос отключён'));
-      const age = d._status_meta && d._status_meta.age_s;
-      if (typeof age !== 'number' || !Number.isFinite(age) || age < 0) {
-        messages.push(uiT('Возраст данных неизвестен'));
+      if ((d.hw_sample_state === 'measured' || d.hw_sample_state === 'measured_gpio') && Number.isFinite(d.hw_sample_time)) {
+        const at = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium' }).format(d.hw_sample_time * 1000);
+        messages.push(uiT(d.hw_sample_state === 'measured_gpio' ? 'Последнее чтение GPIO' : 'Последнее чтение выходов') + ' ' + at);
+      } else if (d.hw_sample_state === 'gpio_waiting') {
+        messages.push(uiT('Ожидается ручное чтение GPIO'));
+      } else if (d.hw_sample_state === 'gpio_unavailable') {
+        messages.push(uiT('Нет доступных для чтения линий GPIO'));
+      } else if (d.hw_sample_state === 'init_failed') {
+        messages.push(uiT('Телеметрия не подтвердила инициализацию расширителя I²C'));
+      } else if (d.hw_sample_state === 'waiting') {
+        messages.push(uiT('Пока нет измерения телеметрии для этой платы'));
+      } else if (d.hw_sample_state === 'no_channels') {
+        messages.push(uiT('В телеметрии нет настроенных выходов'));
+      } else if (d.hw_sample_state === 'no_reply') {
+        messages.push(uiT('Расширитель I²C не ответил телеметрии'));
+      } else if (d.hw_sample_state === 'read_unavailable') {
+        messages.push(uiT('Телеметрия не получила доступ к шине I²C'));
+      } else {
+        // Earlier firmware supplies the saved values without source metadata.
+        messages.push(uiT('Сохранённые показания; автоопрос отключён'));
+        const age = d._status_meta && d._status_meta.age_s;
+        if (typeof age !== 'number' || !Number.isFinite(age) || age < 0) {
+          messages.push(uiT('Возраст данных неизвестен'));
+        }
+      }
+      if (d.hw_usb_source === 'gpio_holder') {
+        messages.push(uiT('Питание USB по состоянию управляющей линии GPIO'));
+      } else if (d.hw_usb_source === 'gpio_sysfs') {
+        messages.push(uiT('Питание USB по последнему чтению GPIO'));
+      } else if (d.hw_usb_source === 'unknown' && d.hw_pin_usb_power === 1) {
+        messages.push(uiT('Нет подтверждения состояния линии питания USB'));
       }
     }
     hint.textContent = messages.join(' · ');
@@ -1499,7 +1528,7 @@ function bumpMainStatusEpoch() {
   statusSnapshotBarrier('hardware');
 }
 
-function fetchBackgroundPart(part, applyFn, force, onDone) {
+function fetchBackgroundPart(part, applyFn, force, onDone, manualGpio) {
   if (_statusSnapshotMode && !force) {
     fetchStatusSnapshot(false);
     if (onDone) onDone(false);
@@ -1548,6 +1577,7 @@ function fetchBackgroundPart(part, applyFn, force, onDone) {
     };
     let url = 'cgi-bin/status.cgi?part=' + encodeURIComponent(part);
     if (force) url += '&no_cache=1';
+    if (part === 'hardware' && manualGpio) url += '&gpio_readback=1';
     const epochAtStart = part === 'hardware' ? mainStatusEpoch : null;
     const apply = applyFn || applyRs485Status;
     const queueWaitMs = meta && meta.queueWaitMs ? meta.queueWaitMs : 0;

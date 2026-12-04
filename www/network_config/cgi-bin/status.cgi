@@ -148,7 +148,20 @@ status_emit_snapshot() {
     local payload=$1 measured=$2 ttl=$3 now age
     now=$EPOCHSECONDS
     age=$(( now - measured ))
-    if (( age < 0 )) || [[ "$payload" =~ \"hw_poll_disabled\"[[:space:]]*:[[:space:]]*1 ]]; then age=null; fi
+    if (( age < 0 )); then age=null; fi
+    if [[ "$payload" =~ \"hw_poll_disabled\"[[:space:]]*:[[:space:]]*1 ]]; then
+        age=null
+        local tick uptime
+        if [ "${STATUS_PART:-}" = hardware ] &&
+           [[ "$payload" =~ \"hw_sample_uptime\"[[:space:]]*:[[:space:]]*([0-9]+) ]]; then
+            tick=${BASH_REMATCH[1]}
+            if read -r uptime _ < /proc/uptime && (( ${uptime%.*} >= tick )) &&
+               [[ "$payload" =~ \"hw_sample_time\"[[:space:]]*:[[:space:]]*([0-9]+) ]]; then
+                measured=${BASH_REMATCH[1]}
+                age=$(( ${uptime%.*} - tick ))
+            fi
+        fi
+    fi
     if [ "${STATUS_PART:-}" = services ]; then
         status_port_coordinator
         payload="${payload%?},\"port_coordinator\":${STATUS_PORT_COORDINATOR}}"
@@ -2151,12 +2164,17 @@ gather_hardware_metrics() {
         HW_I2C_BUSY=0 HW_I2C_EXP_ABS=0
         HW_BACKEND=$(sa02m_hw_backend)
         sa02m_hw_detect_channel_pins
-        sa02m_hw_metrics_cache_load || true
-        sa02m_hw_normalize_capabilities
+        if [[ "$HW_BACKEND" == gpio_sysfs && "$STATUS_PART" == hardware && "&${QUERY_STRING:-}&" == *'&gpio_readback=1&'* ]]; then
+            sa02m_hw_panel_capture_sysfs || true
+        fi
+        sa02m_hw_panel_readback
         return 0
     fi
 
     sa02m_hw_collect_metrics
+    if [[ "$HW_BACKEND" == gpio_sysfs ]]; then
+        sa02m_hw_panel_save_sysfs "$HW_DO" "$HW_BEEP" "$HW_LED" "$HW_USB" || true
+    fi
     sa02m_hw_metrics_cache_save
 }
 
@@ -2381,6 +2399,10 @@ print_hardware_json() {
   "hw_backend": "$(json_escape "${HW_BACKEND:-unknown}")",
   "hw_configured": ${HW_CFG},
   "hw_poll_disabled": ${HW_POLL_DISABLED:-0},
+  "hw_sample_state": "${HW_SAMPLE_STATE:-direct}",
+  "hw_sample_time": ${HW_SAMPLE_TIME:-null},
+  "hw_sample_uptime": ${HW_SAMPLE_UPTIME:-null},
+  "hw_usb_source": "${HW_USB_SOURCE:-direct}",
   "hw_i2c_expander_absent": ${HW_I2C_EXP_ABS},
   "hw_i2c_busy": ${HW_I2C_BUSY},
   "hw_pin_do": ${PIN_DO},
@@ -2468,6 +2490,10 @@ print_main_json() {
   "hw_backend": "$(json_escape "${HW_BACKEND:-unknown}")",
   "hw_configured": ${HW_CFG},
   "hw_poll_disabled": ${HW_POLL_DISABLED:-0},
+  "hw_sample_state": "${HW_SAMPLE_STATE:-direct}",
+  "hw_sample_time": ${HW_SAMPLE_TIME:-null},
+  "hw_sample_uptime": ${HW_SAMPLE_UPTIME:-null},
+  "hw_usb_source": "${HW_USB_SOURCE:-direct}",
   "hw_i2c_expander_absent": ${HW_I2C_EXP_ABS},
   "hw_i2c_busy": ${HW_I2C_BUSY},
   "hw_pin_do": ${PIN_DO},
@@ -2568,6 +2594,10 @@ print_core_json() {
   "hw_backend": "$(json_escape "${HW_BACKEND:-unknown}")",
   "hw_configured": ${HW_CFG},
   "hw_poll_disabled": ${HW_POLL_DISABLED:-0},
+  "hw_sample_state": "${HW_SAMPLE_STATE:-direct}",
+  "hw_sample_time": ${HW_SAMPLE_TIME:-null},
+  "hw_sample_uptime": ${HW_SAMPLE_UPTIME:-null},
+  "hw_usb_source": "${HW_USB_SOURCE:-direct}",
   "hw_i2c_expander_absent": ${HW_I2C_EXP_ABS},
   "hw_i2c_busy": ${HW_I2C_BUSY},
   "hw_pin_do": ${PIN_DO},
@@ -2669,6 +2699,10 @@ print_full_json() {
   "hw_backend": "$(json_escape "${HW_BACKEND:-unknown}")",
   "hw_configured": ${HW_CFG},
   "hw_poll_disabled": ${HW_POLL_DISABLED:-0},
+  "hw_sample_state": "${HW_SAMPLE_STATE:-direct}",
+  "hw_sample_time": ${HW_SAMPLE_TIME:-null},
+  "hw_sample_uptime": ${HW_SAMPLE_UPTIME:-null},
+  "hw_usb_source": "${HW_USB_SOURCE:-direct}",
   "hw_i2c_expander_absent": ${HW_I2C_EXP_ABS},
   "hw_i2c_busy": ${HW_I2C_BUSY},
   "hw_pin_do": ${PIN_DO},
@@ -2827,7 +2861,12 @@ case "$STATUS_PART" in
         fi
         ;;
     hardware)
-        cache_print_or_build "${CACHE_DIR}/hardware.${HW_VARIANT}.json" 10 build_hardware_json
+        if [[ "&${QUERY_STRING:-}&" == *'&no_cache=1&'* ]] && ! status_block_enabled hardware; then
+            # Explicit readback in protected mode reads only the telemetry/holder records.
+            status_emit_live build_hardware_json
+        else
+            cache_print_or_build "${CACHE_DIR}/hardware.${HW_VARIANT}.json" 10 build_hardware_json
+        fi
         ;;
     priority)
         status_emit_live build_priority_json
