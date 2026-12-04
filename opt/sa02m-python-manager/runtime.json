@@ -91,10 +91,10 @@
           },
           "cryptography": {
             "path": "cryptography/hazmat/bindings/_rust.abi3.so",
-            "sha256": "3547bf7902477933b7355dff3c88bddb46078624dca717921d48ffd4876d8d65"
+            "sha256": "0d1dbf7f70a7cb522afb20e617b1ef59a63980ba0b741819d06ad25fd024e588"
           }
         },
-        "openssl": "4.0.3",
+        "openssl": "4.1.1",
         "system": {
           "ld-linux-armhf.so.3": {
             "binary": "libc6:armhf",
@@ -315,13 +315,13 @@
       "version": "3.4.7"
     },
     "cryptography": {
-      "bytes": 4376724,
-      "file": "cryptography-50.0.2-cp311-abi3-manylinux_2_31_armv7l.whl",
-      "sha256": "ac9ed99d81760c62fe89d5f0815cdfa1ba9a35141cf30f1c2d044f04b4803d2e",
+      "bytes": 4534266,
+      "file": "cryptography-51.0.1-cp311-abi3-manylinux_2_31_armv7l.whl",
+      "sha256": "fe98363c62de07fa9ac1644432df4981eeefede15d14284b75dd365493b0a4dd",
       "source": {
-        "url": "https://files.pythonhosted.org/packages/7c/52/9af10e80ac16b0fcc2123f9cbd5e7afbd0fd5075bb7a607c592258a39cda/cryptography-50.0.2-cp311-abi3-manylinux_2_31_armv7l.whl"
+        "url": "https://files.pythonhosted.org/packages/d0/47/68aadede6482ea90b3959beaf06a0bc2a1b4ec6a4bff64e17705d9c49439/cryptography-51.0.1-cp311-abi3-manylinux_2_31_armv7l.whl"
       },
-      "version": "50.0.2"
+      "version": "51.0.1"
     },
     "h11": {
       "bytes": 37515,
@@ -611,5 +611,5 @@
     "python": "3.12",
     "soabi": "cpython-312-arm-linux-gnueabihf"
   },
-  "wheelset": "81dbdcd6cefc7c730b75bd7a2f86bf6e9b2d37354f93d02d80bd891221ebccb4"
+  "wheelset": "1bd101dd246668d1606404cda4a81ece0944e81d18490650e4d25a04aed43b2e"
 }
