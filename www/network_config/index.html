@@ -321,6 +321,7 @@
               <span class="hw-title-full" data-i18n="Дискретный выход, USB-питание и индикация">Дискретный выход, USB-питание и индикация</span><span class="hw-title-short" data-i18n="DO, USB-питание и индикация">DO, USB-питание и индикация</span>
             </div>
             <div class="hw-hint" id="hw-hint" style="display:none"></div>
+            <button type="button" class="btn btn-sm" id="hw-sysfs-refresh" hidden onclick="fetchBackgroundPart('hardware', applyHardwareStatus, true, null, true)" data-i18n="Прочитать GPIO">Прочитать GPIO</button>
             <div class="hw-grid">
               <div class="hw-item" data-hide-for="sa02m-2eth">
                 <div class="hw-item-title" title="Дискретный выход">DO</div>

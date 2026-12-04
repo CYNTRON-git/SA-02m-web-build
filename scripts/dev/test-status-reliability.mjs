@@ -320,6 +320,12 @@ test('disabled hardware polling labels preserved readings and unknown age withou
  const hint=elements.get('hw-hint');
  assert.match(hint.textContent,/Сохранённые показания/);assert.match(hint.textContent,/автоопрос отключён/);
  assert.match(hint.textContent,/Возраст данных неизвестен/);assert.notEqual(hint.style.display,'none');
+ badge.sample(1,{...unknown,hw_sample_state:'measured',hw_sample_time:1700000000,hw_usb_source:'gpio_holder'});
+ assert.match(hint.textContent,/Последнее чтение выходов/);
+ assert.match(hint.textContent,/GPIO/);
+ assert.doesNotMatch(hint.textContent,/Возраст данных неизвестен/);
+ badge.sample(1,{...unknown,hw_sample_state:'no_reply'});
+ assert.match(hint.textContent,/Расширитель I²C не ответил/);
  assert.equal(run('_statusBlocksConfig.hardware'),0);assert.equal(badge.requests.length,0);
  run("window.sa02mI18n.setLang('en')");badge.sample(1,unknown);
  assert.match(hint.textContent,/Saved readings; automatic polling is off/);assert.match(hint.textContent,/Data age unknown/);

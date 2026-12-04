@@ -528,6 +528,91 @@ class SnapshotTests(unittest.TestCase):
                 self.assertEqual(json.loads(body)['hw_poll_disabled'], 1)
                 self.assertIsNone(json.loads(body)['_status_meta']['age_s'])
 
+    def test_protected_hardware_uses_only_this_boot_and_variant(self):
+        cgi, env = self.fixture()
+        blocks = self.path/'hw-blocks.conf'
+        blocks.write_text('SA02M_STATUS_ENABLE_HARDWARE=0\n')
+        source = self.path/'telemetry.sample'
+        env.update(STATUS_BLOCKS_CONF=str(blocks), SA02M_HW_PANEL_SAMPLE=str(source))
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        up = max(0, int(float(Path('/proc/uptime').read_text().split()[0])) - 4)
+        stamp = int(time.time()) - 4
+        def sample(boot_id, variant, status):
+            source.write_text(f'{boot_id} {variant} {up} {stamp} {status} 1 0 1\n')
+            return self.request(cgi/'status.cgi', {**env, 'QUERY_STRING':'part=hardware&no_cache=1'})
+        current = sample(boot, 'sa02m-1eth', 'measured')
+        self.assertEqual(current['hw_sample_state'], 'measured')
+        self.assertEqual((current['hw_do'], current['hw_beeper'], current['hw_alarm_led']), (1, 0, 1))
+        self.assertEqual(current['_status_meta']['measured_at'], stamp)
+        self.assertGreaterEqual(current['_status_meta']['age_s'], 0)
+        self.assertLess(current['_status_meta']['age_s'], 25)
+        for stale in [sample('previous-boot', 'sa02m-1eth', 'measured'),
+                      sample(boot, 'sa02m-2eth', 'measured'),
+                      sample(boot, 'sa02m-1eth', 'no_reply')]:
+            self.assertIsNone(stale['_status_meta']['age_s'])
+            self.assertEqual(stale['hw_do'], -1)
+
+    def test_all_shipped_usb_holder_argvs_match_only_the_configured_line(self):
+        script = """
+          . "$1"
+          SA02M_USB_POWER_INVERT=0
+          for mode in '-m signal' '-m wait' '-m time -s 604800' '-m time --usec=604800000000' ''; do
+              [ "$(sa02m_hw_holder_level 0 268 /usr/bin/gpioset $mode 0 268=1)" = 1 ] || exit 1
+          done
+          SA02M_USB_POWER_INVERT=1
+          [ "$(sa02m_hw_holder_level 0 268 gpioset -m wait 0 268=1)" = 0 ] || exit 1
+          ! sa02m_hw_holder_level 0 268 gpioset -m exit 0 268=1 || exit 1
+          ! sa02m_hw_holder_level 0 268 gpioset -m signal 1 268=1 || exit 1
+          ! sa02m_hw_holder_level 0 268 gpioset -m signal 0 269=1
+        """
+        result = subprocess.run(['bash', '-c', script, '_', str(ROOT/'www/network_config/cgi-bin/lib_hw.sh')],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_sysfs_readback_records_only_manual_reads_with_original_time(self):
+        cgi, env = self.fixture()
+        blocks = self.path/'hw-blocks.conf'
+        blocks.write_text('SA02M_STATUS_ENABLE_HARDWARE=0\n')
+        sysfs = self.path/'sysfs'
+        for number, level in ((4, '1'), (5, '0'), (6, '1'), (7, '0')):
+            line = sysfs/('gpio'+str(number))
+            line.mkdir(parents=True)
+            (line/'value').write_text(level+'\n')
+        lib = cgi/'lib_hw.sh'
+        lib.write_text(lib.read_text().replace('/sys/class/gpio', str(sysfs)))
+        env.update(STATUS_BLOCKS_CONF=str(blocks), SA02M_HW_METRICS_CACHE=str(self.path/'values'),
+                   SA02M_HW_BACKEND='gpio_sysfs', SA02M_GPIO_DO='4', SA02M_GPIO_BEEPER='5',
+                   SA02M_GPIO_ALARM_LED='6', SA02M_GPIO_USB_POWER='7', SA02M_USB_POWER_INVERT='1')
+        wrapper = self.path/'part.sh'
+        wrapper.write_text((ROOT/'etc/sa02m-status-part.sh').read_text().replace(
+            '/var/www/network_config/cgi-bin/status.cgi', str(cgi/'status.cgi')))
+        def poll():
+            response = subprocess.run(['bash', str(wrapper), 'hardware'], env=env,
+                                      text=True, capture_output=True, check=True)
+            return json.loads(response.stdout)
+        self.assertEqual(poll()['hw_sample_state'], 'gpio_waiting')
+        self.assertEqual(self.request(cgi/'status.cgi', {**env, 'QUERY_STRING':'part=hardware&no_cache=1'})['hw_sample_state'], 'gpio_waiting')
+        def manual():
+            return self.request(cgi/'status.cgi', {**env, 'QUERY_STRING':'part=hardware&no_cache=1&gpio_readback=1'})
+        sample = manual()
+        self.assertEqual((sample['hw_do'], sample['hw_beeper'], sample['hw_alarm_led'], sample['hw_usb_power']),
+                         (1, 0, 1, 1))
+        self.assertEqual((sample['hw_sample_state'], sample['hw_usb_source']), ('measured_gpio', 'gpio_sysfs'))
+        (sysfs/'gpio4/value').write_text('0\n')
+        retained = poll()
+        self.assertEqual((retained['hw_do'], retained['hw_sample_time']), (1, sample['hw_sample_time']))
+        self.assertEqual(manual()['hw_do'], 0)
+        for value in sysfs.glob('gpio*/value'):
+            value.write_text('')
+        self.assertEqual(manual()['hw_sample_state'], 'gpio_unavailable')
+        with lib.open('a') as out:
+            out.write('\nsa02m_hw_variant() { echo sa02m-2eth; }\n')
+        (sysfs/'gpio4/value').write_text('1\n')
+        self.assertEqual(manual()['hw_sample_state'], 'gpio_unavailable', '2ETH DO cannot supply a group measurement')
+        (sysfs/'gpio5/value').write_text('0\n')
+        two = manual()
+        self.assertEqual((two['hw_sample_state'], two['hw_do'], two['hw_beeper']), ('measured_gpio', None, 0))
+
     def test_atomic_readers_never_observe_partial_json(self):
         path = self.runtime/'snapshot.json'
         module.atomic_json(path, {'sequence': 0, 'values': [0]*800})
