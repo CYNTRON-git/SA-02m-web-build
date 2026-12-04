@@ -1224,12 +1224,12 @@
     },
     {
       "id": "nodered-pin-consistency",
-      "checks": "Cross-check exact package/lock/release-manifest hashes, Node/archive/unit pin, npm ci with optional/native exclusions, isolated fixed delegates, and real flow-level bilingual verdict. No duplicated mutable installer version flags.",
+      "checks": "Cross-check exact package/lock/release-manifest hashes, Node/archive/unit pin, npm ci exclusions, both isolated vendor helper invocations and the flow-level bilingual verdict. Execute the installer fixture for first install and all three refresh policy outcomes.",
       "config": null,
       "run": "bash .ai-dev/quality/checks/nodered-pin-consistency.sh",
       "beat": "build",
-      "covers": ["etc/sa02m-web-service-ctl.sh", "etc/systemd/system/nodered.service", "scripts/07-nodered.sh", "scripts/dev/build-nodered-payload.sh", "scripts/dev/build-nodered-payload.py", "etc/sa02m-vendor-install.py", "etc/vendor-payloads.json", "vendor-src/nodered/", "docs/vendor-integrations.md", ".ai-dev/quality/checks/nodered-pin-consistency.sh"],
-      "init": "bash + grep (present everywhere the project builds)"
+      "covers": ["etc/sa02m-web-service-ctl.sh", "etc/systemd/system/nodered.service", "scripts/07-nodered.sh", "scripts/dev/test-nodered-installer-policy.py", "scripts/dev/build-nodered-payload.sh", "scripts/dev/build-nodered-payload.py", "etc/sa02m-vendor-install.py", "etc/vendor-payloads.json", "vendor-src/nodered/", "docs/vendor-integrations.md", ".ai-dev/quality/checks/nodered-pin-consistency.sh"],
+      "init": "Bash 4+ and Python 3, including /usr/bin/python3 for the isolated installer fixture."
     },
     {
       "id": "port-lease-gate",
