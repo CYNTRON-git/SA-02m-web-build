@@ -32,6 +32,40 @@ class Bank:
         self.reject = {}
 
 
+    def reply_pdu(self, pdu: bytes) -> bytes:
+        fc = pdu[0]
+        if fc in (1, 2, 3, 4):
+            start, count = struct.unpack(">HH", pdu[1:5])
+            code = self.reject.get((fc, start, count))
+            if code:
+                return bytes([fc | 0x80, code])
+            if fc in (1, 2):
+                src = self.coils if fc == 1 else self.discretes
+                data = _bits_payload([src.get(start + i, 0) for i in range(count)])
+            else:
+                kind = "h" if fc == 3 else "i"
+                data = b"".join(struct.pack(">H", self.regs.get((kind, start + i), 0) & 0xFFFF)
+                                for i in range(count))
+            return bytes([fc, len(data)]) + data
+        if fc == 5:
+            addr, val = struct.unpack(">HH", pdu[1:5])
+            self.coils[addr] = 1 if val == 0xFF00 else 0
+            return pdu[:5]
+        if fc == 6:
+            addr, val = struct.unpack(">HH", pdu[1:5])
+            self.regs[("h", addr)] = val
+            return pdu[:5]
+        if fc == 16:
+            start, qty = struct.unpack(">HH", pdu[1:5])
+            for i in range(qty):
+                self.regs[("h", start + i)] = struct.unpack(">H", pdu[6 + 2 * i: 8 + 2 * i])[0]
+            return pdu[:5]
+        if fc == 17:
+            if not self.fc17:
+                return bytes([fc | 0x80, 1])
+            return bytes([fc, len(self.fc17)]) + self.fc17
+        return bytes([fc | 0x80, 1])
+
 def _bits_payload(values):
     out = bytearray((len(values) + 7) // 8)
     for i, v in enumerate(values):
@@ -172,7 +206,7 @@ class FakeMbapServer:
         if kind == "delay":
             time.sleep(arg)
             kind = "normal"
-        body = self._reply_pdu(pdu) if kind != "exception" \
+        body = self.bank.reply_pdu(pdu) if kind != "exception" \
             else bytes([pdu[0] | 0x80, arg])
         rtid, rpid, runit = tid, 0, unit
         if kind == "wrong_tid":
@@ -202,41 +236,6 @@ class FakeMbapServer:
             return False
         conn.sendall(adu)
         return True
-
-    def _reply_pdu(self, pdu: bytes) -> bytes:
-        fc = pdu[0]
-        b = self.bank
-        if fc in (1, 2, 3, 4):
-            start, count = struct.unpack(">HH", pdu[1:5])
-            code = b.reject.get((fc, start, count))
-            if code:
-                return bytes([fc | 0x80, code])
-            if fc in (1, 2):
-                src = b.coils if fc == 1 else b.discretes
-                data = _bits_payload([src.get(start + i, 0) for i in range(count)])
-            else:
-                kind = "h" if fc == 3 else "i"
-                data = b"".join(struct.pack(">H", b.regs.get((kind, start + i), 0) & 0xFFFF)
-                                for i in range(count))
-            return bytes([fc, len(data)]) + data
-        if fc == 5:
-            addr, val = struct.unpack(">HH", pdu[1:5])
-            b.coils[addr] = 1 if val == 0xFF00 else 0
-            return pdu[:5]
-        if fc == 6:
-            addr, val = struct.unpack(">HH", pdu[1:5])
-            b.regs[("h", addr)] = val
-            return pdu[:5]
-        if fc == 16:
-            start, qty = struct.unpack(">HH", pdu[1:5])
-            for i in range(qty):
-                b.regs[("h", start + i)] = struct.unpack(">H", pdu[6 + 2 * i: 8 + 2 * i])[0]
-            return pdu[:5]
-        if fc == 17:
-            if not b.fc17:
-                return bytes([fc | 0x80, 1])
-            return bytes([fc, len(b.fc17)]) + b.fc17
-        return bytes([fc | 0x80, 1])
 
     # --- introspection ---------------------------------------------------------
 

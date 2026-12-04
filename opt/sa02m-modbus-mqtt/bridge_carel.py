@@ -63,6 +63,10 @@ ca, cc = _import_carel()
 # One decoded snapshot per poll; a failed read leaves the control untouched
 # rather than publishing a fabricated value.
 DEFAULT_POLL_S = 2.0
+_CRST_RELAYS = {name: reg for reg, name, _ in ca.CRST_NO_DI}
+DI_DAMPER = _CRST_RELAYS["Cr_Dmp"]
+DI_FAN = _CRST_RELAYS["Cr_Sfan"]
+IR_FAN_OUTPUT = next(reg for reg, name, *_ in ca.CRST_AO_IR if name == "Cy_Sfsc")
 
 # The timer that releases an alarm-reset pulse. A module name, not a bare
 # `threading.Timer`, so a test substitutes it and no real timer outlives the
@@ -87,7 +91,8 @@ class CarelPoller(DevicePoller):
         ver = str(cfg.get("app_version") or "").strip()
         if ver:
             self._version = _parse_version(ver)
-        self._names = set(cc.control_names(self.family))
+        self._detail = cfg.get("ahu_detail") is True and self.family == cc.FAMILY_CRST
+        self._map_conflict = False
         # The alarm-reset pulse in flight: (timer, coil) or None. Read by the
         # worker (press, release) and by stop() on the caller's thread.
         self._pulse_lock = threading.Lock()
@@ -123,11 +128,15 @@ class CarelPoller(DevicePoller):
         if not payload:
             return
         fp = ca.parse_report_slave_id(payload)
+        if self._detail:
+            self._map_conflict = fp is None or fp.app_id not in ca.CRST_AHU_APPLICATIONS
+            if self._map_conflict:
+                self.log.warning("FC17 does not identify the configured CRST AHU application")
+                return
         if fp is None:
             return
         if not str(self.cfg.get("family") or "").strip():
             self.family = fp.family
-            self._names = set(cc.control_names(self.family))
         if self._version is None and fp.version != (0, 0, 0, 0):
             self._version = fp.version
         self.log.info("carel identity: %s (%s) v%s",
@@ -143,7 +152,7 @@ class CarelPoller(DevicePoller):
         name = self.cfg.get("name") or "Carel %s (%s addr=%d)" % (
             model, self.bus.label, self.address)
         self.publish_device_meta(name, driver="carel")
-        for cname, wb_type, units, readonly, _fams in cc.controls_for(self.family):
+        for cname, wb_type, units, readonly, _fams in cc.controls_for(self.family, ahu_detail=self._detail):
             self.pub.pub_control_meta(self.device_id, cname, "type", wb_type)
             self.pub.pub_control_meta(
                 self.device_id, cname, "readonly", "1" if readonly else "0")
@@ -163,7 +172,7 @@ class CarelPoller(DevicePoller):
         for firmware older than 2.02.xx.52. The uAria has one table, so only
         the c.pCOmini is concerned; RS-485 is unchanged.
         """
-        if (self.bus.transport == bridge_bus.TRANSPORT_TCP
+        if (self.bus.transport in (bridge_bus.TRANSPORT_TCP, bridge_bus.TRANSPORT_RTU_TCP)
                 and self.family == cc.FAMILY_CRST and self._version is None):
             self.log.warning("carel over TCP: no firmware version (no FC17 "
                              "answer, no app_version) — status table assumed "
@@ -185,13 +194,16 @@ class CarelPoller(DevicePoller):
         if now - self._t_poll < self._poll_s:
             return
         self._t_poll = now
+        if self._detail and self._map_conflict:
+            self._identify()
+            if self._map_conflict:
+                self.mark_fail()
+                return
         t_read = now
         snap = self._read_snapshot()
         if snap is None:
             return
         for cname, value in self._controls_from_snapshot(snap).items():
-            if cname not in self._names:
-                continue
             if value is None:
                 # Sensor absent / read failed: an error flag, never a made-up 0.
                 self.pub.pub_error(self.device_id, cname, "r")
@@ -222,10 +234,15 @@ class CarelPoller(DevicePoller):
         out["rmt"] = ca.int16_x10_to_phys(ir[2])
         out["rwt"] = ca.int16_x10_to_phys(ir[3])
         out["valve"] = float(_s16(self.read_input_registers(a, ca.IR_HEAT_VALVE, 1)[0]))
-        out["disp_sp"] = ca.int16_x10_to_phys(
-            self.read_input_registers(a, ca.IR_DISP_SP, 1)[0])
+        if self._detail:
+            raw = self._optional_block(self.get_port().read_input_registers, ca.IR_DISP_SP, 1)
+            out["disp_sp"] = (ca.int16_x10_to_phys(raw[ca.IR_DISP_SP])
+                              if ca.IR_DISP_SP in raw else None)
+        else:
+            out["disp_sp"] = ca.int16_x10_to_phys(self.read_input_registers(a, ca.IR_DISP_SP, 1)[0])
         out["unit"] = int(self.read_input_registers(a, ca.IR_UNIT_STATUS, 1)[0])
-        out["alarms"] = ca.decode_alarm_packs(self._read_alarm_packs(a))
+        words = self._read_alarm_packs(a)
+        out["alarms"] = ca.decode_alarm_packs(words)
         hr = self.read_holding_registers(a, ca.HR_SYS_MODE, 6)   # HR49..54
         out["mode"] = int(hr[0])
         out["sp_w"] = ca.int16_x10_to_phys(hr[2])
@@ -237,13 +254,44 @@ class CarelPoller(DevicePoller):
         out["season_summer"] = bool(coils[2])
         ma = self.read_coils(a, ca.COIL_MA17, 4)                 # 129..132
         out["ma18"] = bool(ma[1])
-        di = self.read_discrete_inputs(a, ca.DI_KEYBOARD, 2)     # 95..96
-        out["keyboard_on"] = bool(di[0])
-        out["sys_on"] = bool(di[1])
+        if self._detail:
+            di = self._optional_block(self.get_port().read_discrete_inputs, ca.DI_KEYBOARD, 2)
+            out["keyboard_on"] = bool(di[ca.DI_KEYBOARD]) if ca.DI_KEYBOARD in di else None
+            out["sys_on"] = bool(di[ca.DI_SYS_ON]) if ca.DI_SYS_ON in di else None
+        else:
+            di = self.read_discrete_inputs(a, ca.DI_KEYBOARD, 2)
+            out["keyboard_on"], out["sys_on"] = bool(di[0]), bool(di[1])
         out["pump"] = bool(self.read_discrete_inputs(a, ca.DI_PUMP, 1)[0])
+        if self._detail:
+            port = self.get_port()
+            relays = self._optional_block(port.read_discrete_inputs, DI_DAMPER, 2)
+            speed = self._optional_block(port.read_input_registers, IR_FAN_OUTPUT, 1)
+            detail = {
+                "damper_cmd": _int_str(relays.get(DI_DAMPER)),
+                "supply_fan_cmd": _int_str(relays.get(DI_FAN)),
+                "supply_fan_pct": _int_str(speed.get(IR_FAN_OUTPUT)),
+                "keyboard_on": _int_str(out["keyboard_on"]),
+                "system_on": _int_str(out["sys_on"]),
+                "active_setpoint": _num(out["disp_sp"]),
+            }
+            detail.update({f"alarm_word_{r}": _int_str(words.get(r)) for r in ca.IR_ALARM_PACKS})
+            detail.update({f"di_word_{r}": _int_str(words.get(r)) for r in ca.IR_DISTAT_PACKS})
+            out["detail"] = detail
+            out["alarms_complete"] = all(r in words for r in ca.IR_ALARM_PACKS)
         return out
 
-    def _read_alarm_packs(self, addr: int) -> list:
+    def _optional_block(self, read, start, count):
+        # An unavailable diagnostic register does not make the mandatory bank offline.
+        try:
+            values = read(self.address, start, count)
+        except ScanHold:
+            raise
+        except (OSError, ValueError) as exc:
+            self.log.debug("Carel optional block %d+%d: %s", start, count, exc)
+            return {}
+        return dict(enumerate(values, start))
+
+    def _read_alarm_packs(self, addr: int) -> dict:
         """IR301..317 in one read where the PLC allows it, else the 301..310 run.
 
         The bench c.pCOmini answers the 17-register read; an older application
@@ -252,13 +300,17 @@ class CarelPoller(DevicePoller):
         """
         try:
             regs = self.read_input_registers(addr, 301, 17)
-            return [regs[a - 301] for a in ca.IR_ALARM_PACKS]
+            return dict(enumerate(regs, 301))
         except ScanHold:
             raise
         except Exception:
-            regs = self.read_input_registers(addr, 301, 10)
-            return [regs[a - 301] if a - 301 < len(regs) else 0
-                    for a in ca.IR_ALARM_PACKS]
+            if not self._detail:
+                return dict(enumerate(self.read_input_registers(addr, 301, 10), 301))
+            words = {}
+            read = self.get_port().read_input_registers
+            for start, count in ((301, 10), (311, 5), (316, 1), (317, 1)):
+                words.update(self._optional_block(read, start, count))
+            return words
 
     def _read_uaria(self) -> dict:
         out: dict = {"family": cc.FAMILY_UARIA}
@@ -327,6 +379,11 @@ class CarelPoller(DevicePoller):
             out["fan_supply"] = _num(snap.get("fan_sa"))
             out["fan_exhaust"] = _num(snap.get("fan_ea"))
             out["room_temp"] = self._room_temp(snap)
+            out.update(snap.get("detail", {}))
+            if snap.get("alarms_complete") is False:
+                out["alarm_count"] = out["alarm_text"] = None
+                if not alarms:
+                    out["alarm"] = None
         return out
 
     def _season_payload(self, snap: dict) -> str:
@@ -392,6 +449,10 @@ class CarelPoller(DevicePoller):
         if self._wb_offline_skip(name):
             return
         try:
+            if self._detail:
+                self._identify()
+                if self._map_conflict:
+                    raise ValueError("FC17 conflicts with the CRST AHU register map")
             handler = getattr(self, "_wb_" + name, None)
             if handler is None:
                 self.log.warning("carel writeback: no handler for %s", name)

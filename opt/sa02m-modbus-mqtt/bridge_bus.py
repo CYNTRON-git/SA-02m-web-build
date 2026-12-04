@@ -41,9 +41,9 @@ TRANSPORT_TRANSPARENT = "transparent"
 TRANSPORT_RTU_TCP = "rtu_tcp"
 
 TCP_CAPABLE_TYPES = ("template", "carel")
-# What «Поиск устройств» may add from a gateway hit. Carel stays MBAP-only;
+# Types offered for a gateway hit by «Поиск устройств».
 # SPODES stays on its HDLC / transparent / wrapper paths.
-RTU_TCP_TYPES = ("mr02m", "dtv", "ce02m3", "led", "template")
+RTU_TCP_TYPES = ("mr02m", "dtv", "ce02m3", "led", "template", "carel")
 # Literal copy of sa02m_carel.controls.BOTH (that package is not importable
 # from the CGI); pinned equal by tests/test_bridge_bus.py.
 CAREL_FAMILIES = ("crst", "uaria")
@@ -179,6 +179,15 @@ def canonical_host(host) -> str:
     return str(ip)
 
 
+def _validate_network_family(cfg: dict) -> None:
+    if str(cfg.get("type", "")).lower() == "carel":
+        # FC17 identity over Carel Ethernet is unverified, and a wrong family
+        # reads (and writes) the wrong register map.
+        fam = str(cfg.get("family") or "").strip().lower()
+        if fam not in CAREL_FAMILIES:
+            raise BusConfigError("carel_family_required", repr(cfg.get("family")))
+
+
 def _tcp_bus(cfg: dict) -> BusSpec:
     dev_type = str(cfg.get("type", "")).lower()
     if dev_type not in TCP_CAPABLE_TYPES:
@@ -198,12 +207,7 @@ def _tcp_bus(cfg: dict) -> BusSpec:
     timeout_s = _timeout(cfg.get("tcp_timeout_s"))
     if timeout_s is None:
         raise BusConfigError("timeout_invalid", repr(cfg.get("tcp_timeout_s")))
-    if dev_type == "carel":
-        # FC17 identity over Carel Ethernet is unverified, and a wrong family
-        # reads (and writes) the wrong register map.
-        fam = str(cfg.get("family") or "").strip().lower()
-        if fam not in CAREL_FAMILIES:
-            raise BusConfigError("carel_family_required", repr(cfg.get("family")))
+    _validate_network_family(cfg)
     label = "%s:%d" % (host, tcp_port)
     return BusSpec(TRANSPORT_TCP, "tcp:" + label, label, host=host,
                    tcp_port=tcp_port, timeout_s=timeout_s)
@@ -231,6 +235,7 @@ def _rtu_tcp_bus(cfg: dict) -> BusSpec:
     timeout_s = _timeout(cfg.get("tcp_timeout_s"))
     if timeout_s is None:
         raise BusConfigError("timeout_invalid", repr(cfg.get("tcp_timeout_s")))
+    _validate_network_family(cfg)
     label = "%s:%d" % (host, tcp_port)
     return BusSpec(TRANSPORT_RTU_TCP, "rtu_tcp:" + label, label, host=host,
                    tcp_port=tcp_port, timeout_s=timeout_s)

@@ -137,7 +137,7 @@ console.log('7. a gateway row offers only what the bridge accepts over rtu_tcp')
   // The capabilities reach the page the real way: loadConfig() over a stubbed
   // GET of mqtt_config.cgi. The list is bridge_bus.capabilities()'s
   // rtu_tcp_types (pinned there by test_bridge_bus.py).
-  const RTU_TCP = ['ce02m3', 'dtv', 'led', 'mr02m', 'template'];
+  const RTU_TCP = ['carel', 'ce02m3', 'dtv', 'led', 'mr02m', 'template'];
   async function gatewayTable(devices, caps, target = GW_TARGET) {
     const sb = loadMqttJs();
     const results = sb.el('div');
@@ -157,23 +157,37 @@ console.log('7. a gateway row offers only what the bridge accepts over rtu_tcp')
                  tcp_default_port: 502, rtu_tcp_types: RTU_TCP };
 
   let [gw] = await gatewayTable([MR], caps);
-  check(!vals(gw).includes('carel'), `gateway row offers no Carel (got ${JSON.stringify(vals(gw))})`);
+  check(vals(gw).includes('carel-crst') && vals(gw).includes('carel-uaria'), `gateway row offers Carel (got ${JSON.stringify(vals(gw))})`);
   check(vals(gw).includes('dtv') && vals(gw).includes('mr02m') && vals(gw).includes('template'),
         'gateway row still offers ДТВ, МР-02м and the template');
   check(gw.value === 'mr02m', `an identified МР-02м keeps its pre-selection on the gateway (got "${gw.value}")`);
 
   [gw] = await gatewayTable([{ addr: 4, type: 'carel', family: 'crst' }], caps);
-  check(gw.value === '' && !vals(gw).includes('carel'),
-        `a Carel hit on the gateway gets the placeholder, not an unsavable type (got "${gw.value}")`);
+  check(gw.value === 'carel' && vals(gw).includes('carel'),
+        `a Carel hit on the gateway selects Carel (got "${gw.value}")`);
+
+  const legacy = {...caps, rtu_tcp_types: RTU_TCP.filter(t => t !== 'carel')};
+  const [limited] = await gatewayTable([{ addr: 4, type: 'carel', family: 'crst' }], legacy);
+  check(limited.value === '' && !vals(limited).includes('carel'), 'a legacy gateway skips unsupported Carel');
+
+  const manual = loadMqttJs();
+  manual.ctx.__gw = GW_TARGET;
+  manual.run('_config.devices = []; renderDeviceList = () => {}; renderAccordion = () => {}; markUnsaved = () => {};');
+  manual.run('addDeviceFromScan({addr:2}, "carel", "", "", 0, __gw);');
+  check(manual.run('_config.devices.length') === 0, 'unknown Carel family cannot save an assumed register map');
+  manual.run('addDeviceFromScan({addr:2}, "carel-uaria", "U2", "", 0, __gw);');
+  const added = manual.run('_config.devices[0]');
+  check(added.family === 'uaria' && added.type === 'carel' && added.id.startsWith('carel-rtu-')
+        && added.transport === 'rtu_tcp', 'manual uAria selection persists its explicit map and gateway identity');
 
   const [com] = await gatewayTable([MR], caps, COM_TARGET);
   check(vals(com).includes('carel'), 'a COM row still offers Carel');
 
   const [old] = await gatewayTable([MR], { tcp_types: ['template', 'carel'] });
-  check(vals(old).length === 6 && vals(old).includes('carel'),
+  check(vals(old).includes('carel-crst') && vals(old).includes('carel-uaria'),
         `an older CGI without rtu_tcp_types: the full list, never an empty select (got ${JSON.stringify(vals(old))})`);
   const [none] = await gatewayTable([MR], null);
-  check(vals(none).length === 6, 'no capabilities at all: the full list');
+  check(vals(none).includes('carel-crst') && vals(none).includes('carel-uaria'), 'no capabilities at all: the full list');
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`);

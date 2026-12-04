@@ -895,7 +895,7 @@ def _fast_then_standard(ser, max_addr, *, phase, known, baudrate, stopbits,
             _remember_row(
                 ser, addr, baudrate=baudrate, stopbits=stopbits, seen=seen,
                 devices=devices, emit=emit, phase_name="standard",
-                probe_carel=not gateway)
+                probe_carel=True)
 
         if gateway:
             gateway_std_scan(

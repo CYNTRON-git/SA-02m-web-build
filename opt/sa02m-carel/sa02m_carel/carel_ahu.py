@@ -118,10 +118,11 @@ KIND_HOLDING_MULTI = "holding_multi"
 
 FC17_MAX_BYTE_COUNT = 246
 
+CRST_AHU_APPLICATIONS = ("CRSTDrAHAQ", "CRKRFAHAQ")
+
 # Longer ASCII ids first so "c.pCOmini" wins over "c.pCO".
 _FC17_APP_IDS: Tuple[Tuple[bytes, str], ...] = (
-    (b"CRSTDrAHAQ", FAMILY_CRST),
-    (b"CRKRFAHAQ", FAMILY_CRST),
+    *((app.encode("ascii"), FAMILY_CRST) for app in CRST_AHU_APPLICATIONS),
     (b"CRSTDm_AHU", FAMILY_UARIA),  # live slave 2: float32 uAria map, not int16 CRST
     (b"c.pCOmini", FAMILY_CRST),
     (b"uARIA", FAMILY_UARIA),

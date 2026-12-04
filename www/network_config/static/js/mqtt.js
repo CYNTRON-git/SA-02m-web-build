@@ -472,7 +472,8 @@ function templateIdPrefix() {
 function makeRtuTcpDeviceId(type, host, tcp, addr, templateStem) {
   const host_ = String(host || '').trim().replace(/\./g, '_');
   let prefix = 'mr02m';
-  if (type === 'dtv') prefix = 'dtv';
+  if (type === 'carel') prefix = 'carel';
+  else if (type === 'dtv') prefix = 'dtv';
   else if (type === 'ce02m3') prefix = 'ce02m3';
   else if (type === 'led') prefix = 'led';
   else if (type === 'template') {
@@ -2930,12 +2931,14 @@ const SCAN_TYPE_OPTIONS = [
 ];
 
 /** The types a scan row may offer. A gateway row offers only what the bridge
- *  accepts over rtu_tcp (a Carel there fails the whole save with
- *  type_not_tcp_capable); never an empty list — an unknown set offers all. */
-function scanTypeOptions(gateway) {
-  if (!gateway || !_rtuTcpTypes) return SCAN_TYPE_OPTIONS;
-  const allowed = SCAN_TYPE_OPTIONS.filter(([v]) => _rtuTcpTypes.includes(v));
-  return allowed.length ? allowed : SCAN_TYPE_OPTIONS;
+ *  accepts over rtu_tcp. Older bridges can advertise a smaller set. */
+function scanTypeOptions(gateway, dev) {
+  if (!gateway) return SCAN_TYPE_OPTIONS;
+  const allowed = SCAN_TYPE_OPTIONS.filter(([v]) => !_rtuTcpTypes || _rtuTcpTypes.includes(v));
+  const options = allowed.length ? allowed : SCAN_TYPE_OPTIONS;
+  if (dev?.family === 'crst' || dev?.family === 'uaria') return options;
+  return options.flatMap(item => item[0] === 'carel'
+    ? [['carel-crst', 'Carel c.pCOmini'], ['carel-uaria', 'Carel uAria']] : [item]);
 }
 
 /** The type a scan row starts with — '' when the scan did not identify it,
@@ -3020,7 +3023,7 @@ function appendScanDevice(dev) {
   const gateway = target.via === 'gateway';
   const port = target.port;
   const baud = target.baud;
-  const typeOptions = scanTypeOptions(gateway);
+  const typeOptions = scanTypeOptions(gateway, dev);
   const devType = scanPreselectType(dev, typeOptions);
   const typeSelect = h('select', {'class': 'mqtt-select-small'});
   if (!devType) {
@@ -3317,6 +3320,9 @@ function addGatewayDeviceFromScan(scanDev, type, name, gateway) {
     dev.fast_modbus = false;
     dev.poll_s = 2;
     dev.poll_text_s = 30;
+  } else if (type === 'carel') {
+    dev.family = scanDev.family;
+    dev.poll_s = 2;
   } else if (type === 'template') {
     dev.template = scanDev.template || 'mtdx62-mb';
     dev.poll_s = 2;
@@ -3334,6 +3340,14 @@ function addDeviceFromScan(scanDev, type, name, port, baud, gateway) {
     return;
   }
   if (gateway && gateway.via === 'gateway') {
+    if (type === 'carel-crst' || type === 'carel-uaria') {
+      scanDev = {...scanDev, family: type.slice(6)};
+      type = 'carel';
+    }
+    if (type === 'carel' && !['crst', 'uaria'].includes(scanDev.family)) {
+      showToast(uiT('Для Carel по сети укажите семейство: c.pCOmini или uAria'), 'warn');
+      return;
+    }
     addGatewayDeviceFromScan(scanDev, type, name, gateway);
     return;
   }

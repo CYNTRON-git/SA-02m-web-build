@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Tuple
 
+from .carel_ahu import IR_ALARM_PACKS, IR_DISTAT_PACKS
+
 FAMILY_CRST = "crst"
 FAMILY_UARIA = "uaria"
 BOTH = (FAMILY_CRST, FAMILY_UARIA)
@@ -46,6 +48,15 @@ CONTROLS: Tuple[Tuple[str, str, str, bool, Tuple[str, ...]], ...] = (
     ("alarm_reset",      "pushbutton",  "",   False, BOTH),
 )
 
+# Opt-in read-only telemetry for supervision of a CRST supply unit.
+_DETAIL = (
+    ("damper_cmd", "switch", ""), ("supply_fan_cmd", "switch", ""),
+    ("supply_fan_pct", "value", "%"), ("keyboard_on", "switch", ""),
+    ("system_on", "switch", ""), ("active_setpoint", "temperature", "°C"),
+    *(("alarm_word_%d" % addr, "value", "") for addr in IR_ALARM_PACKS),
+    *(("di_word_%d" % addr, "value", "") for addr in IR_DISTAT_PACKS),
+)
+
 # Writable setpoint limits per family (°C) — the same clamps carel_ahu applies.
 SETPOINT_RANGE = {
     FAMILY_CRST: (0.0, 99.0),
@@ -54,10 +65,13 @@ SETPOINT_RANGE = {
 SETPOINT_PRECISION = 0.5
 
 
-def controls_for(family: str) -> Tuple[Tuple[str, str, str, bool, Tuple[str, ...]], ...]:
+def controls_for(family: str, *, ahu_detail: bool = False) -> Tuple[Tuple[str, str, str, bool, Tuple[str, ...]], ...]:
     """Rows this family publishes."""
     fam = FAMILY_UARIA if str(family) == FAMILY_UARIA else FAMILY_CRST
-    return tuple(row for row in CONTROLS if fam in row[4])
+    rows = tuple(row for row in CONTROLS if fam in row[4])
+    if fam == FAMILY_CRST and ahu_detail:
+        rows += tuple((*row, True, (FAMILY_CRST,)) for row in _DETAIL)
+    return rows
 
 
 def control_names(family: str = "") -> Tuple[str, ...]:

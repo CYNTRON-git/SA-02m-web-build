@@ -115,7 +115,7 @@ class TestRtuTcpBus(unittest.TestCase):
             "unit_invalid")
         self.assertEqual(
             bridge_bus.validate_devices([_mr(type="carel")])[0]["reason"],
-            "type_not_tcp_capable")
+            "carel_family_required")
         self.assertEqual(
             bridge_bus.validate_devices([{
                 "id": "spodes-gw", "type": "spodes", "transport": "rtu_tcp",

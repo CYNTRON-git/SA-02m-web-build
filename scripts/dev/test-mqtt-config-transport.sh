@@ -295,6 +295,19 @@ else
     bad "5 no applied YAML to round-trip (case 4 wrote nothing)"
 fi
 
+# A project can keep its own MQTT ids while both units share a raw RTU socket.
+gateway_carel() {
+    printf '{"id":"carel-p%s","type":"carel","family":"crst","ahu_detail":true,"transport":"rtu_tcp","host":"192.168.1.50","tcp_port":4001,"address":%s}' "$1" "$1"
+}
+out=$(call POST "$GOOD_COOKIE" "$CSRF" "$(tcp_body "$(gateway_carel 1)" "$(gateway_carel 2)")")
+got=$(applied '[(x["id"], x.get("address"), x.get("ahu_detail"), x.get("transport")) for x in d["devices"][1:]]')
+if [ "$(jget "$out" 'j.get("ok")')" = True ] \
+   && [ "$got" = "[('carel-p1', 1, True, 'rtu_tcp'), ('carel-p2', 2, True, 'rtu_tcp')]" ]; then
+    ok "two CRST units retain their detail profile, ids and gateway addresses"
+else
+    bad "CRST gateway project did not save: reply=$out applied=$got"
+fi
+
 # ── 6-12: every refusal class refuses the WHOLE save, names the reason ─────
 refuse() {  # <case> <reason> <device json>
     local before out
@@ -342,7 +355,7 @@ fi
 # ── 15-16: GET advertises what the modal may offer — only with the lib ─────
 cp "$GOLDEN" "$YAML_FILE"
 out=$(call GET "$GOOD_COOKIE" "" "")
-if [ "$(jget "$out" '{k: v for k, v in j.get("capabilities", {}).items() if k != "dtv_channels"}')" = "{'tcp_types': ['template', 'carel'], 'carel_families': ['crst', 'uaria'], 'tcp_default_port': 502, 'rtu_tcp_types': ['ce02m3', 'dtv', 'led', 'mr02m', 'template']}" ] \
+if [ "$(jget "$out" '{k: v for k, v in j.get("capabilities", {}).items() if k != "dtv_channels"}')" = "{'tcp_types': ['template', 'carel'], 'carel_families': ['crst', 'uaria'], 'tcp_default_port': 502, 'rtu_tcp_types': ['carel', 'ce02m3', 'dtv', 'led', 'mr02m', 'template']}" ] \
    && [ "$(jget "$out" 'len(j.get("devices") or [])')" = 3 ]; then
     ok "15 GET carries capabilities (tcp_types template+carel) beside the unchanged config"
 else

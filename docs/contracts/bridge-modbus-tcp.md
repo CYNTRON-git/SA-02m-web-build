@@ -301,7 +301,7 @@ MBAP, скорость линии задаёт UART шлюза. Найденна
 
 ```yaml
 - id: mr02m-rtu-192_168_1_10-4004-15
-  type: mr02m                 # также dtv, ce02m3, led, template
+  type: mr02m                 # также dtv, ce02m3, led, template, carel
   module_type: 15
   transport: rtu_tcp
   host: 192.168.1.10          # строгий IPv4, как §5; 127.0.0.1 запрещён
@@ -311,9 +311,9 @@ MBAP, скорость линии задаёт UART шлюза. Найденна
 ```
 
 `port` и `baudrate` запрещены (`serial_keys_on_tcp`): устройство не сажается
-на `/dev/COMx`. Carel остаётся на `transport: tcp` (MBAP), поэтому строка
-находки при поиске через шлюз Carel не предлагает (`capabilities.rtu_tcp_types`):
-такая запись отклонила бы всё сохранение (`type_not_tcp_capable`). SPODES с
+на `/dev/COMx`. Для Carel укажите `family` и выберите транспорт по режиму
+шлюза. Прозрачный преобразователь переносит RTU-кадр с CRC (`rtu_tcp`),
+протокольный шлюз принимает MBAP (`tcp`). SPODES с
 `transport: rtu_tcp` — `transport_unknown` (ему по-прежнему `transparent` /
 `wrapper` / HDLC). `transport: tcp` у `mr02m` по-прежнему
 `type_not_tcp_capable`. Один сокет на `host:tcp_port`, методы те же, что у
@@ -328,7 +328,7 @@ MBAP, скорость линии задаёт UART шлюза. Найденна
   `sorted(RTU_TCP_TYPES)` и каждый его тип проходит `validate_devices`, модуль
   импортируется без pyserial/paho/yaml.
 - `scripts/dev/test-mqtt-scan-type.mjs` (секция 7) — строка находки через шлюз
-  не предлагает Carel, предлагает ДТВ/МР-02м/шаблон; без `rtu_tcp_types` —
+  предлагает Carel на поддерживающем мосте; без `rtu_tcp_types` —
   полный список.
 - `tests/test_bridge_tcp.py` — клиент через настоящий сокет (`tests/mbap_fake.py`):
   все функции, исключения, таймаут без переотправки, чужие ответы, переотправка
