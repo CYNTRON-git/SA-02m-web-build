@@ -2103,7 +2103,8 @@ gather_services_metrics() {
     SVC_VPLC_UI=$(fast_service_state vplc-plant-ui)
 
     SVC_CODESYS_INSTALLED=0
-    if resolve_codesys_unit >/dev/null 2>&1 || [ -x /etc/init.d/codesyscontrol ]; then
+    if [[ -x /opt/codesys/bin/codesyscontrol.bin ]] ||
+       [[ "$(dpkg-query -W -f='${db:Status-Status}' codesyscontrol 2>/dev/null)" = installed ]]; then
         SVC_CODESYS_INSTALLED=1
     fi
     SVC_FCGIWRAP_INSTALLED=0

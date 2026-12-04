@@ -681,6 +681,27 @@ else
     ok "stack_installed MPLC: wrappers without start_mplc4.sh ⇒ not installed"
 fi
 rm -rf "$T/root/etc/init.d/mplc4" "$T/root/etc/systemd/system/mplc4.service"
+if (
+    mkdir -p "$T/root/opt/codesys/bin"
+    touch "$T/root/etc/systemd/system/codesyscontrol.service" "$T/root/etc/init.d/codesyscontrol"
+    chmod 755 "$T/root/etc/init.d/codesyscontrol"
+    dpkg-query() {
+        [ "$*" = '-W -f=${db:Status-Status} codesyscontrol' ] && printf '%s' "$pkg_status"
+    }
+    pkg_status=config-files
+    ! sa02m_stack_installed CODESYS || exit 1
+    pkg_status=installed
+    sa02m_stack_installed CODESYS || exit 1
+    pkg_status=not-installed
+    touch "$T/root/opt/codesys/bin/codesyscontrol.bin"
+    chmod 755 "$T/root/opt/codesys/bin/codesyscontrol.bin"
+    sa02m_stack_installed CODESYS
+); then
+    ok "CODESYS installation follows the runtime or installed package after purge"
+else
+    bad "CODESYS installation disagrees with the package and runtime payload"
+fi
+rm -f "$T/root/etc/init.d/codesyscontrol" "$T/root/etc/systemd/system/codesyscontrol.service" "$T/root/opt/codesys/bin/codesyscontrol.bin"
 sed -i 's/^STACK_MPLC=present$/STACK_MPLC=disabled/' "$SA02M_STACKS_CONF"
 before=$(cat "$SA02M_STACKS_CONF")
 out=$(sa02m_stack_policy_derive --write)
