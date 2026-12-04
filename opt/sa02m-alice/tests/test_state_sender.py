@@ -182,7 +182,7 @@ class TestMultiPropertyDevice(unittest.TestCase):
 
 
 class TestReconnectSnapshot(unittest.TestCase):
-    """offer_snapshot bypasses the float window and stamps last_sent."""
+    """Cached snapshots and live float measurements have separate provenance."""
 
     def setUp(self):
         self.emitted = []
@@ -221,14 +221,58 @@ class TestReconnectSnapshot(unittest.TestCase):
         self.sender.flush_now()
         self.assertEqual(len(self.emitted), 1)
 
-    def test_snapshot_stamps_last_sent_so_followup_offer_is_dropped(self):
-        self.sender.offer_snapshot([self._float_dev(21.5)])
+    def test_snapshots_never_postpone_fresh_float_deadlines_in_either_profile(self):
+        for cadence in (C.STATE_SNAPSHOT_S, C.STATE_SNAPSHOT_YANDEX_S):
+            with self.subTest(cadence=cadence):
+                self.setUp()
+                live = []
+                for offset in range(617):
+                    self.clock["t"] = 1000.0 + offset
+                    if offset % cadence == 0:
+                        self.sender.offer_snapshot([self._float_dev(-1)])
+                    if offset % 8 == 0:
+                        self.sender.offer([self._float_dev(offset)])
+                    self.sender.flush_now()
+                    for frame in self.emitted:
+                        value = frame["payload"]["devices"][0]["properties"][0]["state"]["value"]
+                        if frame["origin"] == C.ORIGIN_LIVE:
+                            live.append((offset, value))
+                        else:
+                            self.assertEqual(value, -1)
+                    self.emitted.clear()
+                self.assertEqual(live, [(0, 0), (304, 304), (608, 608)])
+
+    def test_pending_reading_precedes_down_and_first_new_measurement_recovers_only_its_device(self):
+        other = dict(self._float_dev(22), id="d2")
+        self.sender.offer([self._float_dev(21), other])
+        self.sender.offer_snapshot([{"id": "d1", "error_code": C.ERR_DEVICE_UNREACHABLE}])
         self.sender.flush_now()
-        self.assertEqual(len(self.emitted), 1)
-        self.clock["t"] = 1010.0
-        self.sender.offer([self._float_dev(22.0)])
+        self.assertEqual([p["origin"] for p in self.emitted], [C.ORIGIN_LIVE, C.ORIGIN_SNAPSHOT, C.ORIGIN_LIVE])
+        self.assertEqual([[d["id"] for d in p["payload"]["devices"]] for p in self.emitted], [["d1"], ["d1"], ["d2"]])
+        self.assertEqual(self.emitted[1]["payload"]["devices"][0]["error_code"], C.ERR_DEVICE_UNREACHABLE)
+        self.emitted.clear()
+        self.clock["t"] += 1
+        self.sender.offer_snapshot([self._float_dev(21)])
         self.sender.flush_now()
-        self.assertEqual(len(self.emitted), 1)
+        self.assertEqual([p["origin"] for p in self.emitted], [C.ORIGIN_SNAPSHOT])
+        self.sender.offer([other, self._float_dev(21)])
+        self.sender.flush_now()
+        self.assertEqual(self.emitted[-1]["origin"], C.ORIGIN_LIVE)
+        self.assertEqual([d["id"] for d in self.emitted[-1]["payload"]["devices"]], ["d1"])
+
+    def test_new_session_needs_a_new_live_measurement_after_its_connect_snapshot(self):
+        self.sender.offer([self._float_dev(21)])
+        self.sender.flush_now()
+        self.sender.stop()
+        self.sender._stopped = False
+        self.clock["t"] += 2
+        self.emitted.clear()
+        self.sender.offer_snapshot([self._float_dev(21)])
+        self.sender.flush_now()
+        self.assertEqual([p["origin"] for p in self.emitted], [C.ORIGIN_SNAPSHOT])
+        self.sender.offer([self._float_dev(21)])
+        self.sender.flush_now()
+        self.assertEqual([p["origin"] for p in self.emitted], [C.ORIGIN_SNAPSHOT, C.ORIGIN_LIVE])
 
     def test_snapshot_while_stopped_does_not_emit(self):
         self.sender._stopped = True

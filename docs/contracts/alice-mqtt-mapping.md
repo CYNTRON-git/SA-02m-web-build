@@ -1074,8 +1074,11 @@ profile so Station graphs get about one point per minute even when the
 broker does not republish a steady reading. In-place document reload with
 added/removed topics also snapshots once. This is a cadence, not a replacement
 for live capability reports (0.75 s). The float `time_rate_s` of 300 s remains
-the floor between *MQTT-driven* reports of the same reading; the history
-snapshot bypasses it. Validating tests (the stub on every snapshot):
+the floor between consecutive live MQTT reports of one float instance. Cached
+snapshots neither consume nor postpone that budget. After a transport reconnect
+or an explicit device loss, its next genuine MQTT float can establish availability
+immediately. A RETAIN-marked broker delivery remains cached even if it arrives
+after the subscription grace window. Queued live observations, including short events, precede the loss. Validating tests (the stub on every snapshot):
 `opt/sa02m-alice/tests/test_mqtt_reconnect_run.py` `TestUnreachableAcrossSessions`
 (both sessions' connect snapshots through `run()`), `test_state_sender.py`
 `test_emit_cache_snapshot_carries_the_stub_of_every_device_down` (connect +

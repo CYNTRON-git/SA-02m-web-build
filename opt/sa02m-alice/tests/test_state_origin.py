@@ -246,8 +246,8 @@ class TestOrigin(unittest.TestCase):
         self.assertEqual(self.emitted[1]["payload"]["devices"][0]["capabilities"][0]["state"]["value"], False)
 
     def test_change_bypass_does_not_reach_properties(self):
-        # Floats keep Yandex's 300 s window (pinned by test_state_sender too).
-        self.sender.offer_snapshot([_float(21.5)])
+        # Changes inside the 300 s window after an actual reading stay limited.
+        self.sender.offer([_float(21.5)])
         self.sender.flush_now()
         self.clock["t"] = 1010.0
         self.sender.offer([_float(22.0)])
