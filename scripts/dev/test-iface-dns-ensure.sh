@@ -698,7 +698,7 @@ UPTIME_MISSING=1 run_wait eth0
     && ok 'wait: zero budget makes no query/ip/sleep, even with absent clock' || bad 'wait: zero is not inert'
 
 for mode in direct auto sourced; do
-  for mac in '02:53:f9:42:bc:1f' 'ether 02:53:b4:4c:14:bf'; do
+  for mac in '02:53:00:12:34:50' 'ether 02:53:b4:4c:14:bf'; do
     reset; seed_iface eth0 '' 1; conf_static eth0 ''
     if [ "$mode" = sourced ]; then printf 'address: 192.168.1.136\nhwaddress: %s\n' "$mac" > "$T/query-eth0"
     else printf '    hwaddress %s\n' "$mac" >> "$CD/eth0.conf"; fi
@@ -710,7 +710,7 @@ for mode in direct auto sourced; do
   done
 done
 reset; seed_iface eth0 '' 1; conf_static eth0 ''
-printf '# hwaddress ether 02:53:f9:42:bc:1f\niface eth1 inet static\n    hwaddress ether 02:53:f9:42:bc:1f\n' >> "$CD/eth0.conf"
+printf '# hwaddress ether 02:53:00:12:34:50\niface eth1 inet static\n    hwaddress ether 02:53:00:12:34:50\n' >> "$CD/eth0.conf"
 run_wait eth0
 [ "$rc" = 0 ] && [ "$(grep -c '^ip link set eth0 up$' "$CALLS")" = 1 ] \
     && ok 'wait: another stanza/comment does not defer a confirmed clean target' || bad 'wait: wrong stanza caused deferral'
@@ -773,7 +773,7 @@ if ! grep -q '^sa02m_mac_apply() (' "$MAC_APPLY" || ! grep -q '^)$' "$MAC_APPLY"
     echo "FAIL  missing MAC function"; exit 1
 fi
 OLD_MAC=02:53:b4:4c:14:bf
-STABLE_MAC=02:53:f9:42:bc:1f
+STABLE_MAC=02:53:00:12:34:50
 seed_mac() {
     seed_iface eth0 '' 1
     printf '%s\n' "$OLD_MAC" > "$SYS/eth0/address"
@@ -785,7 +785,7 @@ seed_mac() {
 }
 run_mac_apply() (
     SA02M_MAC_ETH0=$STABLE_MAC
-    SA02M_MAC_ETH1=02:53:f9:42:bc:20
+    SA02M_MAC_ETH1=02:53:00:12:34:51
     MAC_CONFIG="$T/mac.conf"; MAC_LOCK_DIR="$T"; SYS_NET="$SYS"
     unset IF_HWADDRESS
     log() { printf '%s\n' "$*" >> "$LOGGED"; }

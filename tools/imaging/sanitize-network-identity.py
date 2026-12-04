@@ -167,6 +167,36 @@ def network_content(rel, text, apply):
     return ''.join(output)
 
 
+def saved_interface_content(rel, text, apply):
+    # Backups are never executed. Preserve their operator routing/hooks and
+    # remove only an unambiguous address for the named physical interface.
+    interface = PurePosixPath(rel).name.split('.', 1)[0]
+    stanza = None
+    output = []
+    for line in text.splitlines(keepends=True):
+        value = line.strip()
+        fields = value.split()
+        if fields[:1] == ['iface']:
+            stanza = fields[1] if len(fields) == 4 else None
+        candidate = value.removeprefix('#').strip()
+        if re.match(r'hwaddress(?:\s|$)', candidate) and (not value.startswith('#') or ':' in candidate):
+            directive, _, note = candidate.partition('#')
+            match = re.fullmatch(r'hwaddress\s+((?:ether\s+)?(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})', directive.strip())
+            if re.search(r'(?i)(?:[0-9a-f]{2}:){5}[0-9a-f]{2}', note):
+                refuse(rel, 'additional saved hardware address in comment')
+            if stanza not in {interface, ('end' if interface.startswith('eth') else 'eth') + interface[-1]} or not match:
+                refuse(rel, 'ambiguous saved hardware address')
+            if not apply:
+                refuse(rel, 'saved donor hardware address')
+            if note:
+                output.append(line[:len(line)-len(line.lstrip())] + '#' + note + line[len(line.rstrip('\r\n')):])
+            continue
+        if re.search(r'(?i)(?:[0-9a-f]{2}:){5}[0-9a-f]{2}', value) or (not value.startswith('#') and re.search(r'\bhwaddress\b', value)):
+            refuse(rel, 'unclassified saved hardware address')
+        output.append(line)
+    return ''.join(output)
+
+
 def unit_fields(text, rel):
     """Read systemd logical lines before interpreting assignment values.
 
@@ -416,6 +446,12 @@ def plan(image, apply):
         updated = network_content(rel, text, apply)
         network_content(rel, updated, False)
         if updated != text: edits.append((rel, text, updated))
+    for rel in image.entries('etc/network/interfaces.d'):
+        if re.fullmatch(r'(?:eth|end)[01]\.conf(?:[.~#_-].+|[~#])', PurePosixPath(rel).name):
+            text = image.read(rel, network=True)
+            updated = saved_interface_content(rel, text, apply)
+            if text != updated:
+                edits.append((rel, text, updated))
     # Full refresh keeps these per-board settings. Only the factory copy
     # drops them, so its first boot can use the receiving board's own SID.
     for directory in ('etc', 'var/backups', 'root'):
@@ -446,12 +482,29 @@ def replace_all(image, edits):
             with os.fdopen(fd, 'wb') as stream:
                 if (os.geteuid(), os.getegid()) != (info.st_uid, info.st_gid):
                     os.fchown(stream.fileno(), info.st_uid, info.st_gid)
+                stream.write(after.encode('utf-8'))
+                stream.flush()
+                if sys.platform.startswith('linux'):
+                    original = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    try:
+                        previous = os.fstat(original)
+                        if not os.path.samestat(previous, info) or previous.st_ctime_ns != info.st_ctime_ns:
+                            refuse(rel, 'configuration metadata changed')
+                        old_attrs = set(os.listxattr(original))
+                        if old_attrs & {'security.ima', 'security.evm', 'security.capability'}:
+                            refuse(rel, 'signed or privileged network configuration')
+                        for key in set(os.listxattr(stream.fileno())) - old_attrs:
+                            os.removexattr(stream.fileno(), key)
+                        for key in old_attrs:
+                            os.setxattr(stream.fileno(), key, os.getxattr(original, key))
+                    finally:
+                        os.close(original)
                 os.fchmod(stream.fileno(), stat.S_IMODE(info.st_mode))
-                stream.write(after.encode('utf-8')); stream.flush(); os.fsync(stream.fileno())
+                os.fsync(stream.fileno())
         for p, temporary, info, before in staged:
             current = p.lstat()
-            if (current.st_ino, current.st_dev, current.st_mtime_ns, current.st_size, current.st_nlink) != \
-                    (info.st_ino, info.st_dev, info.st_mtime_ns, info.st_size, 1) or p.read_bytes() != before.encode('utf-8'):
+            if (current.st_ino, current.st_dev, current.st_mtime_ns, current.st_ctime_ns, current.st_size, current.st_nlink) != \
+                    (info.st_ino, info.st_dev, info.st_mtime_ns, info.st_ctime_ns, info.st_size, 1) or p.read_bytes() != before.encode('utf-8'):
                 refuse(p.relative_to(image.root), 'configuration changed during sanitation')
             os.replace(temporary, p)
             fd = os.open(p.parent, os.O_RDONLY | os.O_DIRECTORY)
