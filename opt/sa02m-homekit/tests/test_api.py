@@ -256,6 +256,17 @@ class MutationTests(ApiCase):
 
 
 class CliTests(ApiCase):
+    def test_cli_queues_toggle_before_config_changes(self):
+        for action in ('enable', 'disable'):
+            for installed in (True, False):
+                with self.subTest(action=action, worker=installed), mock.patch.object(api, 'toggle_worker_installed', return_value=installed), mock.patch.object(api.conf_mod, 'save') as save:
+                    out = io.BytesIO()
+                    api.cli(['POST'], io.BytesIO(json.dumps({'action': action}).encode()), out)
+                    result, verb = out.getvalue().decode().splitlines()
+                    self.assertEqual(json.loads(result)['ok'], installed)
+                    self.assertEqual(verb, action if installed else '')
+                    save.assert_not_called()
+
     def run_cli(self, method, body):
         out = io.BytesIO()
         rc = api.cli([method], io.BytesIO(body), out)
@@ -263,7 +274,8 @@ class CliTests(ApiCase):
         return rc, lines
 
     def test_two_lines_response_then_verb(self):
-        rc, lines = self.run_cli("POST", b'{"action":"enable"}')
+        with mock.patch.object(api, "toggle_worker_installed", return_value=True):
+            rc, lines = self.run_cli("POST", b'{"action":"enable"}')
         self.assertEqual(rc, 0)
         self.assertEqual(len(lines), 3)
         self.assertEqual(lines[2], "")
