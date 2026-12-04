@@ -2,7 +2,7 @@
   "schema": 1,
   "scopes": ["node-red", "python", "python-ambient", "homekit", "development", "native-node", "external-node", "ubuntu", "vendor-kernel", "opcua-native"],
   "opcua_review_sha256": "ff5c68cbdeeca4267a8fa8efe55c18d67f51bc268ce5efab1d9ce595f7c9f512",
-  "homekit_review_sha256": "678a266e93b28458117cfbb146c0946dc040b267694b62e0f80b49802e9e6b37",
+  "homekit_review_sha256": "9c4688a5fa60daf72d1ce94e97c876691d05bde9e06240f62f2556c011798b3c",
   "openssl_cna_archive_sha256": "9536ee90113351c54bb7cec8d3c2759f731e6b9d20b6565e02821653de484cc0",
   "npm_capture_receipt_sha256": "da35f3dd88a3dd8b6b55ba59ff2f64d4431823f6d16ac85146a16529a82cf50d",
   "ubuntu_tracker_commit": "d4bb3b238208ba9725e75cc6808dc5e7bdbad449",
