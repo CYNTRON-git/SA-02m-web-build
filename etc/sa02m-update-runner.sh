@@ -695,6 +695,8 @@ DST_RE = re.compile(
     r"etc/sa02m-update/trusted-keys/|"
     r"usr/local/bin/fix-eth\.sh$|"
     r"usr/local/share/sa02m/(vendor-payloads\.json|nodered\.service)$|"
+    r"etc/network/if-pre-up\.d/sa02m-ethernet-mac$|"
+    r"etc/systemd/system/mplc4\.service\.d/sa02m-ethernet-identity\.conf$|"
     r"etc/dhcp/dhclient-exit-hooks\.d/eth1-default-route$)"
 )
 # Git-tracked MPLC plugins (firmware/mplc4/) → /opt/mplc4/<name>. Closed set —
@@ -747,6 +749,10 @@ def map_dst(rel: str):
     # the one exact /usr/local/bin path the allow-list admits (1.0.7.19); the
     # 1.0.7.12 late-cable fix reached boards only by install.sh without it.
     # Gate: fix-eth-ota-delivery.
+    if rel in ("etc/network/if-pre-up.d/sa02m-ethernet-mac", "etc/systemd/system/mplc4.service.d/sa02m-ethernet-identity.conf"):
+        return "/" + rel
+    if rel in ("etc/sa02m-iface-canonical.sh", "etc/sa02m-pre-start.sh"):
+        return "/usr/local/sbin/" + Path(rel).name
     if rel == "etc/fix-eth.sh":
         return "/usr/local/bin/fix-eth.sh"
     # Helpers etc/sa02m-*.sh → /usr/local/sbin or lib
@@ -826,6 +832,8 @@ def render_nginx_template(overlay: Path) -> None:
         encoding="utf-8", newline="\n")
 
 def deploy_mode(rel: str, dst: str) -> str:
+    if dst == "/etc/network/if-pre-up.d/sa02m-ethernet-mac":
+        return "0755"
     # Mode follows DESTINATION role, not source extension. Extension-less helpers
     # (sa02m-set-storage-auto-format, sa02m-set-cpu-profile) land in
     # /usr/local/sbin and must stay executable — see private/BUG-ota-mode-0644.md.
@@ -1102,6 +1110,8 @@ DST_RE = re.compile(
     r"etc/sa02m-update/trusted-keys/|"
     r"usr/local/bin/fix-eth\.sh$|"
     r"usr/local/share/sa02m/(vendor-payloads\.json|nodered\.service)$|"
+    r"etc/network/if-pre-up\.d/sa02m-ethernet-mac$|"
+    r"etc/systemd/system/mplc4\.service\.d/sa02m-ethernet-identity\.conf$|"
     r"etc/dhcp/dhclient-exit-hooks\.d/eth1-default-route$)"
 )
 DEL_RE = re.compile(

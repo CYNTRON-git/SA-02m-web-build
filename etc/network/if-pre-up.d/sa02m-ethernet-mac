@@ -1,0 +1,3 @@
+#!/bin/sh
+# ifupdown runs this before the first address or DHCP request, including hotplug.
+exec /usr/local/sbin/sa02m-iface-canonical.sh --if-pre-up
