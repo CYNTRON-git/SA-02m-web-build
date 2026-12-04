@@ -2523,7 +2523,7 @@ TimeoutStopSec=60
 - `/var/opt/codesys/codesyscontrol.log`: `CODESYS Control ready` → `no runtime license - running in demo mode(~2 hours)` (штатный старт demo-цикла).
 
 **TODO для оператора:**
-- Активировать лицензию Standard S через CODESYS Development System (Windows): Devices → Communication → `192.168.1.136:11740` → License Manager → Activate → ticket `7PWFL-GKTKH-UM6EU-JUZXJ-N5MY5` (см. `docs/codesys-rt/README.md`, п. 6.4). После активации `.wbc`-файл упадёт в `/var/opt/codesys/` и demo-режим больше не будет закрывать runtime.
+- Активировать лицензию Standard S через CODESYS Development System (Windows): Devices → Communication → `192.168.1.136:11740` → License Manager → Activate → ticket индивидуальный тикет из закрытого реестра лицензий (см. `docs/codesys-rt/README.md`, п. 6.4). После активации `.wbc`-файл упадёт в `/var/opt/codesys/` и demo-режим больше не будет закрывать runtime.
 - До активации ожидаемое поведение: runtime будет корректно самопроизвольно останавливаться каждые ~2 часа с чистым shutdown. Перезапуск — через веб-панель СА-02м → Управление → CODESYS → Start (либо `systemctl start codesyscontrol`). Restart-loop не будет: drop-in гарантирует, что systemd не рестартует при штатном exit 0.
 
 ---

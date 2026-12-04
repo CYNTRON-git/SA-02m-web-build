@@ -93,7 +93,7 @@ mmcblk2boot0/1          —       SPL + U-Boot (raw, не в разделах)
 | Пакет | `CODESYS Control for Linux ARM SL 4.20.0.0` (armhf `.deb`) |
 | Версия | 4.20.0.0 (SDK 3.5.21.41) |
 | Тип лицензии | Standard S |
-| Ticket | `7PWFL-GKTKH-UM6EU-JUZXJ-N5MY5` |
+| Ticket | индивидуальный тикет из закрытого реестра лицензий |
 | `3S.dat` | `/etc/3S.dat`, `/app/3S.dat` — **уже присутствуют** |
 | Требуется IDE | CODESYS ≥ 3.5.17.0 |
 
@@ -477,7 +477,7 @@ ssh -i private/.ssh/sa02m_sa02 root@192.168.1.136 "ls -la /etc/3S.dat"
 ```
 
 Активация лицензии Standard S выполняется из CODESYS IDE (Windows):
-- Ticket: `7PWFL-GKTKH-UM6EU-JUZXJ-N5MY5`
+- Ticket: индивидуальный тикет из закрытого реестра лицензий
 - Device → Communication → Activate license
 
 ### 6.5 Запуск

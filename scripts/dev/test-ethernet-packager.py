@@ -111,6 +111,64 @@ class FullArchive(unittest.TestCase):
                 self.assertEqual(t.getmember(name).mtime, t.getmember('install.sh').mtime)
         self.assertEqual(subprocess.check_output(['git','get-tar-commit-id'],input=gzip.decompress(original)).decode().strip(), self.revision)
 
+    def test_nested_activation_ticket_rejects_actual_finished_archive_atomically(self):
+        self.build()
+        previous = self.output.read_bytes()
+        token = '-'.join(f'A{i:04d}' for i in range(5))
+        with zipfile.ZipFile(self.repo / 'manual.docx', 'w', zipfile.ZIP_DEFLATED) as z:
+            z.writestr('word/document.xml', token.encode('utf-16be'))
+        self.revision = self.commit_inputs()
+        with self.assertRaisesRegex(ValueError, 'activation-ticket candidates') as error:
+            self.build()
+        self.assertNotIn(token, str(error.exception))
+        self.assertEqual(previous, self.output.read_bytes())
+
+    def test_image_release_checks_reference_and_preserves_existing_current(self):
+        import lzma
+        token = '-'.join(f'R{i:04d}' for i in range(5))
+        root = self.output.parent
+        dest = root / 'published'
+        dest.mkdir()
+        current = dest / 'current.img.xz'
+        current.write_bytes(b'previous release')
+        image = root / 'candidate.img.xz'
+        image.write_bytes(lzma.compress(b'_' * (1024*1024 - 11) + token.lower().encode() + b'_'))
+        refs = root / 'digest.private'
+        refs.write_text(sha(token.encode()) + '\n')
+        refs.chmod(0o600)
+        tool = SCRIPT.parents[1] / 'tools/imaging/publish-image.sh'
+        result = subprocess.run(['bash', str(tool), '--image', str(image), '--dest', str(dest)],
+                                capture_output=True, env={**os.environ, 'SA02M_RELEASE_TICKET_FINGERPRINTS': str(refs)})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'matches=1', result.stderr)
+        self.assertNotIn(token.lower().encode(), result.stderr.lower())
+        self.assertEqual(current.read_bytes(), b'previous release')
+        self.assertFalse(Path(str(image) + '.sha256').exists())
+
+        absent = root / 'not-published'
+        retry = subprocess.run(['bash', str(tool), '--image', str(image), '--dest', str(absent)],
+                               capture_output=True, env={**os.environ, 'SA02M_RELEASE_TICKET_FINGERPRINTS': str(refs)})
+        self.assertNotEqual(retry.returncode, 0)
+        self.assertFalse(absent.exists())
+
+    def test_portable_image_publisher_needs_no_external_fingerprints(self):
+        import lzma
+        source = SCRIPT.parents[1] / 'tools/imaging'
+        root = self.output.parent
+        portable = root / 'stand'
+        portable.mkdir()
+        for name in ('publish-image.sh', 'release_ticket_scan.py'):
+            shutil.copy2(source / name, portable / name)
+        image = root / 'candidate.img.xz'
+        image.write_bytes(lzma.compress(b'clean disk contents'))
+        dest = root / 'published'
+        env = dict(os.environ)
+        env.pop('SA02M_RELEASE_TICKET_FINGERPRINTS', None)
+        subprocess.run(['bash', str(portable/'publish-image.sh'), '--image', str(image), '--dest', str(dest)],
+                       env=env, check=True, capture_output=True)
+        self.assertEqual((dest/'current.img.xz').read_bytes(), image.read_bytes())
+        self.assertEqual((dest/'current.img.xz.sha256').read_text().split()[0], sha(image.read_bytes()))
+
     def test_missing_wheel_extra_file_and_damage_leave_previous_output_intact(self):
         self.build()
         original = self.output.read_bytes()
