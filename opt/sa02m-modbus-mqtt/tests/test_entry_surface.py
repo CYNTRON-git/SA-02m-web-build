@@ -56,6 +56,7 @@ EXPECTED_MODULES = [
     "bridge_admission",
     "bridge_bus",
     "bridge_carel",
+    "bridge_carel_pid",
     "bridge_device",
     "bridge_dtv_catalog",
     "bridge_dtv_ce",

@@ -362,6 +362,10 @@ def main() -> None:
     except Exception:
         log.exception("scan lease server did not start")
 
+    pid_jobs = None
+    has_carel = any(p.cfg.get("type") == "carel" for p in _pollers)
+    next_pid_start = 0
+
     if not _pollers:
         log.warning("No devices configured — bridge idle")
 
@@ -376,12 +380,22 @@ def main() -> None:
     while not _stop_ev.is_set():
         time.sleep(1)
         now = time.monotonic()
+        if has_carel and pid_jobs is None and now >= next_pid_start:
+            try:
+                import bridge_carel_pid
+                pid_jobs = bridge_carel_pid.serve(_pollers)
+            except Exception:
+                # The initial installer may still be provisioning the flasher package/group.
+                next_pid_start = now + 30
+                log.exception("Carel PID service did not start")
         if now >= _next_roster:
             write_bridge_roster(devices_cfg, pub, ROSTER_PATH, roster_devices)
             _next_roster = now + _roster_interval_s
 
     # Graceful offline: tell consumers the bridge and its devices went down
     # cleanly (instead of leaving stale retained "online" data behind).
+    if pid_jobs is not None:
+        pid_jobs.shutdown()
     pub.shutdown([p.device_id for p in _pollers])
     log.info("Bridge stopped")
 

@@ -85,6 +85,8 @@ class CarelPoller(DevicePoller):
     def __init__(self, cfg: dict, pub: MQTTPublisher):
         super().__init__(cfg, pub)
         self.family = self._resolve_family(cfg)
+        self.pid_gate = threading.Lock()
+        self.pid_owns_setpoint = False
         self._poll_s = float(cfg.get("poll_s", DEFAULT_POLL_S))
         self._t_poll = 0.0
         self._version = None  # firmware tuple, decides the UnitStatus table
@@ -457,7 +459,13 @@ class CarelPoller(DevicePoller):
             if handler is None:
                 self.log.warning("carel writeback: no handler for %s", name)
                 return
-            handler(payload)
+            if name == "setpoint":
+                with self.pid_gate:
+                    if self.pid_owns_setpoint:
+                        raise ValueError("Уставка занята опытом автонастройки ПИД")
+                    handler(payload)
+            else:
+                handler(payload)
         except Exception as e:
             # The payload belongs in the refusal line too: «the fan did not
             # move and we do not know why» is as unresolvable as the opposite.

@@ -457,6 +457,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._handle_device_config_holding(ctx)
             if method == "POST" and p == "/device_config/coil":
                 return self._handle_device_config_coil(ctx)
+            if method == "POST" and p == "/carel_pid":
+                return self._handle_carel_pid()
             if method == "POST" and p == "/device_config/carel_write":
                 return self._handle_device_config_carel_write(ctx)
             if method == "POST" and p == "/device_config/led_write":
@@ -823,6 +825,27 @@ class Handler(BaseHTTPRequestHandler):
 
         snap = self._run_device_config_modbus(ctx, port, device_path, _work)
         _send_json(self, {"ok": True, **snap})
+
+    def _handle_carel_pid(self) -> None:
+        self.close_connection = True
+        if not 0 < _configuration_body_length(self) <= 1024:
+            raise ValueError("Превышен размер запроса ПИД")
+        data = _read_json_body(self)
+        if not isinstance(data, dict) or set(data) - {"action", "device_id", "job_id"}:
+            raise ValueError("Недопустимые параметры ПИД")
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(5)
+                sock.connect("/run/sa02m-modbus-mqtt/carel-pid.sock")
+                sock.sendall(json.dumps(data, ensure_ascii=False).encode() + b"\n")
+                with sock.makefile("rb") as stream:
+                    response = json.loads(stream.readline(16384))
+        except (OSError, ValueError) as exc:
+            log.warning("Carel PID bridge unavailable: %s", exc)
+            return _send_error(self, HTTPStatus.SERVICE_UNAVAILABLE, "Сервис автонастройки моста СА недоступен")
+        if not response.get("ok"):
+            raise RuntimeError(response.get("error") or "Операция отклонена")
+        _send_json(self, response["task"])
 
     def _handle_device_config_carel_write(self, ctx: ServiceContext) -> None:
         """POST /device_config/carel_write — команда приточной установки Carel.

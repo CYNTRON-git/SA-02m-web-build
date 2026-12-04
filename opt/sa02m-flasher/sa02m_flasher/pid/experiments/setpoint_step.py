@@ -29,7 +29,7 @@ def run_setpoint_step(sup: Supervisor, clock,
                       timeout_s: Optional[float] = None,
                       tail_s: float = 30.0,
                       log: Optional[CsvLogger] = None,
-                      on_sample=None) -> ExperimentResult:
+                      on_sample=None, strict: bool = False) -> ExperimentResult:
     result = ExperimentResult(kind="setpoint_step")
     issues = sup.precheck()
     if issues:
@@ -52,7 +52,14 @@ def run_setpoint_step(sup: Supervisor, clock,
         for _ in range(n_base):
             sample_once(sup, result, log, t0, clock, event="baseline", on_sample=on_sample)
             clock.sleep(period_s)
-        if not is_steady(result.pv, min(window, len(result.pv)), steady_std, slope_max):
+        if strict:
+            while (not is_steady(result.pv, window, steady_std, slope_max)
+                   or abs(result.pv[-1] - result.sp[-1]) > 0.5):
+                if clock.now() - t0 >= min(timeout, 600):
+                    raise SafetyTrip("Температура не установилась до начала ступени")
+                sample_once(sup, result, log, t0, clock, event="baseline", on_sample=on_sample)
+                clock.sleep(period_s)
+        elif not is_steady(result.pv, min(window, len(result.pv)), steady_std, slope_max):
             result.events.append("предупреждение: базовый участок неустановившийся")
 
         # 2) ступень
@@ -64,13 +71,19 @@ def run_setpoint_step(sup: Supervisor, clock,
 
         # 3) до установившегося режима
         n_before_step = len(result.pv)
+        step_started = clock.now()
         while True:
             sample_once(sup, result, log, t0, clock, event="step", on_sample=on_sample)
             if clock.now() - t0 > timeout:
+                if strict:
+                    raise SafetyTrip("Температура не установилась за время опыта")
                 result.events.append("таймаут — завершение по времени")
                 break
             grown = len(result.pv) - n_before_step
-            if grown >= window and is_steady(result.pv, window, steady_std, slope_max):
+            if strict and grown and clock.now() - step_started > 10 and abs(result.sp[-1] - (sp0 + amplitude)) > 0.2:
+                raise SafetyTrip("Контроллер не принял ступень зимней уставки")
+            reached = not strict or (grown and abs(result.pv[-1] - (sp0 + amplitude)) <= 0.5)
+            if reached and grown >= window and is_steady(result.pv, window, steady_std, slope_max):
                 result.events.append("установившийся режим достигнут")
                 break
             clock.sleep(period_s)
@@ -93,6 +106,9 @@ def run_setpoint_step(sup: Supervisor, clock,
                 clock.sleep(period_s)
                 sample_once(sup, result, log, t0, clock, event="tail", on_sample=on_sample)
         except SafetyTrip as e:
+            if strict:
+                result.aborted = True
+                result.abort_reason = str(e)
             result.events.append("стоп на хвосте: %s" % e)
 
     return result
