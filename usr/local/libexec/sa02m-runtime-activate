@@ -6,15 +6,52 @@ program=/opt/sa02m-runtime-transition/runtime_transition.py
 case "${1:-}" in
     status) [ "$#" = 1 ] || exit 64
         exec /usr/bin/python3 -I -S -B "$program" status ;;
-    activate|capture-receipt) [ "$#" = 1 ] && [ "$(id -u)" = 0 ] || exit 64 ;;
+    activate|supervise|capture-receipt) [ "$#" = 1 ] && [ "$(id -u)" = 0 ] || exit 64 ;;
     release-capture) [ "$#" = 2 ] && [ "$(id -u)" = 0 ] || exit 64 ;;
     *) exit 64 ;;
 esac
 umask 022
-exec 5>>/run/sa02m-install.lock
-flock -x -w 90 5 || exit 76
-exec 6>>/var/lib/sa02m-update/update.lock
-flock -x -w 90 6 || exit 76
-exec 7>>/var/lib/sa02m-update/control.lock
-flock -x -w 90 7 || exit 76
-exec /usr/bin/python3 -I -S -B "$program" "$@"
+admitted() (
+    exec 5>>/run/sa02m-install.lock
+    flock -x -w 90 5 || exit 76
+    exec 6>>/var/lib/sa02m-update/update.lock
+    flock -x -w 90 6 || exit 76
+    exec 7>>/var/lib/sa02m-update/control.lock
+    flock -x -w 90 7 || exit 76
+    exec /usr/bin/python3 -I -S -B "$program" "$@"
+)
+
+if [ "$1" != supervise ]; then
+    admitted "$@" && exit 0
+    rc=$?
+    [ "$rc" != 77 ] || rc=76
+    exit "$rc"
+fi
+
+# Retry one activation episode. All admission descriptors close when each
+# worker exits, so a deferred attempt never sleeps holding installer locks.
+deadline=0
+attempts=0
+while :; do
+    read -r uptime _ < /proc/uptime
+    action=activate
+    if [ "$deadline" -gt 0 ] && [ "${uptime%.*}" -ge "$deadline" ]; then
+        action=activate-final-poll
+    fi
+    admitted "$action" && exit 0
+    rc=$?
+    case "$rc" in
+        77)
+            if [ "$deadline" -eq 0 ]; then
+                read -r uptime _ < /proc/uptime
+                deadline=$((${uptime%.*} + 620))
+            fi
+            ;;
+        76)
+            attempts=$((attempts + 1))
+            [ "$attempts" -lt 5 ] || exit 76
+            ;;
+        *) exit "$rc" ;;
+    esac
+    sleep 15
+done
