@@ -3,11 +3,13 @@
 import argparse
 import contextlib
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import stat
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from offline_image import PATH_FLAGS, image_root, mount_id, opened, require_mount
@@ -179,9 +181,8 @@ class Image:
                 candidates[path] = (parent, info, digest)
         return candidates
 
-    def reject_stray_copies(self, candidates):
-        sizes = {info.st_size for _, info, _ in candidates.values() if info.st_size}
-        hashes = {digest for _, info, digest in candidates.values() if info.st_size}
+    def reject_stray_copies(self, candidates, fingerprints):
+        sizes = {size for size, _ in fingerprints}
         def fail(exc):
             raise exc
         for directory, _, files, parent in os.fwalk('.', dir_fd=self.root, onerror=fail, follow_symlinks=False):
@@ -198,11 +199,57 @@ class Image:
                         require_mount(fd, self.mid)
                         with os.fdopen(fd, 'rb', closefd=False) as f:
                             digest = hashlib.file_digest(f, 'sha256').hexdigest()
-                        if digest in hashes:
+                        if (st.st_size, digest) in fingerprints:
                             raise ValueError('duplicate donor contents outside reviewed locations')
 
 
-def sanitize(root, device, image, apply):
+def plan_fingerprints(candidates):
+    return {(item.st_size, digest) for _, item, digest in candidates.values() if item.st_size}
+
+
+def source_fingerprints(path, target, current, apply):
+    """Keep earlier donor fingerprints through partial removal and on copied final media."""
+    if not path.is_absolute() or '..' in path.parts:
+        raise ValueError('absolute external fingerprint path required')
+    with contextlib.ExitStack() as stack:
+        parent = stack.enter_context(opened('/', os.O_RDONLY | os.O_DIRECTORY))
+        for part in path.parent.parts[1:]:
+            parent = stack.enter_context(opened(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, parent))
+        st = os.fstat(parent)
+        if st.st_dev == os.fstat(target).st_dev or st.st_uid or stat.S_IMODE(st.st_mode) != 0o700:
+            raise ValueError('fingerprints require a private root-owned directory outside the image')
+        if apply:
+            # Publish atomically, without replacing an earlier capture on retries.
+            with tempfile.NamedTemporaryFile(dir=f'/proc/self/fd/{parent}', mode='w', encoding='ascii') as tmp:
+                json.dump({'format': 1, 'files': sorted(current)}, tmp)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                try:
+                    os.link(tmp.name, path.name, dst_dir_fd=parent)
+                    os.fsync(parent)
+                except FileExistsError:
+                    pass
+        with opened(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, parent) as fd:
+            st = os.fstat(fd)
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid or stat.S_IMODE(st.st_mode) != 0o600
+                    or st.st_nlink != 1 or st.st_size > 1 << 20):
+                raise ValueError('untrusted external fingerprint file')
+            with os.fdopen(fd, closefd=False) as f:
+                record = json.load(f)
+        if not isinstance(record, dict) or set(record) != {'format', 'files'} or record['format'] != 1:
+            raise ValueError('invalid external fingerprint record')
+        rows = record['files']
+        if not isinstance(rows, list) or not all(isinstance(r, list) and len(r) == 2
+                and type(r[0]) is int and r[0] > 0 and isinstance(r[1], str)
+                and re.fullmatch(r'[a-f0-9]{64}', r[1]) for r in rows):
+            raise ValueError('invalid external fingerprint data')
+        known = {tuple(r) for r in rows}
+        if not current <= known:
+            raise ValueError('donor fingerprints differ from original capture')
+        return known
+
+
+def sanitize(root, device, image, apply, fingerprints):
     with image_root(root, device, image) as (fd, mid), contextlib.ExitStack() as stack:
         dev = os.fstat(fd).st_dev
         part = Path('/sys/dev/block', f'{os.major(dev)}:{os.minor(dev)}', 'partition')
@@ -212,7 +259,8 @@ def sanitize(root, device, image, apply):
         target = Image(fd, mid, stack)
         plan = target.plan()
         target.package_ownership(plan)
-        target.reject_stray_copies(plan)
+        known = source_fingerprints(fingerprints, fd, plan_fingerprints(plan), apply)
+        target.reject_stray_copies(plan, known)
         if plan and not apply:
             raise ValueError('donor CodeMeter or PLC state remains')
         check_no_submounts(mid)
@@ -227,14 +275,14 @@ def sanitize(root, device, image, apply):
 
 def main():
     args = argparse.ArgumentParser(description=__doc__)
-    for key in ('root', 'device', 'image'):
+    for key in ('root', 'device', 'image', 'fingerprints'):
         args.add_argument('--' + key, type=Path, required=True)
     mode = args.add_mutually_exclusive_group(required=True)
     mode.add_argument('--apply', action='store_true')
     mode.add_argument('--check', action='store_true')
     options = args.parse_args()
     try:
-        count = sanitize(options.root, options.device, options.image, options.apply)
+        count = sanitize(options.root, options.device, options.image, options.apply, options.fingerprints)
     except (OSError, ValueError) as exc:
         # An error can contain a private container identifier or key fingerprint.
         message = str(exc) if isinstance(exc, ValueError) else type(exc).__name__

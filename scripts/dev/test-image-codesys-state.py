@@ -60,7 +60,7 @@ class FactoryStateTests(unittest.TestCase):
     def inspect(self):
         plan=self.image.plan()
         self.image.package_ownership(plan)
-        self.image.reject_stray_copies(plan)
+        self.image.reject_stray_copies(plan, factory.plan_fingerprints(plan))
         return plan
 
     def test_classifies_only_scoped_unowned_files(self):
@@ -110,9 +110,23 @@ class FactoryStateTests(unittest.TestCase):
         (self.root/next(iter(factory.PUBLIC))).write_bytes(b'replaced')
         with self.assertRaisesRegex(ValueError, 'differs from dpkg'):self.inspect()
 
+    def test_clean_tree_postcheck_uses_original_fingerprints(self):
+        plan = self.inspect()
+        known = factory.plan_fingerprints(plan)
+        key = self.root/self.private[7]
+        moved = key.read_bytes()
+        for name in self.private:
+            (self.root/name).unlink()
+        unrelated_name = self.root/'temporary.bin'
+        unrelated_name.write_bytes(moved)
+        empty = self.image.plan()
+        self.assertEqual(empty, {})
+        with self.assertRaisesRegex(ValueError, 'duplicate donor'):
+            self.image.reject_stray_copies(empty, known)
+
     def test_guard_rejects_live_tree_and_mounts(self):
         with self.assertRaises((OSError,ValueError)):
-            factory.sanitize(self.root,Path('/dev/null'),Path(__file__),True)
+            factory.sanitize(self.root,Path('/dev/null'),Path(__file__),True,self.root/'fingerprints')
         with self.assertRaisesRegex(ValueError, 'mount boundary'):
             factory.require_mount(self.image.root,self.image.mid+1)
         self.assertEqual(len(self.inspect()),len(self.private))
