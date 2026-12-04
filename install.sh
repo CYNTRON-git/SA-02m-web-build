@@ -366,7 +366,13 @@ fi
 
 if [ "${SA02M_SKIP_NODERED:-0}" != "1" ] && [ -f "$SCRIPT_DIR/scripts/07-nodered.sh" ]; then
     log INFO "──── Опциональный стек: Node-RED ────"
-    sa02m_run_module 07-nodered.sh || log WARN "07-nodered.sh завершился с ошибкой"
+    sa02m_run_module 07-nodered.sh || {
+        if [ "$SA02M_INSTALL_MODE" = refresh ]; then
+            log ERR "Не удалось проверить или обновить установленные зависимости Node-RED"
+            exit 1
+        fi
+        log WARN "07-nodered.sh завершился с ошибкой"
+    }
 fi
 
 if [ "${SA02M_SKIP_CODESYS:-0}" != "1" ] && [ -f "$SCRIPT_DIR/scripts/08-codesys.sh" ]; then
