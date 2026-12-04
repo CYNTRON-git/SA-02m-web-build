@@ -281,11 +281,13 @@ class Inventory:
             inherited=self.json("HomeKit inherited origins "+name,homekit_origins) if homekit_origins else {}
             if inherited:
                 modules={m["name"]:m for m in inherited["modules"]}
-                approved={"/usr/lib/python3/dist-packages/"+row["path"]:row["sha256"] for row in self.bridge["files"]}
-                cffi=modules.get("_cffi_backend",{})
-                crypto=modules.get("cryptography",{})
-                if not (approved.get(cffi.get("resolved"))==cffi.get("sha256") and cffi.get("sha256") and
-                        crypto.get("resolved","").startswith(inherited["prefix"]+"/lib/python3.12/site-packages/cryptography/")):
+                cffi = modules.get("_cffi_backend", {})
+                crypto = modules.get("cryptography", {})
+                site = "/opt/sa02m-homekit-venv/lib/python3.12/site-packages/"
+                native = self.runtime["groups"]["opcua"]["native"]["members"]["cffi"]
+                if not (inherited["prefix"] == "/opt/sa02m-homekit-venv"
+                        and cffi.get("resolved") == site + native["path"] and cffi.get("sha256") == native["sha256"]
+                        and crypto.get("resolved") == site + "cryptography/__init__.py"):
                     self.gaps["homekit"].append(name+": HomeKit native crypto/cffi origins unverified")
                 paho=modules.get("paho.mqtt.client",{})
                 package=self.runtime["packages"]["paho-mqtt"]
