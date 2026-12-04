@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# comment-mutation-proof-exempt: Runs the shipped units under real systemd PID 1 and checks DNS, IPv4/IPv6 traffic and workload recovery after killing each VPN provider. Assertions observe runtime effects.
 """Run after installing the units in an explicitly disposable, disconnected Linux PID1."""
 import ipaddress
 import json
