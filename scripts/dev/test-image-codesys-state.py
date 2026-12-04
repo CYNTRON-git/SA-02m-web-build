@@ -41,6 +41,7 @@ def fixture(root, uid=65534, gid=65534):
         if path.startswith((factory.CMACT+'/', factory.SPOOL+'/')):
             os.chown(leaf,uid,gid)
             os.chown(leaf.parent,uid,gid)
+    (root/factory.PKI/'key_exportable').mkdir()
     put(factory.PLC+'/.pki/trusted/cert/test-ca.der', b'public local trust anchor')
     return private
 
@@ -69,7 +70,7 @@ class FactoryStateTests(unittest.TestCase):
             self.assertEqual((self.root/path).read_bytes(),('synthetic '+path).encode())
 
     def test_changed_rights_policy_and_unknown_directory_entry_fail_before_mutation(self):
-        for path in (factory.PLC+'/.ObjectDatabase.csv',factory.CMACT+'/new-shape',factory.PKI+'/backup',factory.PLC+'/.UserDatabase.csv'):
+        for path in (factory.PLC+'/.ObjectDatabase.csv',factory.CMACT+'/new-shape',factory.PKI+'/backup',factory.PKI+'/key_exportable/unreviewed.key',factory.PLC+'/.UserDatabase.csv'):
             with self.subTest(path=path):
                 leaf=self.root/path
                 leaf.write_bytes(b'operator state')
