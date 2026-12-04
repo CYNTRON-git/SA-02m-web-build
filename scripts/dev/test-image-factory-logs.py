@@ -92,10 +92,10 @@ class FactoryLogs(unittest.TestCase):
 
     def test_mplc_instance_logs_and_diagnostic_archives_exclude_factory_configuration(self):
         plc = self.a/'mplc4'
-        for name in ('0', 'monitor', 'dumps'):
+        for name in ('0', 'monitor', 'dumps/_old'):
             (plc/name).mkdir(parents=True)
         daily = plc/'0/2026_12_04_old.txt'
-        dump = plc/'dumps/report-2026_12_04T01_02_03Z.zip'
+        dump = plc/'dumps/_old/report-2026_12_04T01_02_03Z.zip'
         service = plc/'monitor/monitor_daemon.log'
         other = plc/'0/project-description.txt'
         for file in (daily, dump, service, other):
