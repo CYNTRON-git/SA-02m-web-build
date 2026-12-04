@@ -7,6 +7,13 @@ The release gate verifies the actual ARM wheel directory and the donor's
 fresh absence receipt. Installed optional bridges also require native origin
 and distribution evidence in the device inventory.
 
+The integrated installer now reports a failed Node-RED refresh after the
+HomeKit installation step. The two updated Alice client modules distinguish
+live float samples from cached reports and order pending events around a
+disconnect. Their import graphs and the HomeKit installation recipe are
+unchanged. The product manifest records both client modules and the review
+records the integrated installer hash.
+
 The complete upstream archive contains 313 CNA records. Upstream npm semver
 evaluated all 411 supported ranges. The previous 4.0.3 version matched 16
 advisories. Version 4.1.1 matched zero. The independent historical review
@@ -69,10 +76,10 @@ Python dependencies run in their respective admission scopes.
     "wheel_sha256": "fe98363c62de07fa9ac1644432df4981eeefede15d14284b75dd365493b0a4dd"
   },
   "assessment": "OpenSSL upstream range evaluation, independently repeated on 2026-12-04",
-  "builder_inputs_sha256": "5c9481bbab2ff0713a17e6bfacdf840e64c95087da5d1348e9e6ab5b99dc9f8e",
+  "builder_inputs_sha256": "b489b00c24d2abf88b8fcadc5dec42d21209eba33452ac3d9565eca2c3870572",
   "extra_source_files": {
     "etc/sa02m-homekit/sa02m-homekit.conf": "7ef6ec23074899765c6e9aed2266b87d1d8ad38f7b4782857efe926cd61ba5f2",
-    "install.sh": "c2e77ae3e576e71e9754cf2d556d44595c7f9b0653eec904b62e534af0b95c58",
+    "install.sh": "cad02d1761a4a5b03b522ead358f6a52d6d0d95b9bc2309baaf64937d9eb09e4",
     "opt/sa02m-python-manager/runtime.json": "8ad85d03c88ed132522553419af522460a16ae8d931260cd08a7b9f5ba1dfd6d",
     "scripts/dev/build-homekit-wheelhouse.sh": "75a3a114ef0d5659a38d9336d32a40b343f285f84d7289a2f8781741339d19ad",
     "scripts/stage-homekit-wheels.py": "15309e976a03cd66747dca2e865c4d5a0ab8b6f880a98db1debe09f10b1fc298"
@@ -120,7 +127,7 @@ Python dependencies run in their respective admission scopes.
     "rows_sha256": "13d1841850fbe1665496e888d4f8e233bf51bce2bef9835e80f8d54f712c1544"
   },
   "package_files_sha256": "09f4f673b70c7b2c0f0e338497de54eff82182a895a3de1bb24bc2daf16b71c0",
-  "product_files_sha256": "97ae0be24b7713183424230a7142e2303e6a29a8b58a3bb389d9487750ec7f1c",
+  "product_files_sha256": "08d0ac96d24f1030ff249f52f1ea3a5e9af1bc8736d9fe3f54d6f76f70a51a18",
   "records": [],
   "schema": 2,
   "scope": "Exact optional HomeKit ARM payload and verified absent factory module on target 136",
