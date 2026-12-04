@@ -396,10 +396,11 @@ ledger_role() {
         etc/udev/99-storage.rules)                 echo "comment only" ;;
         scripts/01-system.sh)                      echo "installer: install + repair of the corrupted 0n shape" ;;
         scripts/dev/test-storage-automount.sh)     echo "this harness" ;;
+        scripts/dev/test-status-snapshot.py)       echo "CGI settings test: writes explicit values to its temporary config" ;;
         *) return 1 ;;
     esac
 }
-LEDGER="etc/storage-mount.sh www/network_config/cgi-bin/status.cgi etc/sa02m-set-storage-auto-format etc/sa02m_storage.conf etc/sa02m-prepare-working-board.sh etc/udev/99-storage.rules scripts/01-system.sh scripts/dev/test-storage-automount.sh"
+LEDGER="etc/storage-mount.sh www/network_config/cgi-bin/status.cgi etc/sa02m-set-storage-auto-format etc/sa02m_storage.conf etc/sa02m-prepare-working-board.sh etc/udev/99-storage.rules scripts/01-system.sh scripts/dev/test-storage-automount.sh scripts/dev/test-status-snapshot.py"
 FOUND=$(grep -rIl "STORAGE_AUTO_FORMAT" etc www opt usr scripts tools install.sh 2>/dev/null | tr '\\' '/' | sort -u)
 n_found=$(printf '%s\n' "$FOUND" | grep -c .)
 if [ "$n_found" -lt 7 ]; then
