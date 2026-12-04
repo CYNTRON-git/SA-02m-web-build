@@ -187,6 +187,7 @@ def assemble(image, destination, boot_reference):
                 raise ValueError("Read-back checksum mismatch")
             verify = subprocess.run(["/sbin/fsck_exfat","-n",entry["dev-entry"]],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,check=True)
         (result/"fsck-exfat.txt").write_bytes(verify.stdout)
+        run(["python3", "-I", "-B", ROOT/"release_ticket_scan.py", "--image", disk])
         image_sha = digest(disk)
         (result/(disk.name+".sha256")).write_text(f"{image_sha}  {disk.name}\n")
         metadata = {"profile":doc["serial_profile"],"version":doc["release_version"],"source_xz":basename,

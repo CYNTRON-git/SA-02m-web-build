@@ -12,10 +12,15 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import sys
 import subprocess
 import tarfile
 import tempfile
 import zipfile
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools' / 'imaging'))
+from release_ticket_scan import inspect_release
 
 
 NODE_DIR = 'vendor/nodered'
@@ -217,6 +222,7 @@ def build(repo, commit, node_dir, wheels, output):
             os.fsync(target.fileno())
         with result.open('rb') as stream:
             sha = hashlib.file_digest(stream, 'sha256').hexdigest()
+        inspect_release(result, output_name=output.name)
         os.replace(result, output)
     return {'commit': commit, 'sha256': sha, 'size': output.stat().st_size,
             'git_files': source_files, 'node_archives': 2, 'homekit_wheels': len(entries) - 2}
