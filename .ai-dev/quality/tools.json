@@ -82,7 +82,7 @@
       "config": null,
       "run": "python3 -B scripts/dev/test-sealed-fel.py",
       "beat": "build",
-      "covers": ["tools/imaging/autorun-sealed.sh", "scripts/dev/test-sealed-fel.py"],
+      "covers": ["tools/imaging/autorun-sealed.sh", "tools/imaging/assemble-sealed-fel.py", "tools/imaging/sa02m-1eth-1.0.8.3-boot.json", "tools/imaging/sa02m-1eth-1.0.8.4-boot.json", "scripts/dev/test-sealed-fel.py"],
       "init": "Linux Bash, Python 3 and GNU coreutils, with ordinary file-backed targets."
     },
     {
