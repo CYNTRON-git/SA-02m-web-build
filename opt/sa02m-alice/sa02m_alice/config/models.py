@@ -19,10 +19,24 @@ _ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 _NAME_RE = re.compile(r"^[\w \-./+]{1,64}$", re.UNICODE)
 _MQTT_RE = re.compile(r"^/devices/[A-Za-z0-9_./+-]+$")
 
+# These new instances have a single wire unit. The universal counter is unitless.
+MEASUREMENT_UNITS = {
+    "meter": None,
+    "water_meter": "unit.cubic_meter",
+    "gas_meter": "unit.cubic_meter",
+    "heat_meter": "unit.gigacalorie",
+    "pm1_density": "unit.density.mcg_m3",
+    "pm2.5_density": "unit.density.mcg_m3",
+    "pm10_density": "unit.density.mcg_m3",
+    "food_level": "unit.percent",
+}
+LOCAL_MEASUREMENT_UNITS = {
+    "carbon_monoxide": "unit.ppm",
+    "flow_rate": "unit.cubic_meter_per_hour",
+    "rainfall": "unit.millimeter",
+}
+
 # Float-property instance allowlist (docs/contracts/alice-mqtt-mapping.md).
-# Wider than the UI's kind list on purpose: hand-edited configs may bind
-# illumination/battery/water level or an energy meter; anything else is
-# rejected before it reaches Yandex.
 FLOAT_INSTANCES = {
     "temperature",
     "humidity",
@@ -36,11 +50,11 @@ FLOAT_INSTANCES = {
     "battery_level",
     "water_level",
     "electricity_meter",
+    *MEASUREMENT_UNITS,
 }
 
 # Event-property instances → the values Yandex accepts for each
-# (docs/contracts/alice-mqtt-mapping.md). The UI offers only `motion`; the
-# rest are hand-edit surface, same as the wider float allowlist.
+# (docs/contracts/alice-mqtt-mapping.md).
 EVENT_INSTANCES = {
     "motion": frozenset(("detected", "not_detected")),
     "open": frozenset(("opened", "closed")),
@@ -64,6 +78,7 @@ EVENT_INSTANCES = {
 # item (client/device_registry.py). Widen deliberately: nothing downstream
 # re-checks these (docs/contracts/alice-mqtt-mapping.md).
 CLOUD_ONLY_FLOAT_INSTANCES = {
+    *LOCAL_MEASUREMENT_UNITS,
     "target_distance",
     "supply_temperature",
     "return_water_temperature",
@@ -119,6 +134,7 @@ MODE_INSTANCES = {
 }
 
 CLOUD_ONLY_EVENT_INSTANCES = {
+    "rain": frozenset(("dry", "wet")),
     "plant_state": frozenset(("run", "stop", "alarm")),
     "unit_status": None,      # free text from the PLC status table
     "alarm": frozenset(("alarm", "normal")),
@@ -390,7 +406,11 @@ def _validate_mqtt_item(item: Dict[str, Any], kind: str) -> Tuple[Optional[Dict[
         if not allowed:
             return None, "invalid float property instance"
         unit = params.get("unit")
-        if not isinstance(unit, str) or not _UNIT_RE.match(unit):
+        unit_table = LOCAL_MEASUREMENT_UNITS if instance in LOCAL_MEASUREMENT_UNITS else MEASUREMENT_UNITS
+        if instance in unit_table:
+            if unit != unit_table[instance] or (unit is None and "unit" in params):
+                return None, "invalid float property unit"
+        elif not isinstance(unit, str) or not _UNIT_RE.match(unit):
             return None, "invalid float property unit"
     elif t == "devices.properties.event":
         err = _validate_event_item(item)

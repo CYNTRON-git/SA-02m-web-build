@@ -227,7 +227,7 @@ class DeviceRegistry:
             self._profile,
         )
 
-    def _items(self, dev: Dict[str, Any], key: str) -> List[Dict[str, Any]]:
+    def _items(self, dev: Dict[str, Any], key: str, *, profile: Optional[str] = None) -> List[Dict[str, Any]]:
         """Items of a device visible to THIS profile.
 
         An item flagged `cloud_only` carries a reading Yandex has no instance
@@ -237,7 +237,7 @@ class DeviceRegistry:
         state or a topic subscription. The cloud profile sees everything.
         """
         out = []
-        cloud = self._profile == C.PROFILE_CLOUD
+        cloud = (profile or self._profile) == C.PROFILE_CLOUD
         for item in dev.get(key, []) or []:
             if not isinstance(item, dict):
                 continue
@@ -509,7 +509,7 @@ class DeviceRegistry:
                 if not cloud and not visible:
                     continue
                 caps = []
-                for item in self._items(dev, "capabilities"):
+                for item in self._items(dev, "capabilities", profile=profile):
                     block = {
                         "type": item.get("type"),
                         "retrievable": bool(item.get("retrievable", True)),
@@ -544,7 +544,7 @@ class DeviceRegistry:
                         block["writable"] = False
                     caps.append(block)
                 props = []
-                for item in self._items(dev, "properties"):
+                for item in self._items(dev, "properties", profile=profile):
                     block = {
                         "type": item.get("type"),
                         "retrievable": bool(item.get("retrievable", True)),
@@ -553,6 +553,9 @@ class DeviceRegistry:
                     if item.get("parameters"):
                         block["parameters"] = item["parameters"]
                     props.append(block)
+                if not cloud and not (caps or props) and (dev.get("capabilities") or dev.get("properties")):
+                    # A device with only local bindings has no Yandex card.
+                    continue
                 stored_type = dev.get("type") or "devices.types.other"
                 # Cloud keeps the catalog id. Yandex discovery only documents
                 # the official set, so an extended type is sent as its mapped id.
@@ -659,6 +662,7 @@ class DeviceRegistry:
                         raw,
                         item.get("parameters"),
                         _item_scale(item),
+                        yandex=self._profile == C.PROFILE_YANDEX,
                     )
                     if block:
                         props.append(block)
@@ -931,6 +935,7 @@ class DeviceRegistry:
                         raw,
                         item.get("parameters"),
                         _item_scale(item),
+                        yandex=self._profile == C.PROFILE_YANDEX,
                     )
                     if block:
                         out.append({"id": did, "capabilities": [], "properties": [block]})

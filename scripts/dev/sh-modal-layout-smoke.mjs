@@ -1293,6 +1293,45 @@ async function runPhase3Editor(browser, base, theme, vp) {
     check(kind === (instance === 'fan_speed' ? 'triac_fan' : 'triac_brightness'), `${tag}: ${preset} retains its scale on edit`);
   }
 
+  await page.evaluate(() => window.shCancelEdit());
+  await page.selectOption('#sh-dev-type', 'devices.types.sensor.smoke_co');
+  const contacts = page.locator('#sh-rows .sh-row-kind');
+  check(await contacts.count() === 2 && await kindOf(0) === 'smoke' && await kindOf(1) === 'gas',
+    tag + ': the combined detector starts with two independent contacts');
+  await page.selectOption('#sh-dev-type', 'devices.types.smart_meter.gas');
+  check(await contacts.count() === 1 && await kindOf(0) === 'gas_meter',
+    tag + ': unused combined profile can change to a gas volume meter');
+  await setKind(0, 'water_meter');
+  await page.selectOption('#sh-dev-type', 'devices.types.sensor.pm25');
+  check(await kindOf(0) === 'water_meter', tag + ': a manually chosen binding is preserved');
+
+  for (const [type, instance, unit, local] of [
+    ['sensor.pm25', 'pm2.5_density', 'unit.density.mcg_m3', false],
+    ['smart_meter', 'meter', undefined, false],
+    ['smart_meter.hot_water', 'water_meter', 'unit.cubic_meter', false],
+    ['smart_meter.heat', 'heat_meter', 'unit.gigacalorie', false],
+    ['sensor.flow', 'flow_rate', 'unit.cubic_meter_per_hour', true],
+    ['sensor.carbon_monoxide', 'carbon_monoxide', 'unit.ppm', true],
+    ['sensor.rain', 'rain', undefined, true],
+  ]) {
+    await page.evaluate(() => window.shCancelEdit());
+    await page.selectOption('#sh-dev-type', 'devices.types.' + type);
+    await page.evaluate(() => {
+      document.querySelector('#sh-rows .sh-row-topic').value = '/devices/bench/controls/reading';
+    });
+    await page.fill('#sh-dev-name', 'Sensor');
+    const expected = saved.length + 1;
+    await page.click('#sh-dev-save');
+    const submitted = await waitSave(expected);
+    const property = submitted && saved[expected - 1].properties[0];
+    check(property && property.parameters.instance === instance && property.parameters.unit === unit
+      && Boolean(property.cloud_only) === local, tag + ': saved real MQTT binding for ' + type
+        + ' (' + JSON.stringify(property) + ')');
+    if (submitted) {
+      await page.waitForFunction(() => document.getElementById('sh-dev-name').value === '');
+    }
+  }
+
   check(errors.length === 0, `${tag}: no page errors (${errors.join(' | ')})`);
   await ctx.close();
   return 1;

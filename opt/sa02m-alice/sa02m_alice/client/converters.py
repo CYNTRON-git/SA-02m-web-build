@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import colorsys
+import math
 from decimal import Decimal, InvalidOperation
 from . import capability_values
 
@@ -19,6 +20,7 @@ BOOL_EVENT_VALUES = {
     "motion": ("not_detected", "detected"),
     "open": ("closed", "opened"),
     "water_leak": ("dry", "leak"),
+    "rain": ("dry", "wet"),
     "smoke": ("not_detected", "detected"),
     "gas": ("not_detected", "detected"),
     "vibration": (None, "vibration"),
@@ -220,7 +222,8 @@ def yandex_to_range(
 
 
 def mqtt_to_float_property(
-    raw: str, parameters: Optional[Dict[str, Any]] = None, scale: float = 1.0
+    raw: str, parameters: Optional[Dict[str, Any]] = None, scale: float = 1.0,
+    *, yandex: bool = False
 ) -> Optional[Dict[str, Any]]:
     params = parameters or {}
     instance = params.get("instance", "temperature")
@@ -241,6 +244,16 @@ def mqtt_to_float_property(
         # (101.32 × 7.50062) carries a 16-digit mantissa that is ugly in the
         # app and bloats every device_state payload.
         value = round(value * factor, 3)
+    if not math.isfinite(value):
+        return None
+    if instance in ("water_meter", "gas_meter", "heat_meter", "meter",
+                    "carbon_monoxide", "rainfall") and value < 0:
+        return None
+    if instance in ("pm1_density", "pm2.5_density", "pm10_density") and (
+            value < 0 or (yandex and value == 0)):
+        return None
+    if instance == "food_level" and not 0 <= value <= 100:
+        return None
     block: Dict[str, Any] = {
         "type": "devices.properties.float",
         "state": {"instance": instance, "value": value},
@@ -580,10 +593,11 @@ def capability_mqtt_to_yandex(
 
 
 def property_mqtt_to_yandex(
-    prop_type: str, raw: str, parameters: Optional[Dict[str, Any]] = None, scale: float = 1.0
+    prop_type: str, raw: str, parameters: Optional[Dict[str, Any]] = None, scale: float = 1.0,
+    *, yandex: bool = False
 ) -> Optional[Dict[str, Any]]:
     if prop_type.endswith("float") or prop_type == "devices.properties.float":
-        return mqtt_to_float_property(raw, parameters, scale)
+        return mqtt_to_float_property(raw, parameters, scale, yandex=yandex)
     if prop_type.endswith("event") or prop_type == "devices.properties.event":
         return mqtt_to_event_property(raw, parameters)
     return None
