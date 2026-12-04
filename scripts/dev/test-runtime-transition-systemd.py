@@ -113,6 +113,11 @@ class RuntimeTransition(unittest.TestCase):
                 or os.stat(ROOT).st_dev != os.stat('/').st_dev
                 or os.path.lexists('/dev/watchdog') or os.path.lexists('/etc/armbian-release')):
             self.fail('requires isolated Podman PID1 with copied source and explicit opt-in')
+        # The production ownership marker is read through a trusted /run.
+        run_root = Path('/run')
+        self.assertFalse(run_root.is_symlink())
+        self.assertEqual((run_root.stat().st_uid, run_root.stat().st_mode & 0o7777), (0, 0o755),
+                         'provision a private root-owned /run tmpfs with mode 0755')
         ctl = Path('/usr/local/sbin/sa02m-web-service-ctl.sh')
         policy = LIB.with_name('sa02m-mplc-policy.sh')
         manager_unit = UNIT/'sa02m-runtime-activate.service'
