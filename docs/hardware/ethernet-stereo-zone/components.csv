@@ -1,0 +1,23 @@
+refdes,qty,value,manufacturer,mpn,footprint,application
+A1,1,Raspberry Pi 4 Model B 2 GB,Raspberry Pi,SC0193,85 × 56 mm SBC,"Готовый узел BCM2711 с RJ45 и microSD; установлен на J2"
+U1,1,TAS5825M,Texas Instruments,TAS5825MRHBR,VQFN-32 RHB 5 × 5 mm EP,"Стерео BTL; EP на GND с тепловыми переходами"
+U2,1,24 V → 5 V,Pololu,D24V50F5 (#2851),Готовая плата 17.8 × 20.3 mm THT,"Питание Pi; оба GND, EN свободен"
+J1,1,2 полюса 5.08 mm,Phoenix Contact,1729128,MKDSN 1.5/2 THT,"Вход 24 В: 1 плюс, 2 GND"
+J2,1,2 × 20 female 2.54 mm,Adafruit,2223,THT Raspberry Pi GPIO,"Подключить к J8 Raspberry Pi; выступающие выводы подрезать по корпусу; обеспечить зазоры"
+J3,1,4 полюса 5.08 mm,Phoenix Contact,1729144,MKDSN 1.5/4 THT,"1 L+, 2 L−, 3 R+, 4 R−"
+F1,1,T4A 125 V DC,Littelfuse,0454004.MR,SMD 2410 NANO² 454,Защита проводки; стабилизированный БП с ограничением тока
+D1,1,10 A 60 V Schottky,STMicroelectronics,STPS10L60D,TO-220AC,Защита от обратной полярности; катод и металлическая лапка на PVDD
+HS1,1,Радиатор D1,Boyd / Aavid,507302B00000G,TO-220 + винт,"Крепёж под М3; держать радиатор изолированным от корпуса и других цепей"
+C1,1,470 µF 35 V low ESR,Panasonic,EEU-FR1V471,Радиальный THT,"Плюс на PVDD. Расположить на входе U2 и у развилки на U1"
+C2 C5,2,100 nF 50 V X7R,TDK,C1005X7R1H104K050BB,0402,Развязка PVDD при U1
+C3 C4 C6 C7,4,22 µF 50 V X7R,TDK,C3225X7R1H226M250AC,1210,По две на каждую пару PVDD; проверить ёмкость при рабочем напряжении
+C8,1,4.7 µF 10 V X5R,Murata,GRM188R61A475KE15D,0603,DVDD
+C9,1,100 nF 16 V X7R,TDK,C1608X7R1C104K080AA,0603,DVDD
+C10 C11 C12,3,1 µF 16 V X5R,Murata,GRM188R61C105KA93D,0603,VR_DIG / GVDD / AVDD; использовать только как локальную развязку
+C13 C14 C15 C16,4,0.47 µF 16 V X7R,TDK,C1608X7R1C474K080AC,0603,Между BST и соответствующим OUT до дросселя
+C17 C18 C19 C20,4,0.68 µF 50 V X7R,TDK,C2012X7R1H684K125AB,0805,После каждого дросселя на GND
+L1 L2 L3 L4,4,10 µH 4.4 A 30.4 mΩ,Murata / TOKO,1274AS-H-100M=P3,DD1274AS Toko land pattern,Эталон TI. При замене проверить посадочное место ток насыщения и THD
+R1 R2 R3,3,33 Ω 1%,Yageo,RC0603FR-0733RL,0603,Последовательно у источника I²S
+R4,1,0 Ω,Yageo,RC0603JR-070RL,0603,Выбор 7-битного адреса 0x4C
+R5,1,2.2 kΩ 1%,Yageo,RC0603FR-072K2L,0603,PDN на землю при сбросе Pi
+R6 R7,2,10 kΩ 1%,Yageo,RC0603FR-0710KL,0603,Подтяжки FAULTZ и WARNZ на 3V3

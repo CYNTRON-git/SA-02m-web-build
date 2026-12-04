@@ -1,0 +1,315 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="420mm" height="297mm" viewBox="0 0 1200 840" role="img">
+  <title>Усилитель и локальная развязка</title>
+  <desc>U1 TAS5825MRHBR • VQFN-32 RHB, 5 × 5 мм с центральной площадкой • Адрес I²C 0x4C (7 бит)</desc>
+  <rect x="0" y="0" width="1200" height="840" stroke="#ffffff" fill="#ffffff" stroke-width="1.35" />
+  <text x="43" y="35" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="bold" text-anchor="start" fill="#124e52">ЦИНТРОН   /   СА-02м</text>
+  <text x="1157" y="35" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">ETHERNET   •   24 В DC   •   СТЕРЕО 8 ОМ</text>
+  <line x1="43" y1="49" x2="1157" y2="49" stroke="#172a37" stroke-width="1.1" />
+  <text x="43" y="89" font-family="Arial, Helvetica, sans-serif" font-size="33" font-weight="bold" text-anchor="start" fill="#172a37">Усилитель и локальная развязка</text>
+  <text x="43" y="116" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="normal" text-anchor="start" fill="#465b66">U1 TAS5825MRHBR • VQFN-32 RHB, 5 × 5 мм с центральной площадкой • Адрес I²C 0x4C (7 бит)</text>
+  <text x="43" y="149" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="bold" text-anchor="start" fill="#124e52">УПРАВЛЕНИЕ, I²S И ВЫВОДЫ U1</text>
+  <rect x="408" y="187" width="377" height="317" stroke="#375867" fill="#ffffff" stroke-width="1.35" />
+  <text x="595" y="207" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="bold" text-anchor="middle" fill="#172a37">U1A   TAS5825M</text>
+  <line x1="394" y1="226" x2="408" y2="226" stroke="#124e52" stroke-width="1.5" />
+  <text x="417" y="230" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#172a37">13  SCLK</text>
+  <line x1="785" y1="226" x2="799" y2="226" stroke="#124e52" stroke-width="1.5" />
+  <text x="776" y="230" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">3, 4   PVDD</text>
+  <line x1="229" y1="226" x2="394" y2="226" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="229" cy="226" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="229" y="219" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">I2S_BCLK</text>
+  <line x1="799" y1="226" x2="874" y2="226" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="874" cy="226" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="874" y="219" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">PVDD</text>
+  <line x1="394" y1="254" x2="408" y2="254" stroke="#124e52" stroke-width="1.5" />
+  <text x="417" y="258" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#172a37">12  LRCLK</text>
+  <line x1="785" y1="254" x2="799" y2="254" stroke="#124e52" stroke-width="1.5" />
+  <text x="776" y="258" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">21, 22   PVDD</text>
+  <line x1="229" y1="254" x2="394" y2="254" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="229" cy="254" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="229" y="247" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">I2S_LRCLK</text>
+  <line x1="799" y1="254" x2="874" y2="254" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="874" cy="254" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="874" y="247" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">PVDD</text>
+  <line x1="394" y1="282" x2="408" y2="282" stroke="#124e52" stroke-width="1.5" />
+  <text x="417" y="286" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#172a37">14  SDIN</text>
+  <line x1="785" y1="282" x2="799" y2="282" stroke="#124e52" stroke-width="1.5" />
+  <text x="776" y="286" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">6   DVDD</text>
+  <line x1="229" y1="282" x2="394" y2="282" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="229" cy="282" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="229" y="275" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">I2S_DATA</text>
+  <line x1="799" y1="282" x2="874" y2="282" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="874" cy="282" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="874" y="275" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">+3V3_PI</text>
+  <line x1="394" y1="310" x2="408" y2="310" stroke="#124e52" stroke-width="1.5" />
+  <text x="417" y="314" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#172a37">15  SDA</text>
+  <line x1="785" y1="310" x2="799" y2="310" stroke="#124e52" stroke-width="1.5" />
+  <text x="776" y="314" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">7   VR_DIG</text>
+  <line x1="229" y1="310" x2="394" y2="310" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="229" cy="310" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="229" y="303" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">I2C_SDA</text>
+  <line x1="799" y1="310" x2="874" y2="310" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="874" cy="310" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="874" y="303" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">VR_DIG</text>
+  <line x1="394" y1="338" x2="408" y2="338" stroke="#124e52" stroke-width="1.5" />
+  <text x="417" y="342" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#172a37">16  SCL</text>
+  <line x1="785" y1="338" x2="799" y2="338" stroke="#124e52" stroke-width="1.5" />
+  <text x="776" y="342" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">18   GVDD</text>
+  <line x1="229" y1="338" x2="394" y2="338" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="229" cy="338" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="229" y="331" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">I2C_SCL</text>
+  <line x1="799" y1="338" x2="874" y2="338" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="874" cy="338" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="874" y="331" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">GVDD</text>
+  <line x1="394" y1="366" x2="408" y2="366" stroke="#124e52" stroke-width="1.5" />
+  <text x="417" y="370" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#172a37">17  PDN</text>
+  <line x1="785" y1="366" x2="799" y2="366" stroke="#124e52" stroke-width="1.5" />
+  <text x="776" y="370" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">19   AVDD</text>
+  <line x1="229" y1="366" x2="394" y2="366" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="229" cy="366" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="229" y="359" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">AMP_PDN</text>
+  <line x1="799" y1="366" x2="874" y2="366" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="874" cy="366" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="874" y="359" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">AVDD</text>
+  <line x1="394" y1="394" x2="408" y2="394" stroke="#124e52" stroke-width="1.5" />
+  <text x="417" y="398" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#172a37">10  GPIO1</text>
+  <line x1="785" y1="394" x2="799" y2="394" stroke="#124e52" stroke-width="1.5" />
+  <text x="776" y="398" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">5   DGND</text>
+  <line x1="229" y1="394" x2="394" y2="394" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="229" cy="394" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="229" y="387" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">FAULTZ</text>
+  <line x1="799" y1="394" x2="874" y2="394" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="874" cy="394" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="874" y="387" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">GND</text>
+  <line x1="394" y1="422" x2="408" y2="422" stroke="#124e52" stroke-width="1.5" />
+  <text x="417" y="426" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#172a37">9  GPIO0</text>
+  <line x1="785" y1="422" x2="799" y2="422" stroke="#124e52" stroke-width="1.5" />
+  <text x="776" y="426" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">20   AGND</text>
+  <line x1="229" y1="422" x2="394" y2="422" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="229" cy="422" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="229" y="415" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">WARNZ</text>
+  <line x1="799" y1="422" x2="874" y2="422" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="874" cy="422" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="874" y="415" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">GND</text>
+  <line x1="394" y1="450" x2="408" y2="450" stroke="#124e52" stroke-width="1.5" />
+  <text x="417" y="454" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#172a37">11  GPIO2</text>
+  <line x1="785" y1="450" x2="799" y2="450" stroke="#124e52" stroke-width="1.5" />
+  <text x="776" y="454" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">25, 26, 31, 32   PGND</text>
+  <line x1="384" y1="445" x2="394" y2="455" stroke="#465b66" stroke-width="1.5" />
+  <line x1="394" y1="445" x2="384" y2="455" stroke="#465b66" stroke-width="1.5" />
+  <text x="373" y="454" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="normal" text-anchor="end" fill="#465b66">NC / SDOUT</text>
+  <line x1="799" y1="450" x2="874" y2="450" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="874" cy="450" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="874" y="443" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">GND</text>
+  <line x1="394" y1="478" x2="408" y2="478" stroke="#124e52" stroke-width="1.5" />
+  <text x="417" y="482" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#172a37">8  ADR</text>
+  <line x1="785" y1="478" x2="799" y2="478" stroke="#124e52" stroke-width="1.5" />
+  <text x="776" y="482" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">EP   POWERPAD</text>
+  <line x1="226" y1="478" x2="266.0" y2="478" stroke="#124e52" stroke-width="1.5" />
+  <rect x="266.0" y="473" width="36" height="10" stroke="#124e52" fill="#ffffff" stroke-width="1.35" />
+  <line x1="302.0" y1="478" x2="342" y2="478" stroke="#124e52" stroke-width="1.5" />
+  <text x="284.0" y="468" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="normal" text-anchor="middle" fill="#172a37">R4  0 Ω</text>
+  <line x1="342" y1="478" x2="394" y2="478" stroke="#124e52" stroke-width="1.5" />
+  <line x1="216" y1="478" x2="226" y2="478" stroke="#124e52" stroke-width="1.5" />
+  <line x1="216" y1="478" x2="216" y2="483" stroke="#124e52" stroke-width="1.5" />
+  <line x1="207" y1="483" x2="225" y2="483" stroke="#124e52" stroke-width="1.5" />
+  <line x1="210" y1="487" x2="222" y2="487" stroke="#124e52" stroke-width="1.5" />
+  <line x1="213" y1="491" x2="219" y2="491" stroke="#124e52" stroke-width="1.5" />
+  <line x1="799" y1="478" x2="874" y2="478" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="874" cy="478" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="874" y="471" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">GND</text>
+  <text x="43" y="185" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" text-anchor="start" fill="#172a37">Контроль запуска</text>
+  <text x="43" y="209" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">PDN=0 → shutdown.</text>
+  <text x="43" y="228" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">R5 удерживает PDN в нуле</text>
+  <text x="43" y="247" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">при сбросе и загрузке Pi.</text>
+  <text x="43" y="266" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">BCM4 поднимается драйвером</text>
+  <text x="43" y="285" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">после готовности питания.</text>
+  <text x="43" y="325" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" text-anchor="start" fill="#172a37">Выводы статуса</text>
+  <text x="43" y="348" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">GPIO1 → FAULTZ на Pi.</text>
+  <text x="43" y="367" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">GPIO0 → WARNZ на TP.</text>
+  <text x="43" y="386" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">Назначение и активный</text>
+  <text x="43" y="405" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">уровень задать драйвером.</text>
+  <text x="43" y="424" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">GPIO2 оставлен свободным.</text>
+  <text x="920" y="205" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">U1B / лист 3 содержит</text>
+  <text x="920" y="224" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">восемь выводов мостов</text>
+  <text x="920" y="243" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">и bootstrap-цепей.</text>
+  <text x="920" y="262" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">EP соединить с GND,</text>
+  <text x="920" y="281" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">припаять по трафарету,</text>
+  <text x="920" y="300" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">поставить тепловые vias.</text>
+  <text x="920" y="319" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">Все GND — единая плоскость.</text>
+  <text x="920" y="338" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">Выводы VR_DIG, GVDD и</text>
+  <text x="920" y="357" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">AVDD питают только свои</text>
+  <text x="920" y="376" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">конденсаторы.</text>
+  <line x1="43" y1="523" x2="1157" y2="523" stroke="#c6d3d1" stroke-width="1.5" />
+  <text x="43" y="551" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="bold" text-anchor="start" fill="#124e52">КОНДЕНСАТОРЫ ПИТАНИЯ И СМЕЩЕНИЕ GPIO</text>
+  <line x1="50" y1="598" x2="247" y2="598" stroke="#124e52" stroke-width="1.5" />
+  <text x="52" y="588" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">PVDD  •  у U1.3/4</text>
+  <circle cx="60" cy="598" r="3" fill="#124e52" stroke="#124e52" />
+  <line x1="60" y1="598" x2="60" y2="618" stroke="#124e52" stroke-width="1.5" />
+  <line x1="51" y1="618" x2="69" y2="618" stroke="#172a37" stroke-width="1.7" />
+  <line x1="51" y1="623" x2="69" y2="623" stroke="#172a37" stroke-width="1.7" />
+  <line x1="60" y1="623" x2="60" y2="639" stroke="#124e52" stroke-width="1.5" />
+  <line x1="60" y1="639" x2="60" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="51" y1="644" x2="69" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="54" y1="648" x2="66" y2="648" stroke="#124e52" stroke-width="1.5" />
+  <line x1="57" y1="652" x2="63" y2="652" stroke="#124e52" stroke-width="1.5" />
+  <text x="71" y="613" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#172a37">C2</text>
+  <text x="71" y="629" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="normal" text-anchor="start" fill="#172a37">100 нФ</text>
+  <circle cx="150" cy="598" r="3" fill="#124e52" stroke="#124e52" />
+  <line x1="150" y1="598" x2="150" y2="618" stroke="#124e52" stroke-width="1.5" />
+  <line x1="141" y1="618" x2="159" y2="618" stroke="#172a37" stroke-width="1.7" />
+  <line x1="141" y1="623" x2="159" y2="623" stroke="#172a37" stroke-width="1.7" />
+  <line x1="150" y1="623" x2="150" y2="639" stroke="#124e52" stroke-width="1.5" />
+  <line x1="150" y1="639" x2="150" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="141" y1="644" x2="159" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="144" y1="648" x2="156" y2="648" stroke="#124e52" stroke-width="1.5" />
+  <line x1="147" y1="652" x2="153" y2="652" stroke="#124e52" stroke-width="1.5" />
+  <text x="161" y="613" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#172a37">C3</text>
+  <text x="161" y="629" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="normal" text-anchor="start" fill="#172a37">22 мкФ</text>
+  <circle cx="240" cy="598" r="3" fill="#124e52" stroke="#124e52" />
+  <line x1="240" y1="598" x2="240" y2="618" stroke="#124e52" stroke-width="1.5" />
+  <line x1="231" y1="618" x2="249" y2="618" stroke="#172a37" stroke-width="1.7" />
+  <line x1="231" y1="623" x2="249" y2="623" stroke="#172a37" stroke-width="1.7" />
+  <line x1="240" y1="623" x2="240" y2="639" stroke="#124e52" stroke-width="1.5" />
+  <line x1="240" y1="639" x2="240" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="231" y1="644" x2="249" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="234" y1="648" x2="246" y2="648" stroke="#124e52" stroke-width="1.5" />
+  <line x1="237" y1="652" x2="243" y2="652" stroke="#124e52" stroke-width="1.5" />
+  <text x="251" y="613" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#172a37">C4</text>
+  <text x="251" y="629" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="normal" text-anchor="start" fill="#172a37">22 мкФ</text>
+  <line x1="355" y1="598" x2="552" y2="598" stroke="#124e52" stroke-width="1.5" />
+  <text x="357" y="588" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">PVDD  •  у U1.21/22</text>
+  <circle cx="365" cy="598" r="3" fill="#124e52" stroke="#124e52" />
+  <line x1="365" y1="598" x2="365" y2="618" stroke="#124e52" stroke-width="1.5" />
+  <line x1="356" y1="618" x2="374" y2="618" stroke="#172a37" stroke-width="1.7" />
+  <line x1="356" y1="623" x2="374" y2="623" stroke="#172a37" stroke-width="1.7" />
+  <line x1="365" y1="623" x2="365" y2="639" stroke="#124e52" stroke-width="1.5" />
+  <line x1="365" y1="639" x2="365" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="356" y1="644" x2="374" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="359" y1="648" x2="371" y2="648" stroke="#124e52" stroke-width="1.5" />
+  <line x1="362" y1="652" x2="368" y2="652" stroke="#124e52" stroke-width="1.5" />
+  <text x="376" y="613" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#172a37">C5</text>
+  <text x="376" y="629" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="normal" text-anchor="start" fill="#172a37">100 нФ</text>
+  <circle cx="455" cy="598" r="3" fill="#124e52" stroke="#124e52" />
+  <line x1="455" y1="598" x2="455" y2="618" stroke="#124e52" stroke-width="1.5" />
+  <line x1="446" y1="618" x2="464" y2="618" stroke="#172a37" stroke-width="1.7" />
+  <line x1="446" y1="623" x2="464" y2="623" stroke="#172a37" stroke-width="1.7" />
+  <line x1="455" y1="623" x2="455" y2="639" stroke="#124e52" stroke-width="1.5" />
+  <line x1="455" y1="639" x2="455" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="446" y1="644" x2="464" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="449" y1="648" x2="461" y2="648" stroke="#124e52" stroke-width="1.5" />
+  <line x1="452" y1="652" x2="458" y2="652" stroke="#124e52" stroke-width="1.5" />
+  <text x="466" y="613" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#172a37">C6</text>
+  <text x="466" y="629" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="normal" text-anchor="start" fill="#172a37">22 мкФ</text>
+  <circle cx="545" cy="598" r="3" fill="#124e52" stroke="#124e52" />
+  <line x1="545" y1="598" x2="545" y2="618" stroke="#124e52" stroke-width="1.5" />
+  <line x1="536" y1="618" x2="554" y2="618" stroke="#172a37" stroke-width="1.7" />
+  <line x1="536" y1="623" x2="554" y2="623" stroke="#172a37" stroke-width="1.7" />
+  <line x1="545" y1="623" x2="545" y2="639" stroke="#124e52" stroke-width="1.5" />
+  <line x1="545" y1="639" x2="545" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="536" y1="644" x2="554" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="539" y1="648" x2="551" y2="648" stroke="#124e52" stroke-width="1.5" />
+  <line x1="542" y1="652" x2="548" y2="652" stroke="#124e52" stroke-width="1.5" />
+  <text x="556" y="613" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#172a37">C7</text>
+  <text x="556" y="629" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="normal" text-anchor="start" fill="#172a37">22 мкФ</text>
+  <line x1="656" y1="598" x2="768" y2="598" stroke="#124e52" stroke-width="1.5" />
+  <text x="658" y="588" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">+3V3_PI  •  у U1.6</text>
+  <circle cx="666" cy="598" r="3" fill="#124e52" stroke="#124e52" />
+  <line x1="666" y1="598" x2="666" y2="618" stroke="#124e52" stroke-width="1.5" />
+  <line x1="657" y1="618" x2="675" y2="618" stroke="#172a37" stroke-width="1.7" />
+  <line x1="657" y1="623" x2="675" y2="623" stroke="#172a37" stroke-width="1.7" />
+  <line x1="666" y1="623" x2="666" y2="639" stroke="#124e52" stroke-width="1.5" />
+  <line x1="666" y1="639" x2="666" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="657" y1="644" x2="675" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="660" y1="648" x2="672" y2="648" stroke="#124e52" stroke-width="1.5" />
+  <line x1="663" y1="652" x2="669" y2="652" stroke="#124e52" stroke-width="1.5" />
+  <text x="677" y="613" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#172a37">C8</text>
+  <text x="677" y="629" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="normal" text-anchor="start" fill="#172a37">4,7 мкФ</text>
+  <circle cx="761" cy="598" r="3" fill="#124e52" stroke="#124e52" />
+  <line x1="761" y1="598" x2="761" y2="618" stroke="#124e52" stroke-width="1.5" />
+  <line x1="752" y1="618" x2="770" y2="618" stroke="#172a37" stroke-width="1.7" />
+  <line x1="752" y1="623" x2="770" y2="623" stroke="#172a37" stroke-width="1.7" />
+  <line x1="761" y1="623" x2="761" y2="639" stroke="#124e52" stroke-width="1.5" />
+  <line x1="761" y1="639" x2="761" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="752" y1="644" x2="770" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="755" y1="648" x2="767" y2="648" stroke="#124e52" stroke-width="1.5" />
+  <line x1="758" y1="652" x2="764" y2="652" stroke="#124e52" stroke-width="1.5" />
+  <text x="772" y="613" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#172a37">C9</text>
+  <text x="772" y="629" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="normal" text-anchor="start" fill="#172a37">100 нФ</text>
+  <line x1="878" y1="598" x2="895" y2="598" stroke="#124e52" stroke-width="1.5" />
+  <text x="880" y="588" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">VR_DIG</text>
+  <circle cx="888" cy="598" r="3" fill="#124e52" stroke="#124e52" />
+  <line x1="888" y1="598" x2="888" y2="618" stroke="#124e52" stroke-width="1.5" />
+  <line x1="879" y1="618" x2="897" y2="618" stroke="#172a37" stroke-width="1.7" />
+  <line x1="879" y1="623" x2="897" y2="623" stroke="#172a37" stroke-width="1.7" />
+  <line x1="888" y1="623" x2="888" y2="639" stroke="#124e52" stroke-width="1.5" />
+  <line x1="888" y1="639" x2="888" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="879" y1="644" x2="897" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="882" y1="648" x2="894" y2="648" stroke="#124e52" stroke-width="1.5" />
+  <line x1="885" y1="652" x2="891" y2="652" stroke="#124e52" stroke-width="1.5" />
+  <text x="899" y="613" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#172a37">C10</text>
+  <text x="899" y="629" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="normal" text-anchor="start" fill="#172a37">1 мкФ</text>
+  <line x1="975" y1="598" x2="992" y2="598" stroke="#124e52" stroke-width="1.5" />
+  <text x="977" y="588" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">GVDD</text>
+  <circle cx="985" cy="598" r="3" fill="#124e52" stroke="#124e52" />
+  <line x1="985" y1="598" x2="985" y2="618" stroke="#124e52" stroke-width="1.5" />
+  <line x1="976" y1="618" x2="994" y2="618" stroke="#172a37" stroke-width="1.7" />
+  <line x1="976" y1="623" x2="994" y2="623" stroke="#172a37" stroke-width="1.7" />
+  <line x1="985" y1="623" x2="985" y2="639" stroke="#124e52" stroke-width="1.5" />
+  <line x1="985" y1="639" x2="985" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="976" y1="644" x2="994" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="979" y1="648" x2="991" y2="648" stroke="#124e52" stroke-width="1.5" />
+  <line x1="982" y1="652" x2="988" y2="652" stroke="#124e52" stroke-width="1.5" />
+  <text x="996" y="613" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#172a37">C11</text>
+  <text x="996" y="629" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="normal" text-anchor="start" fill="#172a37">1 мкФ</text>
+  <line x1="1072" y1="598" x2="1089" y2="598" stroke="#124e52" stroke-width="1.5" />
+  <text x="1074" y="588" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">AVDD</text>
+  <circle cx="1082" cy="598" r="3" fill="#124e52" stroke="#124e52" />
+  <line x1="1082" y1="598" x2="1082" y2="618" stroke="#124e52" stroke-width="1.5" />
+  <line x1="1073" y1="618" x2="1091" y2="618" stroke="#172a37" stroke-width="1.7" />
+  <line x1="1073" y1="623" x2="1091" y2="623" stroke="#172a37" stroke-width="1.7" />
+  <line x1="1082" y1="623" x2="1082" y2="639" stroke="#124e52" stroke-width="1.5" />
+  <line x1="1082" y1="639" x2="1082" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="1073" y1="644" x2="1091" y2="644" stroke="#124e52" stroke-width="1.5" />
+  <line x1="1076" y1="648" x2="1088" y2="648" stroke="#124e52" stroke-width="1.5" />
+  <line x1="1079" y1="652" x2="1085" y2="652" stroke="#124e52" stroke-width="1.5" />
+  <text x="1093" y="613" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#172a37">C12</text>
+  <text x="1093" y="629" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="normal" text-anchor="start" fill="#172a37">1 мкФ</text>
+  <circle cx="56" cy="709" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="56" y="702" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">AMP_PDN</text>
+  <line x1="56" y1="709" x2="132" y2="709" stroke="#124e52" stroke-width="1.5" />
+  <line x1="132" y1="709" x2="171.0" y2="709" stroke="#124e52" stroke-width="1.5" />
+  <rect x="171.0" y="704" width="36" height="10" stroke="#124e52" fill="#ffffff" stroke-width="1.35" />
+  <line x1="207.0" y1="709" x2="246" y2="709" stroke="#124e52" stroke-width="1.5" />
+  <text x="189.0" y="699" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="normal" text-anchor="middle" fill="#172a37">R5  2,2 кΩ</text>
+  <line x1="246" y1="709" x2="296" y2="709" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="296" cy="709" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="296" y="702" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">GND</text>
+  <circle cx="446" cy="709" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="446" y="702" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">FAULTZ</text>
+  <line x1="446" y1="709" x2="522" y2="709" stroke="#124e52" stroke-width="1.5" />
+  <line x1="522" y1="709" x2="561.0" y2="709" stroke="#124e52" stroke-width="1.5" />
+  <rect x="561.0" y="704" width="36" height="10" stroke="#124e52" fill="#ffffff" stroke-width="1.35" />
+  <line x1="597.0" y1="709" x2="636" y2="709" stroke="#124e52" stroke-width="1.5" />
+  <text x="579.0" y="699" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="normal" text-anchor="middle" fill="#172a37">R6  10 кΩ</text>
+  <line x1="636" y1="709" x2="686" y2="709" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="686" cy="709" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="686" y="702" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">+3V3_PI</text>
+  <circle cx="836" cy="709" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="836" y="702" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">WARNZ</text>
+  <line x1="836" y1="709" x2="912" y2="709" stroke="#124e52" stroke-width="1.5" />
+  <line x1="912" y1="709" x2="951.0" y2="709" stroke="#124e52" stroke-width="1.5" />
+  <rect x="951.0" y="704" width="36" height="10" stroke="#124e52" fill="#ffffff" stroke-width="1.35" />
+  <line x1="987.0" y1="709" x2="1026" y2="709" stroke="#124e52" stroke-width="1.5" />
+  <text x="969.0" y="699" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="normal" text-anchor="middle" fill="#172a37">R7  10 кΩ</text>
+  <line x1="1026" y1="709" x2="1076" y2="709" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="1076" cy="709" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="1076" y="702" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">+3V3_PI</text>
+  <circle cx="911" cy="709" r="3.5" fill="#ffffff" stroke="#124e52" />
+  <text x="919" y="702" font-family="Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" text-anchor="start" fill="#465b66">TP1</text>
+  <text x="43" y="754" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">Подтяжки FAULTZ и WARNZ работают и при конфигурации GPIO как открытого стока. Контроль WARNZ доступен на площадке TP1.</text>
+  <line x1="43" y1="785" x2="1157" y2="785" stroke="#172a37" stroke-width="1" />
+  <text x="43" y="803" font-family="Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" text-anchor="start" fill="#465b66">Источник: Texas Instruments SLASEH7H, табл. 6-1, 9-5, 10-2 и рис. 10-1. Режим GPIO согласовать с профилем драйвера TAS58xx.</text>
+  <text x="43" y="821" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="normal" text-anchor="start" fill="#465b66">Принципиальная схема макета  •  Ревизия A  •  04.12.2026  •  Совпадающие имена сетей электрически соединены.</text>
+  <text x="1157" y="820" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" text-anchor="end" fill="#172a37">2 / 3</text>
+</svg>

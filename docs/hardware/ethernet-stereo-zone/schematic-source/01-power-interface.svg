@@ -1,0 +1,158 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="420mm" height="297mm" viewBox="0 0 1200 840" role="img">
+  <title>Питание и процессор</title>
+  <desc>Одна комната • Внешний стабилизированный БП 24 В • Сетевой и звуковой интерфейсы Raspberry Pi 4B</desc>
+  <rect x="0" y="0" width="1200" height="840" stroke="#ffffff" fill="#ffffff" stroke-width="1.35" />
+  <text x="43" y="35" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="bold" text-anchor="start" fill="#124e52">ЦИНТРОН   /   СА-02м</text>
+  <text x="1157" y="35" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">ETHERNET   •   24 В DC   •   СТЕРЕО 8 ОМ</text>
+  <line x1="43" y1="49" x2="1157" y2="49" stroke="#172a37" stroke-width="1.1" />
+  <text x="43" y="89" font-family="Arial, Helvetica, sans-serif" font-size="33" font-weight="bold" text-anchor="start" fill="#172a37">Питание и процессор</text>
+  <text x="43" y="116" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="normal" text-anchor="start" fill="#465b66">Одна комната • Внешний стабилизированный БП 24 В • Сетевой и звуковой интерфейсы Raspberry Pi 4B</text>
+  <text x="43" y="150" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="bold" text-anchor="start" fill="#124e52">ВХОД 24 В И ПИТАНИЕ PI</text>
+  <rect x="58" y="195" width="102" height="88" stroke="#375867" fill="#ffffff" stroke-width="1.35" />
+  <text x="109" y="187" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="middle" fill="#172a37">J1  /  5,08 мм</text>
+  <line x1="160" y1="216" x2="174" y2="216" stroke="#124e52" stroke-width="1.5" />
+  <text x="151" y="220" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">1    +24 В</text>
+  <line x1="160" y1="264" x2="174" y2="264" stroke="#124e52" stroke-width="1.5" />
+  <text x="151" y="268" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">2     0 В</text>
+  <line x1="174" y1="216" x2="204" y2="216" stroke="#124e52" stroke-width="1.5" />
+  <line x1="204" y1="216" x2="232.5" y2="216" stroke="#124e52" stroke-width="1.5" />
+  <rect x="232.5" y="211" width="36" height="10" stroke="#124e52" fill="#ffffff" stroke-width="1.35" />
+  <line x1="268.5" y1="216" x2="297" y2="216" stroke="#124e52" stroke-width="1.5" />
+  <text x="250.5" y="206" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="normal" text-anchor="middle" fill="#172a37">F1   T4A</text>
+  <line x1="229" y1="216" x2="272" y2="216" stroke="#124e52" stroke-width="0.8" />
+  <line x1="297" y1="216" x2="311" y2="216" stroke="#124e52" stroke-width="1.5" />
+  <line x1="311" y1="208" x2="311" y2="224" stroke="#172a37" stroke-width="1.5" />
+  <line x1="311" y1="224" x2="327" y2="216" stroke="#172a37" stroke-width="1.5" />
+  <line x1="327" y1="216" x2="311" y2="208" stroke="#172a37" stroke-width="1.5" />
+  <line x1="328" y1="207" x2="328" y2="225" stroke="#172a37" stroke-width="1.8" />
+  <line x1="328" y1="216" x2="554" y2="216" stroke="#124e52" stroke-width="1.5" />
+  <text x="319" y="187" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="middle" fill="#172a37">D1  STPS10L60D</text>
+  <text x="300" y="237" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="normal" text-anchor="start" fill="#172a37">A</text>
+  <text x="332" y="237" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="normal" text-anchor="start" fill="#172a37">K</text>
+  <line x1="174" y1="264" x2="188" y2="264" stroke="#124e52" stroke-width="1.5" />
+  <line x1="188" y1="264" x2="188" y2="273" stroke="#124e52" stroke-width="1.5" />
+  <line x1="188" y1="273" x2="188" y2="278" stroke="#124e52" stroke-width="1.5" />
+  <line x1="179" y1="278" x2="197" y2="278" stroke="#124e52" stroke-width="1.5" />
+  <line x1="182" y1="282" x2="194" y2="282" stroke="#124e52" stroke-width="1.5" />
+  <line x1="185" y1="286" x2="191" y2="286" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="404" cy="216" r="3" fill="#124e52" stroke="#124e52" />
+  <line x1="404" y1="216" x2="404" y2="236" stroke="#124e52" stroke-width="1.5" />
+  <line x1="395" y1="236" x2="413" y2="236" stroke="#172a37" stroke-width="1.7" />
+  <line x1="395" y1="241" x2="413" y2="241" stroke="#172a37" stroke-width="1.7" />
+  <line x1="404" y1="241" x2="404" y2="257" stroke="#124e52" stroke-width="1.5" />
+  <line x1="404" y1="257" x2="404" y2="262" stroke="#124e52" stroke-width="1.5" />
+  <line x1="395" y1="262" x2="413" y2="262" stroke="#124e52" stroke-width="1.5" />
+  <line x1="398" y1="266" x2="410" y2="266" stroke="#124e52" stroke-width="1.5" />
+  <line x1="401" y1="270" x2="407" y2="270" stroke="#124e52" stroke-width="1.5" />
+  <text x="416" y="231" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#172a37">C1</text>
+  <text x="416" y="247" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="normal" text-anchor="start" fill="#172a37">470 µF / 35 В</text>
+  <text x="392" y="232" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#172a37">+</text>
+  <line x1="492" y1="216" x2="492" y2="181" stroke="#124e52" stroke-width="1.5" />
+  <line x1="492" y1="181" x2="529" y2="181" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="529" cy="181" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="529" y="174" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">PVDD</text>
+  <rect x="554" y="192" width="178" height="103" stroke="#375867" fill="#ffffff" stroke-width="1.35" />
+  <text x="643" y="183" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" text-anchor="middle" fill="#172a37">U2   Pololu D24V50F5</text>
+  <line x1="540" y1="216" x2="554" y2="216" stroke="#124e52" stroke-width="1.5" />
+  <text x="563" y="220" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#172a37">VIN</text>
+  <line x1="732" y1="216" x2="746" y2="216" stroke="#124e52" stroke-width="1.5" />
+  <text x="723" y="220" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">VOUT</text>
+  <line x1="540" y1="254" x2="554" y2="254" stroke="#124e52" stroke-width="1.5" />
+  <text x="563" y="258" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#172a37">GND × 2</text>
+  <line x1="540" y1="254" x2="528" y2="254" stroke="#124e52" stroke-width="1.5" />
+  <line x1="528" y1="254" x2="528" y2="259" stroke="#124e52" stroke-width="1.5" />
+  <line x1="519" y1="259" x2="537" y2="259" stroke="#124e52" stroke-width="1.5" />
+  <line x1="522" y1="263" x2="534" y2="263" stroke="#124e52" stroke-width="1.5" />
+  <line x1="525" y1="267" x2="531" y2="267" stroke="#124e52" stroke-width="1.5" />
+  <text x="645" y="277" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="normal" text-anchor="middle" fill="#465b66">EN открыт</text>
+  <line x1="746" y1="216" x2="842" y2="216" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="842" cy="216" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="842" y="209" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">+5V_PI</text>
+  <text x="889" y="199" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">U2 подаёт питание на J2.2 и J2.4.</text>
+  <text x="889" y="218" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">USB-C Pi оставить свободным.</text>
+  <text x="889" y="237" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">Оба GND модуля соединить с платой.</text>
+  <text x="889" y="256" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">Проверить +5 В на J2 под нагрузкой.</text>
+  <text x="58" y="322" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">D1 установить на отдельный радиатор HS1. Металлическая лапка соединена с катодом. Входной конденсатор C1 ставится после диода.</text>
+  <text x="58" y="341" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">Предел для макета на J1 — 25,2 В, включая допуск БП. Проверить пики на PVDD при пуске и сбросе нагрузки: рабочий максимум U1 равен 26,4 В.</text>
+  <text x="58" y="360" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">Подключать при снятом питании. Для шкафа с выбросами требуется отдельно рассчитанная защита от перенапряжения. F1 и D1 выполняют другие функции.</text>
+  <line x1="43" y1="373" x2="1157" y2="373" stroke="#c6d3d1" stroke-width="1.5" />
+  <text x="43" y="402" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="bold" text-anchor="start" fill="#124e52">J2  /  ГНЕЗДО 2 × 20 НА ПЛАТЕ УСИЛИТЕЛЯ</text>
+  <rect x="70" y="444" width="613" height="278" stroke="#375867" fill="#ffffff" stroke-width="1.35" />
+  <line x1="475" y1="445" x2="475" y2="721" stroke="#c6d3d1" stroke-width="0.85" />
+  <text x="85" y="469" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="bold" text-anchor="start" fill="#172a37">A1   Raspberry Pi 4 Model B, 2 ГБ</text>
+  <text x="85" y="493" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">J8 Raspberry Pi сочленяется с J2.</text>
+  <text x="85" y="513" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">Номера рядом с сигналом — физические контакты J2.</text>
+  <text x="86" y="545" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#172a37">2, 4</text>
+  <text x="334" y="545" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">+5V_PI</text>
+  <text x="86" y="569" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#172a37">1, 17</text>
+  <text x="334" y="569" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">+3V3_PI</text>
+  <text x="86" y="593" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#172a37">6, 9, 14, 20, 25, 30, 34, 39</text>
+  <text x="334" y="593" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#124e52">GND</text>
+  <text x="85" y="628" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">RJ45, трансформаторы и PHY находятся на A1.</text>
+  <text x="85" y="647" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">Остальные GPIO оставить свободными. На I²C</text>
+  <text x="85" y="666" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">используются штатные подтяжки Raspberry Pi.</text>
+  <text x="85" y="685" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">Дорожки от R1–R3 к U1 провести рядом с GND.</text>
+  <text x="672" y="462" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">12  BCM18 / PCM_CLK</text>
+  <line x1="683" y1="458" x2="714" y2="458" stroke="#124e52" stroke-width="1.5" />
+  <line x1="714" y1="458" x2="760.5" y2="458" stroke="#124e52" stroke-width="1.5" />
+  <rect x="760.5" y="453" width="36" height="10" stroke="#124e52" fill="#ffffff" stroke-width="1.35" />
+  <line x1="796.5" y1="458" x2="843" y2="458" stroke="#124e52" stroke-width="1.5" />
+  <text x="778.5" y="448" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="normal" text-anchor="middle" fill="#172a37">R1  33 Ω</text>
+  <line x1="843" y1="458" x2="954" y2="458" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="954" cy="458" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="954" y="451" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">I2S_BCLK</text>
+  <text x="672" y="501" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">35  BCM19 / PCM_FS</text>
+  <line x1="683" y1="497" x2="714" y2="497" stroke="#124e52" stroke-width="1.5" />
+  <line x1="714" y1="497" x2="760.5" y2="497" stroke="#124e52" stroke-width="1.5" />
+  <rect x="760.5" y="492" width="36" height="10" stroke="#124e52" fill="#ffffff" stroke-width="1.35" />
+  <line x1="796.5" y1="497" x2="843" y2="497" stroke="#124e52" stroke-width="1.5" />
+  <text x="778.5" y="487" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="normal" text-anchor="middle" fill="#172a37">R2  33 Ω</text>
+  <line x1="843" y1="497" x2="954" y2="497" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="954" cy="497" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="954" y="490" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">I2S_LRCLK</text>
+  <text x="672" y="540" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">40  BCM21 / PCM_DOUT</text>
+  <line x1="683" y1="536" x2="714" y2="536" stroke="#124e52" stroke-width="1.5" />
+  <line x1="714" y1="536" x2="760.5" y2="536" stroke="#124e52" stroke-width="1.5" />
+  <rect x="760.5" y="531" width="36" height="10" stroke="#124e52" fill="#ffffff" stroke-width="1.35" />
+  <line x1="796.5" y1="536" x2="843" y2="536" stroke="#124e52" stroke-width="1.5" />
+  <text x="778.5" y="526" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="normal" text-anchor="middle" fill="#172a37">R3  33 Ω</text>
+  <line x1="843" y1="536" x2="954" y2="536" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="954" cy="536" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="954" y="529" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">I2S_DATA</text>
+  <text x="672" y="579" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">3  BCM2 / SDA1</text>
+  <line x1="683" y1="575" x2="714" y2="575" stroke="#124e52" stroke-width="1.5" />
+  <line x1="714" y1="575" x2="843" y2="575" stroke="#124e52" stroke-width="1.5" />
+  <line x1="843" y1="575" x2="954" y2="575" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="954" cy="575" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="954" y="568" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">I2C_SDA</text>
+  <text x="672" y="618" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">5  BCM3 / SCL1</text>
+  <line x1="683" y1="614" x2="714" y2="614" stroke="#124e52" stroke-width="1.5" />
+  <line x1="714" y1="614" x2="843" y2="614" stroke="#124e52" stroke-width="1.5" />
+  <line x1="843" y1="614" x2="954" y2="614" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="954" cy="614" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="954" y="607" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">I2C_SCL</text>
+  <text x="672" y="657" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">7  BCM4 / EN</text>
+  <line x1="683" y1="653" x2="714" y2="653" stroke="#124e52" stroke-width="1.5" />
+  <line x1="714" y1="653" x2="843" y2="653" stroke="#124e52" stroke-width="1.5" />
+  <line x1="843" y1="653" x2="954" y2="653" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="954" cy="653" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="954" y="646" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">AMP_PDN</text>
+  <text x="672" y="696" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="end" fill="#172a37">13  BCM27 / IN</text>
+  <line x1="683" y1="692" x2="714" y2="692" stroke="#124e52" stroke-width="1.5" />
+  <line x1="714" y1="692" x2="843" y2="692" stroke="#124e52" stroke-width="1.5" />
+  <line x1="843" y1="692" x2="954" y2="692" stroke="#124e52" stroke-width="1.5" />
+  <circle cx="954" cy="692" r="2.5" fill="#ffffff" stroke="#124e52" />
+  <text x="954" y="685" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#124e52">FAULTZ</text>
+  <text x="988" y="461" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="bold" text-anchor="start" fill="#124e52">К U1</text>
+  <text x="988" y="490" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">Лист 2 • логика</text>
+  <text x="988" y="509" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">3,3 В. Raspberry Pi</text>
+  <text x="988" y="528" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">выдаёт BCLK, LRCLK</text>
+  <text x="988" y="547" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">и стереоданные.</text>
+  <text x="988" y="566" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#465b66">MCLK не нужен.</text>
+  <text x="70" y="754" font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#172a37">Нумерация J2 соответствует J8 Pi. Номер 1 маркировать на обеих платах. Питание 24 В допускается только на J1.</text>
+  <line x1="43" y1="785" x2="1157" y2="785" stroke="#172a37" stroke-width="1" />
+  <text x="43" y="803" font-family="Arial, Helvetica, sans-serif" font-size="10" font-weight="normal" text-anchor="start" fill="#465b66">Источники: Raspberry Pi 4 Model B — reduced schematics и 40-pin GPIO; Pololu #2851 — характеристики и выводы; ST DS1593.</text>
+  <text x="43" y="821" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="normal" text-anchor="start" fill="#465b66">Принципиальная схема макета  •  Ревизия A  •  04.12.2026  •  Совпадающие имена сетей электрически соединены.</text>
+  <text x="1157" y="820" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" text-anchor="end" fill="#172a37">1 / 3</text>
+</svg>
