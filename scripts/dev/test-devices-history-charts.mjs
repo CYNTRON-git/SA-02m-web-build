@@ -456,6 +456,24 @@ console.log('# TVOC display scale');
   }
 }
 
+{
+  const draw = load('drawHistoryLine');
+  const nearest = load('nearestPoint');
+  const step = load('stepField');
+  const flatten = load('flattenPoints');
+  const calls = [];
+  const ctx = Object.fromEntries(['beginPath', 'moveTo', 'lineTo', 'arc', 'fill', 'stroke']
+    .map(name => [name, (...args) => calls.push([name, ...args])]));
+  const points = [[0,1], [5,1], [6,null], [11,0], [12,1]];
+  draw(ctx, points, x => x, y => y, true);
+  eq(JSON.stringify(calls.filter(c => c[0] === 'moveTo')), '[["moveTo",0,1],["moveTo",11,0]]', 'loss of quality starts a new subpath');
+  eq(JSON.stringify(calls.filter(c => c[0] === 'lineTo').slice(-2)), '[["lineTo",12,0],["lineTo",12,1]]', 'discrete transitions use a step');
+  eq(flatten([{points}]).length, 4, 'axis excludes null');
+  eq(nearest(points, 10, true), null, 'tooltip stays empty until quality recovers');
+  eq(nearest(points, 11.9, true)[1], 0, 'tooltip shows previously observed discrete state');
+  check(step('fan_step') && step('alarm_count') && !step('supply_fan_pct'), 'discrete chart fields');
+}
+
 if (failures) {
   console.error('js-unit-devices-charts: ' + failures + ' assertion(s) failed');
   process.exit(1);
