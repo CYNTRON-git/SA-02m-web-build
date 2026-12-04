@@ -97,6 +97,7 @@ done
 SA02M_INSTALL_MODE="${SA02M_INSTALL_MODE:-full}"
 SA02M_WITH_OPTIONAL="${SA02M_WITH_OPTIONAL:-0}"
 export SA02M_INSTALL_MODE SA02M_WITH_OPTIONAL
+export SA02M_INSTALL_PASS_GIVEN="$_ARG_PASS_SET"
 
 # ── Init log ───────────────────────────────────────────────────────────────
 mkdir -p "$(dirname "$LOG_FILE")"

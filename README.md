@@ -408,12 +408,9 @@ cd /tmp/SA-02m-web-build
 
 ### Смена пароля веб-интерфейса
 
-```bash
-# В SSH на устройстве:
-htpasswd /etc/nginx/.htpasswd admin
-# Введите новый пароль дважды
-systemctl reload nginx
-```
+Пароль штатной панели меняется во вкладке «Управление». Панель хранит свою учётную запись в `/etc/sa02m_web.env`.
+
+На установке с дополнительным сайтом nginx, использующим HTTP Basic Auth и `/etc/nginx/.htpasswd`, пароль этого сайта меняется командой `htpasswd /etc/nginx/.htpasswd admin`. Полное обновление `--refresh` без `--pass` сохраняет этот файл.
 
 ---
 
