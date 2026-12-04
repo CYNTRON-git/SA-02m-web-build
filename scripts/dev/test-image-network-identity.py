@@ -60,6 +60,35 @@ class IdentityTests(unittest.TestCase):
     def clean(self):
         self.write('etc/network/interfaces.d/eth0.conf', CONF)
 
+    def test_factory_removes_both_mac_overrides_and_their_saved_copies(self):
+        self.clean()
+        config = "SA02M_MAC_ETH0=02:53:12:34:56:78\nSA02M_MAC_ETH1='02:53:12:34:56:79'\n"
+        paths = [self.write(rel, config) for rel in (
+            'etc/sa02m-mac.conf', 'etc/sa02m-mac.conf.pre-factory',
+            'etc/sa02m-mac.conf~', 'var/backups/sa02m-mac.conf.bak')]
+        for path in paths:
+            path.chmod(0o640)
+        unrelated = self.write('etc/other-mac.conf', 'keep\n')
+        self.run_helper('--check', expected=1)
+        self.assertTrue(all(path.read_text() == config for path in paths))
+        self.run_helper('--apply')
+        self.run_helper('--check')
+        for path in paths:
+            self.assertEqual(path.read_bytes(), b'')
+            self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(unrelated.read_text(), 'keep\n')
+
+    def test_unrecognised_mac_config_or_link_refuses_before_any_replacement(self):
+        self.clean()
+        original = self.write('etc/sa02m-mac.conf', 'SA02M_MAC_ETH0=02:53:12:34:56:78\n')
+        backup = self.write('etc/sa02m-mac.conf.bak', 'MAC_SOURCE=$(not-executed)\n')
+        self.run_helper('--apply', expected=1)
+        self.assertIn('SA02M_MAC_ETH0', original.read_text())
+        backup.unlink()
+        backup.symlink_to(original)
+        self.run_helper('--apply', expected=1)
+        self.assertIn('SA02M_MAC_ETH0', original.read_text())
+
     def test_default_check_is_read_only_then_apply_preserves_fields_metadata_and_is_idempotent(self):
         p = self.root/'etc/network/interfaces.d/eth0.conf'; p.chmod(0o640)
         mirror = self.write('home/klogic/eth0.conf', DIRTY)
