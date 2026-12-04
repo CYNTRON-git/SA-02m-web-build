@@ -25,10 +25,16 @@ assert release['node_version']==inputs['NODE_VERSION'], 'Node version disagrees 
 assert native['upstream_url']==inputs['NODE_URL']==f"https://nodejs.org/dist/v{inputs['NODE_VERSION']}/{root}.tar.xz", 'wrong official Node URL'
 assert native['upstream_sha256']==inputs['NODE_SHA256'], 'official Node input digest disagrees with receipt'
 assert native['bundled_npm']==npm, 'replacement npm disagrees with lock'
-assert release['node']['root']==root and release['node']['filename']==f"{root}-npm-{npm}.tar.xz", 'wrong derived archive identity'
+provenance={k:release[k] for k in ('source_lock_sha256','source_manifest_sha256','node_engines')}
+payload_id=hashlib.sha256((json.dumps(provenance,sort_keys=True,indent=2)+'\n').encode()).hexdigest()[:12]
+assert release['runtime']['filename']==f"node-red-{version}-{payload_id}.tar.gz", 'wrong runtime archive identity'
+assert release['node']['root']==root and release['node']['filename']==f"{root}-npm-{npm}-{payload_id}.tar.xz", 'wrong derived archive identity'
+assert sha('vendor-src/nodered/tar8-consumers.patch')==package['sa02mArchiveIntegration']['patch_sha256']
+assert release['upgrade_from']==json.loads(Path('vendor-src/nodered/upgrade-from.json').read_text())
 assert release['node']['sha256']==native['derived_sha256'], 'derived Node digest disagrees with receipt'
 assert any(isinstance(n,ast.List) and [v.value for v in n.elts if isinstance(v,ast.Constant)]==['npm','ci','--ignore-scripts','--omit=optional','--no-audit','--no-fund'] for n in ast.walk(builder)), 'locked pure-JS npm ci missing'
-assert release['node_engines']==lock['packages']['node_modules/npm']['engines']['node']
+assert release['node_engines']==package['engines']['node']==lock['packages']['']['engines']['node']
+assert lock['packages']['node_modules/tar']['engines']['node']=='>=22'
 for name in ('etc/sa02m-web-service-ctl.sh','scripts/07-nodered.sh'):
     code='\n'.join(l for l in Path(name).read_text().splitlines() if not l.lstrip().startswith('#'))
     assert '/usr/local/lib/sa02m-vendor-install.py' in code, name
