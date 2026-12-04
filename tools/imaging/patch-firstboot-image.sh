@@ -376,6 +376,11 @@ python3 -I -B "$SCRIPT_DIR/sanitize-bench-staging.py" --root "$mnt" --device "$r
 python3 -I -B "$SCRIPT_DIR/sanitize-bench-staging.py" --root "$mnt" --device "$rootpart" --image "$IMG" --check \
     || die "commissioning residues remain in the offline copy"
 
+python3 -I -B "$SCRIPT_DIR/sanitize-codesys-state.py" --root "$mnt" --device "$rootpart" --image "$IMG" --apply \
+    || die "offline CodeMeter and PLC sanitation failed"
+python3 -I -B "$SCRIPT_DIR/sanitize-codesys-state.py" --root "$mnt" --device "$rootpart" --image "$IMG" --check \
+    || die "offline CodeMeter and PLC sanitation verification failed"
+
 
 [ -b "$bootpart" ] || die "no p1 on $loop"
 if command -v fsck.vfat >/dev/null 2>&1; then

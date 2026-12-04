@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Scrub donor-specific CODESYS files from partition two of a separate factory image."""
+import argparse
+import contextlib
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from offline_image import PATH_FLAGS, image_root, mount_id, opened, require_mount
+
+CMACT = 'var/lib/CodeMeter/CmAct'
+SPOOL = 'var/spool/ctmp'
+PLC = 'var/opt/codesys'
+PKI = PLC + '/.pki/own'
+CMACT_FILE = re.compile(r'[0-9]{7}_[a-fA-F0-9]{40}\.(?:wbc|WibuCmActLic|WibuCmActDyn)')
+SPOOL_FILES = {'BuHt.winsecurity', 'FS98miniHead.winsecurity'}
+PUBLIC = {
+    'usr/lib/CodeMeter/Plugins/CmReady/cmready.wbc': 'codemeter-lite',
+    'usr/lib/CodeMeter/Plugins/CmReady/cmready.so': 'codemeter-lite',
+    PLC + '/.SoftContainer_CmRuntime.wbb': 'codesyscontrol',
+    PLC + '/.UFC_SoftContainer_CmRuntime.WibuCmLif': 'codesyscontrol',
+}
+POLICY_FILES = {'.ObjectDatabase.csv', '.ObjectDatabase.csv_'}
+DEFAULT_POLICY = '07fbeba76b24a003227995deb4f5d8ef7de4e3227b7e54400c0c7f8bce65279d'
+
+
+def file_info(parent, name, mid, algorithm='sha256'):
+    with opened(name, PATH_FLAGS, parent) as fd:
+        before = os.fstat(fd)
+        require_mount(fd, mid)
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            raise ValueError('unexpected file type or hard link in vendor state')
+        digest = hashlib.new(algorithm)
+        with open(f'/proc/self/fd/{fd}', 'rb') as f:
+            for data in iter(lambda: f.read(1 << 20), b''):
+                digest.update(data)
+        after = os.fstat(fd)
+        if (before.st_ctime_ns, before.st_size) != (after.st_ctime_ns, after.st_size):
+            raise ValueError('vendor state changed during inspection')
+        return after, digest.hexdigest()
+
+
+def check_no_submounts(mid):
+    for line in Path('/proc/self/mountinfo').read_text().splitlines():
+        if int(line.split()[1]) == mid:
+            raise ValueError('extra mount in the offline root')
+
+
+class Image:
+    def __init__(self, rootfd, mid, stack):
+        self.root = rootfd
+        self.mid = mid
+        self.stack = stack
+        self.dirs = {'': rootfd}
+
+    def directory(self, path):
+        if path not in self.dirs:
+            parent, _, name = path.rpartition('/')
+            parentfd = self.directory(parent)
+            if parentfd is None:
+                return None
+            try:
+                fd = self.stack.enter_context(opened(name, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, parentfd))
+            except FileNotFoundError:
+                return None
+            require_mount(fd, self.mid)
+            self.dirs[path] = fd
+        return self.dirs[path]
+
+    def lines(self, parent, name):
+        with opened(name, PATH_FLAGS, parent) as fd:
+            require_mount(fd, self.mid)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid or st.st_mode & 0o022:
+                raise ValueError('invalid offline system metadata')
+            with open(f'/proc/self/fd/{fd}', encoding='utf-8', errors='surrogateescape') as f:
+                yield from f
+
+    def package_ownership(self, candidates):
+        """Consult the image's actual dpkg file lists before any unlink."""
+        parent = self.directory('var/lib/dpkg/info')
+        if parent is None:
+            raise ValueError('missing offline dpkg metadata')
+        registered = {}
+        public_paths = set(PUBLIC)
+        for name in os.listdir(parent):
+            if not name.endswith('.list'):
+                continue
+            package = name[:-5]
+            for raw in self.lines(parent, name):
+                path = raw.rstrip('\n').removeprefix('/')
+                if path in candidates:
+                    raise ValueError('refusing to remove a package-owned file')
+                if path in public_paths:
+                    if path in registered:
+                        raise ValueError('ambiguous vendor template owner')
+                    registered[path] = package
+        for path, package in PUBLIC.items():
+            directory, _, filename = path.rpartition('/')
+            leaf = self.directory(directory)
+            present = leaf is not None and filename in os.listdir(leaf)
+            owner = registered.get(path)
+            if not present and owner is None:
+                continue
+            if not present or not owner or owner.split(':', 1)[0] != package:
+                raise ValueError('vendor template and package owner disagree')
+            digest = file_info(leaf, filename, self.mid, 'md5')[1]
+            trusted = [line.rstrip('\n').split(None, 1) for line in self.lines(parent, owner + '.md5sums')]
+            if [s[0] for s in trusted if len(s) == 2 and s[1] == path] != [digest]:
+                raise ValueError('vendor template differs from dpkg metadata')
+        installed = {package.split(':', 1)[0] for package in registered.values()}
+        for path in candidates:
+            expected = 'codesyscontrol' if path.startswith(PLC + '/') else 'codemeter-lite'
+            if expected not in installed:
+                raise ValueError('missing installed vendor package evidence')
+
+    def plan(self):
+        candidates = {}
+        scopes = (CMACT, SPOOL, PKI, PKI + '/cert', PKI + '/key', PLC)
+        cm_identity = None
+        for scope in scopes:
+            parent = self.directory(scope)
+            if parent is None:
+                continue
+            owner = os.fstat(parent)
+            if scope in (CMACT, SPOOL):
+                if cm_identity is None:
+                    etc = self.directory('etc')
+                    if etc is None:
+                        raise ValueError('missing vendor account')
+                    vals = [v.rstrip('\n').split(':') for v in self.lines(etc, 'passwd') if v.startswith('codemeter-backend-classic:')]
+                    if len(vals) != 1 or len(vals[0]) != 7:
+                        raise ValueError('missing or ambiguous CodeMeter backend account')
+                    cm_identity = (int(vals[0][2]), int(vals[0][3]))
+                    if 0 in cm_identity:
+                        raise ValueError('unexpected privileged CodeMeter account')
+                if (owner.st_uid, owner.st_gid) != cm_identity:
+                    raise ValueError('unexpected CodeMeter storage owner')
+            elif owner.st_uid or owner.st_gid or owner.st_mode & 0o022:
+                raise ValueError('untrusted PLC storage')
+            for name in os.listdir(parent):
+                path = scope + '/' + name
+                if scope == PKI:
+                    if name not in ('cert', 'key'):
+                        raise ValueError('unreviewed entry below PLC own PKI')
+                    continue
+                if scope == PLC:
+                    if name in POLICY_FILES:
+                        info, content = file_info(parent, name, self.mid)
+                        if info.st_uid or info.st_gid or info.st_mode & 0o022 or content != DEFAULT_POLICY:
+                            raise ValueError('unreviewed PLC object permission policy')
+                        continue
+                    if name not in ('.Audit.log', 'codesyscontrol.log'):
+                        if re.search(r'(?:UserDatabase|GroupDatabase|ObjectDatabase|\.Audit\.log|codesyscontrol\.log)', name, re.I):
+                            raise ValueError('unreviewed PLC access or history data')
+                        continue
+                elif scope == CMACT:
+                    if not (name == 'Catalogue.WibuCmHt' or CMACT_FILE.fullmatch(name)):
+                        raise ValueError('unreviewed entry in CodeMeter CmAct')
+                elif scope == SPOOL:
+                    if name not in SPOOL_FILES:
+                        raise ValueError('unreviewed entry in CodeMeter spool')
+                else:
+                    suffix = 'der' if scope.endswith('/cert') else 'key'
+                    if not re.fullmatch(r'[a-fA-F0-9]{40}\.' + suffix, name):
+                        raise ValueError('unreviewed file in PLC own PKI')
+                info, digest = file_info(parent, name, self.mid)
+                if (info.st_uid, info.st_gid) != (owner.st_uid, owner.st_gid) or info.st_mode & 0o022:
+                    raise ValueError('unexpected owner or mode of donor state')
+                candidates[path] = (parent, info, digest)
+        return candidates
+
+    def reject_stray_copies(self, candidates):
+        sizes = {info.st_size for _, info, _ in candidates.values() if info.st_size}
+        hashes = {digest for _, info, digest in candidates.values() if info.st_size}
+        def fail(exc):
+            raise exc
+        for directory, _, files, parent in os.fwalk('.', dir_fd=self.root, onerror=fail, follow_symlinks=False):
+            require_mount(parent, self.mid)
+            for name in files:
+                relative = (Path(directory) / name).as_posix()
+                if relative in candidates or relative in PUBLIC:
+                    continue
+                if name.casefold().endswith(('.wbc', '.wibucmactlic', '.wibucmactdyn', '.wibucmht')) or name in SPOOL_FILES:
+                    raise ValueError('CodeMeter state copy outside its reviewed location')
+                st = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode) and st.st_size in sizes:
+                    with opened(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, parent) as fd:
+                        require_mount(fd, self.mid)
+                        with os.fdopen(fd, 'rb', closefd=False) as f:
+                            digest = hashlib.file_digest(f, 'sha256').hexdigest()
+                        if digest in hashes:
+                            raise ValueError('duplicate donor contents outside reviewed locations')
+
+
+def sanitize(root, device, image, apply):
+    with image_root(root, device, image) as (fd, mid), contextlib.ExitStack() as stack:
+        dev = os.fstat(fd).st_dev
+        part = Path('/sys/dev/block', f'{os.major(dev)}:{os.minor(dev)}', 'partition')
+        if part.read_text().strip() != '2':
+            raise ValueError('vendor-state sanitation requires factory image partition two')
+        check_no_submounts(mid)
+        target = Image(fd, mid, stack)
+        plan = target.plan()
+        target.package_ownership(plan)
+        target.reject_stray_copies(plan)
+        if plan and not apply:
+            raise ValueError('donor CodeMeter or PLC state remains')
+        check_no_submounts(mid)
+        for path, (parent, before, digest) in plan.items():
+            name = path.rsplit('/', 1)[1]
+            after, now = file_info(parent, name, mid)
+            if not os.path.samestat(before, after) or before.st_ctime_ns != after.st_ctime_ns or now != digest:
+                raise ValueError('donor vendor state changed before removal')
+            os.unlink(name, dir_fd=parent)
+        return len(plan)
+
+
+def main():
+    args = argparse.ArgumentParser(description=__doc__)
+    for key in ('root', 'device', 'image'):
+        args.add_argument('--' + key, type=Path, required=True)
+    mode = args.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--apply', action='store_true')
+    mode.add_argument('--check', action='store_true')
+    options = args.parse_args()
+    try:
+        count = sanitize(options.root, options.device, options.image, options.apply)
+    except (OSError, ValueError) as exc:
+        # An error can contain a private container identifier or key fingerprint.
+        message = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+        print('offline CodeMeter / PLC sanitation failed:', message, file=sys.stderr)
+        return 1
+    print(f'factory vendor state verified; removed {count} files')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
