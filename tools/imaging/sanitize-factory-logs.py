@@ -97,6 +97,25 @@ def empty_journal(parent, mid, before, folders):
         os.fsync(parent)
 
 
+MPLC_DUMP = re.compile(r'report-[0-9]{4}_[0-9]{2}_[0-9]{2}T[0-9]{2}_[0-9]{2}_[0-9]{2}Z\.zip')
+
+
+def mplc_dumps(folder, mid, stack, actions, depth=0):
+    if depth > 8:
+        raise ValueError('unexpected MPLC diagnostic archive depth')
+    for name in sorted(os.listdir(folder)):
+        if MPLC_DUMP.fullmatch(name):
+            actions.append(('remove', folder, name, inspect(folder, name, mid), None))
+            continue
+        mode = os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode
+        if stat.S_ISLNK(mode):
+            raise ValueError('unexpected link inside diagnostic archives')
+        if stat.S_ISDIR(mode):
+            sub = stack.enter_context(opened(name, DIR, folder))
+            require_mount(sub, mid)
+            mplc_dumps(sub, mid, stack, actions, depth + 1)
+
+
 def mplc_history(parent, mid, stack, actions):
     logs = stack.enter_context(opened('mplc4', DIR, parent))
     require_mount(logs, mid)
@@ -106,11 +125,12 @@ def mplc_history(parent, mid, stack, actions):
             continue
         folder = stack.enter_context(opened(group, DIR, logs))
         require_mount(folder, mid)
+        if group == 'dumps':
+            mplc_dumps(folder, mid, stack, actions)
+            continue
         for name in sorted(os.listdir(folder)):
             match = LOG.fullmatch(name)
             if instance and re.fullmatch(r'[0-9]{4}_[0-9]{2}_[0-9]{2}(?:_old)?\.txt', name):
-                op = 'remove'
-            elif group == 'dumps' and re.fullmatch(r'report-[0-9]{4}_[0-9]{2}_[0-9]{2}T[0-9]{2}_[0-9]{2}_[0-9]{2}Z\.zip', name):
                 op = 'remove'
             elif group in ('monitor', 'nginx') and match:
                 op = 'remove' if match['rotation'] else 'clear'
