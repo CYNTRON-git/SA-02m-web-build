@@ -5,10 +5,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -230,6 +232,62 @@ class RuntimeTransition(unittest.TestCase):
         self.assertTrue(set(info).issubset(units.FIELDS))
         self.assertEqual(ACTIVE.read_bytes(), selector)
 
+    def revalidate_with_registered_job(self, first, pid, timeout=False):
+        # A logger restart also schedules activation. Keep a real service
+        # operation registered across the first attempt, then let PID1 retry.
+        worker = subprocess.Popen(['/bin/sh', '-c',
+                'RESULT_DIR=/run/sa02m-svcctl; . "$1"; svc_cache_begin node-red.service || exit; '
+                'echo registered; read -r done; svc_cache_finish', '_', str(LIB)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        activate_unit = 'sa02m-runtime-activate.service'
+        try:
+            self.assertTrue(select.select([worker.stdout], [], [], 5)[0])
+            self.assertEqual(worker.stdout.readline().strip(), 'registered')
+            if timeout:
+                # Advance only the supervisor clock in a copy. The shipped worker,
+                # admission descriptors, status and lease remain real.
+                with tempfile.TemporaryDirectory() as tmp:
+                    clock = Path(tmp)/'uptime'
+                    clock.write_text('100.00 0\n')
+                    supervisor = Path(tmp)/'supervisor'
+                    text = ACTIVATE.read_text().replace('/proc/uptime', str(clock))
+                    steps = Path(tmp)/'polls'
+                    advance = (f'    echo poll >> {steps}; '
+                               f'if grep -q "^100" {clock}; then echo "705.00 0"; '
+                               f'else echo "721.00 0"; fi > {clock}.next; mv {clock}.next {clock}')
+                    supervisor.write_text(text.replace('    sleep 15', advance))
+                    verdict = cli('/bin/sh', str(supervisor), 'supervise', timeout=10)
+                    self.assertEqual(steps.read_text().splitlines(), ['poll', 'poll'])
+                self.assertEqual(verdict.returncode, 1, verdict.stderr)
+                expired = json.loads(cli(str(ACTIVATE), 'status').stdout)
+                self.assertEqual((expired['phase'], expired['reason'], expired['source'], expired['runtime']),
+                                 ('failed', 'service_operations_timeout', first['source'], first['runtime']))
+                self.assertFalse(OWNED.exists())
+                return
+            self.assertEqual(cli('systemctl', 'start', activate_unit).returncode, 0)
+            end = time.monotonic() + 12
+            while time.monotonic() < end:
+                deferred = json.loads(cli(str(ACTIVATE), 'status').stdout)
+                if deferred.get('reason') == 'service_operations_pending':
+                    break
+                time.sleep(0.1)
+            self.assertEqual(deferred['phase'], 'pending', deferred)
+            self.assertEqual((deferred['source'], deferred['runtime']), (first['source'], first['runtime']))
+            self.assertEqual(json.loads(ACTIVE.read_bytes()), first['runtime'])
+            self.assertFalse(OWNED.exists())
+        finally:
+            worker.communicate('\n', timeout=8)
+        self.assertEqual(worker.returncode, 0)
+        end = time.monotonic() + 35
+        while time.monotonic() < end:
+            recovered = json.loads(cli(str(ACTIVATE), 'status').stdout)
+            if recovered == first and cli('systemctl', 'is-active', activate_unit).stdout.strip() == 'inactive':
+                break
+            time.sleep(0.25)
+        self.assertEqual(recovered, first)
+        self.assertEqual(OWNED.read_bytes(), BOOT.read_bytes())
+        self.assertEqual(cli('systemctl','show','--value','-p','MainPID',ACTIVE_UNIT).stdout.strip(),pid)
+
     def test_first_and_repeated_activation_and_rollback(self):
         self.assertEqual(json.loads(cli(str(ACTIVATE),'status').stdout)['phase'],'pending')
         blocked = Path('/var/lib/sa02m-update/update.lock')
@@ -267,6 +325,11 @@ class RuntimeTransition(unittest.TestCase):
         self.assertIn(b'/releases/'+b'a'*64+b'/mqtt/bin/python\0',(Path('/proc')/pid/'cmdline').read_bytes())
         self.assertEqual(self.activate(0,'verified'),first)
         self.assertEqual(cli('systemctl','show','--value','-p','MainPID',ACTIVE_UNIT).stdout.strip(),pid)
+        self.revalidate_with_registered_job(first, pid, timeout=True)
+        self.assertEqual(self.activate(0,'verified'), first)
+        for episode in range(2):
+            with self.subTest(episode=episode):
+                self.revalidate_with_registered_job(first, pid)
         old = json.loads(ACTIVE.read_bytes())
         self.set_payload('b','payload_missing')
         self.activate(75,'payload_missing')
