@@ -366,11 +366,11 @@
     },
     {
       "id": "hardware-capabilities-browser",
-      "checks": "Real Chromium hardware unknown/unavailable states, RU/EN channel-unavailable error and button recovery; dark/light, 1eth/2eth and 1600/500px, no page errors.",
+      "checks": "Real Chromium rendering for explicit GPIO reads across hardware backends and polling modes, hidden controls, hardware unknown/unavailable states, RU/EN channel-unavailable error and button recovery; dark/light, 1eth/2eth and 1600/500px, no page errors.",
       "config": null,
       "run": "node scripts/dev/hardware-capabilities-browser.mjs",
       "beat": "build",
-      "covers": ["www/network_config/static/js/app/hw.js", "www/network_config/static/js/app/status.js", "www/network_config/static/js/i18n.js", "scripts/dev/hardware-capabilities-browser.mjs", "docs/contracts/hardware-outputs.md"],
+      "covers": ["www/network_config/index.html", "www/network_config/static/css/main.css", "docs/contracts/status-polling.md", "www/network_config/static/js/app/hw.js", "www/network_config/static/js/app/status.js", "www/network_config/static/js/i18n.js", "scripts/dev/hardware-capabilities-browser.mjs", "docs/contracts/hardware-outputs.md"],
       "init": "scripts/dev Playwright + Chromium (existing UI harness setup); absent renderer fails explicitly"
     },
     {
