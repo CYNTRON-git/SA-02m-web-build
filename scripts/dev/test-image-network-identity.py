@@ -19,7 +19,7 @@ BASE = 'auto lo\niface lo inet loopback\nsource /etc/network/interfaces.d/*.conf
 CONF = ('# hwaddress is only a comment\nauto eth0\niface eth0 inet static\n'
         '    address 192.168.1.136\n    netmask 255.255.255.0\n    gateway 192.168.1.5\n'
         '    dns-nameservers 1.1.1.1 8.8.8.8\n    metric 100\n    mtu 1500\n')
-DIRTY = CONF + '    hwaddress ether 02:53:f9:42:bc:1f\n    post-up /home/klogic/adjust-eth0 || /bin/true\n'
+DIRTY = CONF + '    hwaddress ether 02:53:00:12:34:50\n    post-up /home/klogic/adjust-eth0 || /bin/true\n'
 
 
 def guard_body(source):
@@ -115,13 +115,28 @@ class IdentityTests(unittest.TestCase):
                         self.run_helper('--apply')
                         self.assertEqual((self.root/'etc/network/interfaces.d/eth0.conf').read_text(), content)
 
-    def test_unrelated_route_hook_and_inert_backup_are_preserved(self):
+    def test_inert_backup_loses_only_its_address_and_preserves_all_other_lines(self):
         route = '    post-up ip route add 10.2.0.0/16 via 192.168.1.5\n'
         self.write('etc/network/interfaces.d/eth0.conf', DIRTY + route)
-        backup = self.write('etc/network/interfaces.d/eth0.conf.bak', DIRTY)
+        backup = self.write('etc/network/interfaces.d/eth0.conf.sa02m-bak', DIRTY + route)
+        saved = self.write('etc/network/interfaces.d/eth0.conf.bak-20260101', CONF + '#\thwaddress ether 02:53:00:12:34:50 # manual setting\n')
+        saved.write_bytes(saved.read_bytes().replace(b'\n', b'\r\n'))
+        if sys.platform.startswith('linux'):
+            os.setxattr(saved, 'user.fixture-tag', b'unchanged')
         self.run_helper('--apply')
+        self.assertEqual(saved.read_bytes(), (CONF + '# manual setting\n').replace('\n', '\r\n').encode())
+        if sys.platform.startswith('linux'):
+            self.assertEqual(os.getxattr(saved, 'user.fixture-tag'), b'unchanged')
         self.assertEqual((self.root/'etc/network/interfaces.d/eth0.conf').read_text(), CONF + route)
-        self.assertEqual(backup.read_text(), DIRTY)
+        self.assertEqual(saved.read_text(), CONF + '# manual setting\n')
+        self.assertEqual(backup.read_text(), ''.join(l for l in (DIRTY + route).splitlines(True) if not l.strip().startswith('hwaddress ')))
+
+    def test_ambiguous_mac_in_saved_config_refuses_before_any_rewrite(self):
+        backup = self.write('etc/network/interfaces.d/end1.conf.bak-old', '# other addr 02:53:00:12:34:50\n')
+        self.run_helper('--apply', expected=1)
+        self.assertEqual((self.root/'etc/network/interfaces.d/eth0.conf').read_text(), DIRTY)
+        backup.write_bytes(b'\x1f\x8b\x08')
+        self.run_helper('--apply', expected=1)
 
     def test_unsafe_configuration_is_refused_before_any_edit(self):
         cases = ('source /etc/network/interfaces.d/*\n', 'source /outside/*.conf\n',

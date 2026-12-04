@@ -72,9 +72,9 @@
       "id": "image-network-identity",
       "checks": "Execute the golden network identity sanitizer and mandatory fatal offline guard with preservation, symlink/hardlink, bounded-file and KLogic path/timer/init/cron/udev trigger cases.",
       "config": null,
-      "run": "python3 scripts/dev/test-image-network-identity.py",
+      "run": "python3 scripts/dev/test-image-network-identity.py && python3 scripts/dev/test-image-factory-logs.py",
       "beat": "build",
-      "covers": ["tools/imaging/sanitize-network-identity.py", "tools/imaging/patch-firstboot-image.sh", "scripts/dev/test-image-network-identity.py", "docs/contracts/image-identity-reset.md", "docs/deployment.md", "docs/SA02M_IMAGING_GUIDE.md"],
+      "covers": ["tools/imaging/sanitize-factory-logs.py", "tools/imaging/offline_image.py", "scripts/dev/test-image-factory-logs.py", "tools/imaging/sanitize-network-identity.py", "tools/imaging/patch-firstboot-image.sh", "scripts/dev/test-image-network-identity.py", "docs/contracts/image-identity-reset.md", "docs/deployment.md", "docs/SA02M_IMAGING_GUIDE.md"],
       "init": "Python3 stdlib and Bash; actual helpers execute only against temporary image roots. No live network, mount or device operations."
     },
     {

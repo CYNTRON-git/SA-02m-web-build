@@ -381,6 +381,11 @@ python3 -I -B "$SCRIPT_DIR/sanitize-bench-staging.py" --root "$mnt" --device "$r
 python3 -I -B "$SCRIPT_DIR/sanitize-bench-staging.py" --root "$mnt" --device "$rootpart" --image "$IMG" --check \
     || die "commissioning residues remain in the offline copy"
 
+python3 -I -B "$SCRIPT_DIR/sanitize-factory-logs.py" --root "$mnt" --device "$rootpart" --image "$IMG" --apply \
+    || die "offline donor log sanitation failed"
+python3 -I -B "$SCRIPT_DIR/sanitize-factory-logs.py" --root "$mnt" --device "$rootpart" --image "$IMG" --check \
+    || die "donor boot or login records remain in the offline copy"
+
 # Keep privately on the build host; callers can retain it for a later post-seal check.
 vendor_fingerprints="${SA02M_FACTORY_VENDOR_FINGERPRINTS:-}"
 if [ -z "$vendor_fingerprints" ]; then
