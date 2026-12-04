@@ -12,6 +12,9 @@ import tempfile
 PHYSICAL = {'eth0', 'eth1', 'end0', 'end1'}
 HOOK = re.compile(r'(?:up|post-up)\s+/home/klogic/adjust-(eth[01]|end[01])(?:\s+\|\|\s+(?:/bin/)?true)?')
 MAC = re.compile(r'(?:ether\s+)?(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}')
+MAC_OVERRIDE_NAME = re.compile(r'\.?\#?sa02m-mac\.conf(?:[.#~-].*)?')
+MAC_OVERRIDE = re.compile(r'''(?:export[ \t]+)?SA02M_MAC_ETH[01]=(['"]?)'''
+                          r'''(?:(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})?\1(?:[ \t]+\#.*)?''')
 WRITER = re.compile(r'\bhwaddress\b|\bmacchanger\b|\bip\s+link\s+[^\n;]*\baddress\b|'
                     r'\bifconfig\s+[^\n;]*\bhw\s+ether\b|\bMACAddress\s*=|'
                     r'\b(?:cloned-mac-address|assigned-mac-address)\s*=', re.I)
@@ -413,6 +416,22 @@ def plan(image, apply):
         updated = network_content(rel, text, apply)
         network_content(rel, updated, False)
         if updated != text: edits.append((rel, text, updated))
+    # Full refresh keeps these per-board settings. Only the factory copy
+    # drops them, so its first boot can use the receiving board's own SID.
+    for directory in ('etc', 'var/backups', 'root'):
+        for rel in image.entries(directory):
+            if not MAC_OVERRIDE_NAME.fullmatch(PurePosixPath(rel).name):
+                continue
+            text = image.read(rel, network=True)
+            if not text:
+                continue
+            for line in text.splitlines():
+                entry = line.strip()
+                if entry and not entry.startswith('#') and not MAC_OVERRIDE.fullmatch(entry):
+                    refuse(rel, 'unrecognised Ethernet MAC override configuration')
+            if not apply:
+                refuse(rel, 'donor Ethernet MAC configuration or saved copy')
+            edits.append((rel, text, ''))
     check_boot_entries(image)
     return edits
 
