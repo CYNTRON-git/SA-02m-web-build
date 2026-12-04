@@ -530,9 +530,8 @@ A sensor binding is a device whose `properties` carry one
   contacts. CO concentration in ppm, instantaneous volumetric flow in m³/h,
   rain contact and rainfall depth in mm are local/cloud-only bindings. Select
   the actual MQTT channel for each. A local-only card is omitted from Yandex
-  Discovery unless it has a supported binding. Camera motion can be bound as
-  a sensor on a camera card. The controller has no HLS source provider or
-  `get_stream` action. Discovery advertises only the configured readings.
+  Discovery unless it has a supported binding. A camera may bind motion and
+  independently offer an [optional public HLS stream](#optional-public-camera-stream).
   [Official float instances](https://yandex.ru/dev/dialogs/smart-home/doc/ru/concepts/float-instance),
   [event instances](https://yandex.ru/dev/dialogs/smart-home/doc/ru/concepts/event-instance),
   [video stream contract](https://yandex.ru/dev/dialogs/smart-home/doc/ru/concepts/video_stream).
