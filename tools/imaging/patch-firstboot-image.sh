@@ -342,8 +342,13 @@ assert_homeconnect_identity_clean() {
 
 mnt=""
 boot_mnt=""
+vendor_evidence_dir=""
 loop=$(losetup --partscan -f --show "$IMG") || die "losetup failed"
 cleanup() {
+    if [ -n "$vendor_evidence_dir" ]; then
+        rm -f -- "$vendor_evidence_dir/source.json"
+        rmdir -- "$vendor_evidence_dir" || true
+    fi
     [ -n "$boot_mnt" ] && umount "$boot_mnt" 2>/dev/null || true
     [ -n "$mnt" ] && umount "$mnt" 2>/dev/null || true
     losetup -d "$loop" 2>/dev/null || true
@@ -376,9 +381,15 @@ python3 -I -B "$SCRIPT_DIR/sanitize-bench-staging.py" --root "$mnt" --device "$r
 python3 -I -B "$SCRIPT_DIR/sanitize-bench-staging.py" --root "$mnt" --device "$rootpart" --image "$IMG" --check \
     || die "commissioning residues remain in the offline copy"
 
-python3 -I -B "$SCRIPT_DIR/sanitize-codesys-state.py" --root "$mnt" --device "$rootpart" --image "$IMG" --apply \
+# Keep privately on the build host; callers can retain it for a later post-seal check.
+vendor_fingerprints="${SA02M_FACTORY_VENDOR_FINGERPRINTS:-}"
+if [ -z "$vendor_fingerprints" ]; then
+    vendor_evidence_dir=$(mktemp -d /tmp/sa02m-vendor-source-XXXXXXXX)
+    vendor_fingerprints="$vendor_evidence_dir/source.json"
+fi
+python3 -I -B "$SCRIPT_DIR/sanitize-codesys-state.py" --root "$mnt" --device "$rootpart" --image "$IMG" --apply --fingerprints "$vendor_fingerprints" \
     || die "offline CodeMeter and PLC sanitation failed"
-python3 -I -B "$SCRIPT_DIR/sanitize-codesys-state.py" --root "$mnt" --device "$rootpart" --image "$IMG" --check \
+python3 -I -B "$SCRIPT_DIR/sanitize-codesys-state.py" --root "$mnt" --device "$rootpart" --image "$IMG" --check --fingerprints "$vendor_fingerprints" \
     || die "offline CodeMeter and PLC sanitation verification failed"
 
 
