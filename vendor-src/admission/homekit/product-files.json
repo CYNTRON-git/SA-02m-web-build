@@ -44,8 +44,8 @@
     "sha256": "e1684ad1d4f1137e31722defdbdf8c67749d679c3e48803bafa555794decbdb2"
   },
   "opt/sa02m-alice/sa02m_alice/client/sio_connection.py": {
-    "bytes": 20857,
-    "sha256": "ee8463d955216d396363ad301881bee66d17c30a099595616dec43a9b335a2b5"
+    "bytes": 20971,
+    "sha256": "3d1640b986655e3d3a5e0cc23acf049c352cce128cb036a0c809f97d376411ae"
   },
   "opt/sa02m-alice/sa02m_alice/client/sio_handlers.py": {
     "bytes": 11239,
@@ -54,6 +54,10 @@
   "opt/sa02m-alice/sa02m_alice/client/state_sender.py": {
     "bytes": 16426,
     "sha256": "83389afe0de451800a119d3f0b3a41bd59c16bbaf352fa9fdb79bd2c40cc0e81"
+  },
+  "opt/sa02m-alice/sa02m_alice/client/tls_socket.py": {
+    "bytes": 2575,
+    "sha256": "cbfaea65a6a6f46607ddd4710de7590759e09f2651af1eaaeaf095b44c9f2f6e"
   },
   "opt/sa02m-alice/sa02m_alice/common/__init__.py": {
     "bytes": 53,
@@ -172,8 +176,8 @@
     "sha256": "67f9d40980dbb8d27e10b28ad86ef8a98541a52ac456f20d41a5b238f24bf3ce"
   },
   "opt/sa02m-homekit/sa02m_homekit/api.py": {
-    "bytes": 10018,
-    "sha256": "3f033c01bb39c4d0d8c8ff57c637f8f184719044f3dae77b76e8740773bdd822"
+    "bytes": 11341,
+    "sha256": "06bfef87882856d97e093180354e576ebadcfeb1fc2ae6bec6fede5915f966e7"
   },
   "opt/sa02m-homekit/sa02m_homekit/bridge.py": {
     "bytes": 21957,
@@ -448,7 +452,7 @@
     "sha256": "6d8de82737c0edad71d4bbe6543831b8b197b85c8d7b953dadce6957d8080c95"
   },
   "scripts/06c-homekit.sh": {
-    "bytes": 22132,
-    "sha256": "dbea4774278ae78a246f5f45ce7702e96edbc2ce9714d6da52e8d1da0af4a9cb"
+    "bytes": 22472,
+    "sha256": "8ed85a1b4ff0d55974f396e23ae208143994177ed272a93366dac86f7c697590"
   }
 }

@@ -7,12 +7,14 @@ The release gate verifies the actual ARM wheel directory and the donor's
 fresh absence receipt. Installed optional bridges also require native origin
 and distribution evidence in the device inventory.
 
-The integrated installer now reports a failed Node-RED refresh after the
-HomeKit installation step. The two updated Alice client modules distinguish
-live float samples from cached reports and order pending events around a
-disconnect. Their import graphs and the HomeKit installation recipe are
-unchanged. The product manifest records both client modules and the review
-records the integrated installer hash.
+The 114-file product manifest includes the bridge API and installer, the Alice
+connection and its new TLS socket wrapper. The wrapper imports Python's standard
+library and retains the peer and hostname checks of its system SSL context.
+The admission review also hashes the panel entry points, fixed privilege grants,
+service helpers, recovery unit and shared worker. Its configuration subprocess
+uses the web account and the bridge's existing config parser. The separate
+Home Connect branch of the worker imports its own config parser and file helpers.
+The wheelhouse, Python distributions, bundled provider and two SBOMs are unchanged.
 
 The complete upstream archive contains 313 CNA records. Upstream npm semver
 evaluated all 411 supported ranges. The previous 4.0.3 version matched 16
@@ -76,13 +78,27 @@ Python dependencies run in their respective admission scopes.
     "wheel_sha256": "fe98363c62de07fa9ac1644432df4981eeefede15d14284b75dd365493b0a4dd"
   },
   "assessment": "OpenSSL upstream range evaluation, independently repeated on 2026-12-04",
-  "builder_inputs_sha256": "b489b00c24d2abf88b8fcadc5dec42d21209eba33452ac3d9565eca2c3870572",
+  "builder_inputs_sha256": "338e30779c5066a3a977ce966e4b6556842ee65a28b007509b46ee4189167d03",
   "extra_source_files": {
     "etc/sa02m-homekit/sa02m-homekit.conf": "7ef6ec23074899765c6e9aed2266b87d1d8ad38f7b4782857efe926cd61ba5f2",
+    "etc/sudoers.d/sa02m-homeconnect": "d36e8d94a2b1d028592609725679dd248ec91c07c7e6d040249dc52decc0d85f",
+    "etc/sudoers.d/sa02m-homekit": "e0a1ea682605bb43c11164dc351e66b2575f97950ca1ff0b4c2efb6c9e589186",
+    "etc/systemd/system/sa02m-optional-transition-recover@.service": "580b1d27bee81534001348adf5004d6a94ed37a83270b870c087753d3e00a8fb",
     "install.sh": "cad02d1761a4a5b03b522ead358f6a52d6d0d95b9bc2309baaf64937d9eb09e4",
+    "opt/sa02m-homeconnect/sa02m_homeconnect/__init__.py": "67913b1c974ca570f01ac759e5a4d873c9398519ad66ba020d0abc7c6e26c87c",
+    "opt/sa02m-homeconnect/sa02m_homeconnect/config.py": "57926ffdd51d723e02de49294785e4666114cea80e7fafe64720aa4ab0fc0bd4",
+    "opt/sa02m-homeconnect/sa02m_homeconnect/constants.py": "a49c91388a8284d0645e19baae6fe26117b1f156e671e02e6ed380e8b4b382a2",
+    "opt/sa02m-homeconnect/sa02m_homeconnect/fsutil.py": "b1354041e8257b7c32304c88695c2c9f3e035b1fabf998bb35fc9ec46335745e",
     "opt/sa02m-python-manager/runtime.json": "8ad85d03c88ed132522553419af522460a16ae8d931260cd08a7b9f5ba1dfd6d",
+    "scripts/06d-homeconnect.sh": "da9ddaadd8769c46d612cadff1073578907e79cc45e00cabc90311b6aa795084",
     "scripts/dev/build-homekit-wheelhouse.sh": "75a3a114ef0d5659a38d9336d32a40b343f285f84d7289a2f8781741339d19ad",
-    "scripts/stage-homekit-wheels.py": "15309e976a03cd66747dca2e865c4d5a0ab8b6f880a98db1debe09f10b1fc298"
+    "scripts/stage-homekit-wheels.py": "15309e976a03cd66747dca2e865c4d5a0ab8b6f880a98db1debe09f10b1fc298",
+    "usr/local/sbin/sa02m-daemon-access.sh": "f2895538f2c17363572196968bf2a8cc1588e20ea4d458bd494b555f8ae2fda0",
+    "usr/local/sbin/sa02m-homeconnect-web-trigger.sh": "4986fa834316b01f1cf8e903222359b8c4d2c6825fb6e5244b6ae931daddc480",
+    "usr/local/sbin/sa02m-homekit-web-trigger.sh": "536e5f94970879aed6dc45b857741aed1f2e4227b034076fdacbecd443384872",
+    "usr/local/sbin/sa02m-optional-transition.py": "cb30a6f7f7dfcc0153f7878d4a8fec3368394301b48041751bd67dc8d9197a02",
+    "www/network_config/cgi-bin/sa02m_homeconnect_api.cgi": "0934089d9811e61cb2083c87bc56ae32f90c27559ef2edd7f96896fbff5c2549",
+    "www/network_config/cgi-bin/sa02m_homekit_api.cgi": "e349877a1ba14845ccf1b3e4a111940e53e70bb722a5269008a142df19bd3c43"
   },
   "installation_profiles": {
     "pyca_51_0_1": {
@@ -127,7 +143,7 @@ Python dependencies run in their respective admission scopes.
     "rows_sha256": "13d1841850fbe1665496e888d4f8e233bf51bce2bef9835e80f8d54f712c1544"
   },
   "package_files_sha256": "09f4f673b70c7b2c0f0e338497de54eff82182a895a3de1bb24bc2daf16b71c0",
-  "product_files_sha256": "08d0ac96d24f1030ff249f52f1ea3a5e9af1bc8736d9fe3f54d6f76f70a51a18",
+  "product_files_sha256": "96fc31e94519d37dbd4e45cd7da92b05b009b8f70458b1f797dd4326aa186e9f",
   "records": [],
   "schema": 2,
   "scope": "Exact optional HomeKit ARM payload and verified absent factory module on target 136",
