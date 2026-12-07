@@ -67,4 +67,16 @@ def prepare_devices(rows, bus_rules, publisher=None, get_driver=driver):
         index = indices[entry["index"]]
         del candidates[index]
         refused.append(dict(entry, index=index))
+    # A full MQTT ID owns its telemetry, availability and command topics.
+    # Check only viable pollers, after the physical-route checks: a nickname
+    # cannot undo a Modbus conflict, and no first/last row may own an ambiguity.
+    owners = {}
+    for index in candidates:
+        owners.setdefault(str(rows[index]["id"]), []).append(index)
+    for indices_with_same_id in owners.values():
+        if len(indices_with_same_id) > 1:
+            for index in indices_with_same_id:
+                del candidates[index]
+                refused.append({"index": index, "id": rows[index]["id"],
+                                "reason": "duplicate_mqtt_device_id"})
     return candidates, sorted(refused, key=lambda entry: entry["index"])
