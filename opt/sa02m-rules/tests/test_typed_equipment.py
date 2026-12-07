@@ -203,8 +203,9 @@ class TypedEquipment(unittest.TestCase):
         topic = "/devices/kitchen/controls/ocp_r"
         binding = dict(type=P+"on_off", mqtt=topic)
         Path(self.path).write_text(json.dumps({"devices":[{"id":"saved", "capabilities":[binding]}]}))
-        template = {"id":"kitchen", "type":"template", "port":"/dev/COM4"}
-        led = dict(template, type="led")
+        template = {"id":"kitchen", "type":"template", "port":"/dev/COM4", "address":1}
+        # Test competing MQTT identities, not a physical Modbus address conflict.
+        led = dict(template, type="led", address=2)
         bad = {"id":"bad", "type":"spodes", "port":"/dev/COM4", "association":"reader", "encryption_key":"銅"}
         elsewhere = dict(bad, port="/dev/COM1")
         if legacy:
@@ -359,7 +360,8 @@ class TypedEquipment(unittest.TestCase):
     def test_partial_upgrade_old_alice_uses_driver_for_mapped_and_raw_targets(self):
         bridge = os.path.join(self.tmp.name, "bridge.yaml")
         with open(bridge, "w", encoding="utf-8") as fh:
-            json.dump({"devices":[{"id":"strip", "type":"led"}, {"id":"led-COM3-15", "type":"template"}]}, fh)
+            json.dump({"devices":[{"id":"strip", "type":"led", "address":1},
+                                  {"id":"led-COM3-15", "type":"template", "address":2}]}, fh)
         topic = "/devices/strip/controls/ocp_r"
         with open(self.path, "w", encoding="utf-8") as fh:
             json.dump({"devices":[{"id":"saved","capabilities":[dict(type=P+"on_off",mqtt=topic)]}]},fh)
@@ -406,7 +408,8 @@ class TypedEquipment(unittest.TestCase):
     def test_partial_upgrade_saved_diagnostic_command_address_and_nested_device_id(self):
         bridge = os.path.join(self.tmp.name, "bridge.yaml")
         with open(bridge, "w", encoding="utf-8") as fh:
-            json.dump({"devices":[{"id":"room/strip","type":"led"},{"id":"room/third","type":"template"}]}, fh)
+            json.dump({"devices":[{"id":"room/strip","type":"led","address":1},
+                                  {"id":"room/third","type":"template","address":2}]}, fh)
         paths = ["/devices/led-COM3-13/controls/ocp_r/on", "/devices/room/strip/controls/ocp_r",
                  "/devices/room/strip/controls/ocp_r/on", "/devices/room/third/controls/ocp_r",
                  "/devices/room/strip/controls/power"]

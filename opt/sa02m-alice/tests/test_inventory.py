@@ -353,9 +353,9 @@ class TestOtherFamilies(Inv):
         from sa02m_alice.config import models
 
         self.write_yaml({"devices": [
-            {"id": "strip-west", "type": "led", "controls": ["power", "ocp_r"]},
-            {"id": "floor/kitchen", "type": "led"},
-            {"id": "led-COM2-19", "type": "template"},
+            {"id": "strip-west", "type": "led", "address": 1, "controls": ["power", "ocp_r"]},
+            {"id": "floor/kitchen", "type": "led", "address": 2},
+            {"id": "led-COM2-19", "type": "template", "address": 3},
         ]})
         tree = inventory.build_mqtt_inventory()
         channels = self.only(tree, "strip-west")["channels"]["other"]
@@ -475,8 +475,8 @@ class TestOtherFamilies(Inv):
 
         known = "/devices/kitchen-strip/controls/ocp_g"
         other = "/devices/other/controls/ocp_g"
-        self.write_yaml({"devices": [{"id": "kitchen-strip", "type": "led"},
-                                     {"id": "other", "type": "template"}]})
+        self.write_yaml({"devices": [{"id": "kitchen-strip", "type": "led", "address": 1},
+                                     {"id": "other", "type": "template", "address": 2}]})
         readonly = inventory.led_readonly_source(follow_changes=True)
         self.assertTrue(readonly(known))
         self.assertFalse(readonly(other))

@@ -126,7 +126,7 @@ class TestCompose(_Isolated):
                 self.assertEqual({str(p.device_id): isinstance(p, bridge.LedPoller) for p in pollers}, expected)
                 self.assertEqual(roster.admitted_families({"devices":[row]}), expected)
 
-        kitchen = {"id":"kitchen", "type":"template"}
+        kitchen = {"id":"kitchen", "type":"template", "address":1}
         for row in ({"name":"kitchen", "type":"template"}, dict(kitchen, type=" template "),
                     dict(kitchen, type=[]), dict(kitchen, id=[]), dict(kitchen, id=True),
                     dict(kitchen, transport="TCP"), dict(kitchen, port=[]),
@@ -141,7 +141,9 @@ class TestCompose(_Isolated):
         rows = [kitchen, {"id":"hdlc", "type":"spodes"}]
         self.assertTrue(self._compose(rows)[2])
         self.assertIsNone(roster.admitted_families({"devices":rows}))
-        rows = [kitchen, dict(kitchen, type="led"), dict(kitchen, id=" kitchen ")]
+        # Competing topic labels are distinct from an address conflict.
+        rows = [kitchen, dict(kitchen, type="led", address=2),
+                dict(kitchen, id=" kitchen ", address=3)]
         self.assertEqual(self._compose(rows)[2], [])
         self.assertEqual(roster.admitted_families({"devices":rows}), {"kitchen":True," kitchen ":False})
 
@@ -165,7 +167,8 @@ class TestCompose(_Isolated):
             {"type":"led", "port":None},
             {"type":"carel", "offline_after_fails":{}},
         ]
-        healthy = [{"id":"kitchen", "type":"led"}, {"id":"ordinary", "type":"template"}]
+        healthy = [{"id":"kitchen", "type":"led", "address":1},
+                   {"id":"ordinary", "type":"template", "address":2}]
         for bad in bad_rows:
             for rejected_id in ("bad", "kitchen", "ordinary"):
                 with self.subTest(row=bad, id=rejected_id):

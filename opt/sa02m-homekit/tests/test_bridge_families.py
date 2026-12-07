@@ -31,8 +31,8 @@ class FamilyIndexTests(unittest.TestCase):
         self.installed_index = families.INDEX
         self.example.write_text("devices: [{id: kitchen, type: template}]")
         self.source.write_text("mqtt: {password: private-example}\n"
-                               "devices: [{id: kitchen, type: led, name: private-label}, "
-                               "{id: foreign, type: template}]")
+                               "devices: [{id: kitchen, type: led, address: 1, name: private-label}, "
+                               "{id: foreign, type: template, address: 2}]")
         self.paths = (self.source, self.example)
         for stub in (patch.object(families, "INDEX", self.index),
                      patch.object(topics, "YAML_CANDIDATES", self.paths)):
@@ -41,8 +41,9 @@ class FamilyIndexTests(unittest.TestCase):
 
     def test_valid_family_types_cover_the_bridges_registered_pollers(self):
         expected = {"led", "template", "dtv", "mr02m", "ce02m3", "carel", "spodes"}
-        rows = [{"id":kind, "type":kind, "port":"/dev/COM2" if kind == "spodes" else "/dev/COM1"}
-                for kind in sorted(expected)]
+        rows = [{"id":kind, "type":kind, "address":addr,
+                 "port":"/dev/COM2" if kind == "spodes" else "/dev/COM1"}
+                for addr, kind in enumerate(sorted(expected), 1)]
         self.assertEqual(families.admitted_families({"devices":rows}), {k:k=="led" for k in expected})
 
     def test_partial_index_reclassifies_healthy_ids_and_preserves_only_unknown_ids(self):
@@ -54,7 +55,7 @@ class FamilyIndexTests(unittest.TestCase):
             self.assertTrue(readonly(alarm("kitchen")))
             self.assertFalse(readonly(alarm("foreign")))
             self.source.write_text("devices: [{id: kitchen, type: template, stopbits: .inf}, "
-                                   "{id: foreign, type: led}, {id: healthy, type: template}]")
+                                   "{id: foreign, type: led, address: 2}, {id: healthy, type: template, address: 3}]")
             families.write_index(self.source, self.index)
             self.assertEqual(json.loads(self.index.read_text())["led"],
                              {"kitchen":None, "foreign":True, "healthy":False})
@@ -108,7 +109,7 @@ class FamilyIndexTests(unittest.TestCase):
         self.assertEqual(families.yaml_devices(topics._load_yaml(self.source)),
                          [{"id":"kitchen","type":"LED"},{"id":"oven","type":"template"}])
         self.assertEqual(families.load_families(self.paths, topics._load_yaml), (None, False))
-        self.source.write_text("devices: [{id: kitchen, type: led}, {id: kitchen, type: template}]")
+        self.source.write_text("devices: [{id: kitchen, type: led, address: 1}, {id: kitchen, type: template, address: 2}]")
         self.assertEqual(families.load_families(self.paths, topics._load_yaml), ({"kitchen": True}, False))
 
     def test_producer_replacement_invalidates_index_even_when_yaml_is_unchanged(self):
@@ -152,7 +153,7 @@ class FamilyIndexTests(unittest.TestCase):
                 self.assertFalse(readonly(custom))
                 with patch.object(os, "access", return_value=False):
                     self.assertEqual(families.load_families(self.paths,topics._load_yaml),(None,True))
-        self.source.write_text("devices: [{id: kitchen, type: TEMPLATE}, {id: foreign, type: led}]")
+        self.source.write_text("devices: [{id: kitchen, type: TEMPLATE, address: 1}, {id: foreign, type: led, address: 2}]")
         families.write_index(self.source,self.index)
         self.assertFalse(readonly(alarm))
         self.assertTrue(readonly(custom))
