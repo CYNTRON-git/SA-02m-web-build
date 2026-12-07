@@ -3145,7 +3145,7 @@ async function postScanPhase(body, signal, onDevice, onProgress) {
     buf += dec.decode();
     if (buf.trim()) apply(buf, acc);
   }
-  if (!acc.saw) return {error: {ok: false, error: 'invalid_response'}};
+  if (!acc.done && !acc.error) return {error: {ok: false, error: 'invalid_response'}};
   return {error: acc.error, done: acc.done};
 }
 
@@ -3216,6 +3216,16 @@ async function runScan() {
       finishBar();
       return;
     }
+    const fastStatus = fast.done && fast.done.fast_scan && fast.done.fast_scan.status;
+    if ((fast.done && fast.done.cancelled) || fastStatus === 'cancelled') {
+      setScanStatus(uiT('Сканирование отменено'), false);
+      return;
+    }
+    const fastWarning = fastStatus === 'timeout'
+      ? uiT('Быстрый поиск: нет ответа.')
+      : fastStatus === 'partial' ? uiT('Быстрый поиск завершён не полностью.') : '';
+    const finishStatus = (message) => setScanStatus(
+      fastWarning ? message + ' ' + fastWarning : message, false);
     setScanProgress(SCAN_FAST_PCT, true);
     _scanStdProgress = true;
     setScanStatus(uiT('Обычный опрос…'), true);
@@ -3238,6 +3248,10 @@ async function runScan() {
         finishBar();
         return;
       }
+      if (std.done && std.done.cancelled) {
+        setScanStatus(uiT('Сканирование отменено'), false);
+        return;
+      }
       if (_scanView) {
         _scanView.seen.forEach((addr) => {
           if (known.indexOf(addr) < 0) known.push(addr);
@@ -3250,18 +3264,17 @@ async function runScan() {
     finishBar();
     const n = _scanView ? _scanView.devices.length : 0;
     if (n === 0) {
-      setScanStatus(via === 'gateway'
+      finishStatus(via === 'gateway'
         ? uiT('Устройства не найдены. Проверьте IP шлюза, TCP-порт и линию RS-485.')
-        : 'Устройства не найдены. Проверьте порт, скорость и подключение.', false);
+        : 'Устройства не найдены. Проверьте порт, скорость и подключение.');
       return;
     }
     if (via === 'gateway') {
-      setScanStatus(
-        uiT('Найдено устройств через шлюз') + ': ' + n + ' (' + host + ':' + tcp + ')',
-        false);
+      finishStatus(
+        uiT('Найдено устройств через шлюз') + ': ' + n + ' (' + host + ':' + tcp + ')');
       return;
     }
-    setScanStatus('Найдено: ' + n + '. Проверьте имя и добавьте нужные.', false);
+    finishStatus('Найдено: ' + n + '. Проверьте имя и добавьте нужные.');
   } catch (e) {
     if (!alive() || (e && e.name === 'AbortError')) return;
     showError({error: String(e)});
