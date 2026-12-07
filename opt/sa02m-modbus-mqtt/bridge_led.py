@@ -144,10 +144,20 @@ class LedPoller(DevicePoller):
 
     # --- setup ----------------------------------------------------------------
 
+    def _serial_enabled(self) -> bool:
+        for entry in (self.cfg.get("channels") or {}).get("sys") or []:
+            if isinstance(entry, dict) and entry.get("key") == "serial":
+                return entry.get("enabled") is not False
+        return True
+
     def setup(self) -> None:
         name = self.cfg.get("name") or "LED (%s addr=%d)" % (
             self.port_path.replace("/dev/", ""), self.address)
         self.publish_device_meta(name, driver="led")
+        if self._serial_enabled():
+            self.pub.pub_control_meta(self.device_id, "serial", "type", "text")
+            self.pub.pub_control_meta(self.device_id, "serial", "readonly", "1")
+            self.pub.pub_control_meta(self.device_id, "serial", "title", "Серийный номер")
         for cname, wb_type, units, readonly, _reg in lc.CONTROLS:
             self.pub.pub_control_meta(self.device_id, cname, "type", wb_type)
             self.pub.pub_control_meta(
@@ -255,11 +265,14 @@ class LedPoller(DevicePoller):
         if now - self._t_text < self._poll_text_s:
             return
         self._t_text = now
+        if self._serial_enabled():
+            self._poll_cyntron_serial()
         self._poll_fx_aux()
         regs = self._read_optional(
             "holding", lm.MB2WS_TEXT_BASE, lm.MB2WS_TEXT_REG_COUNT)
         if regs is None:
             self.pub.pub_error(self.device_id, "text", "r")
+            DeviceLiveCache.flush_file(self.device_id)
             return
         # An empty read-back is the TRUTH, not a lost write: 516..579 is
         # pixel-data class and a power cycle clears it.
