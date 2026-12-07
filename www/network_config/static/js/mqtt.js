@@ -711,12 +711,14 @@ const MR02M_SYS_VARS = [
 
 const DTV_SYS_VARS = [
   {key: 'uptime_s', label: 'Время работы', unit: ''},
+  {key: 'serial', label: 'Серийный номер', unit: ''},
   {key: 'mcu_temp', label: 'Температура МК', unit: '°C'},
   {key: 'mcu_vdd', label: 'Питание МК', unit: 'В'},
 ];
 
 const CE02M3_SYS_VARS = [
   {key: 'uptime_s', label: 'Время работы', unit: ''},
+  {key: 'serial', label: 'Серийный номер', unit: ''},
   {key: 'mcu_temp', label: 'Температура МК', unit: '°C'},
   {key: 'mcu_vdd', label: 'Питание МК', unit: 'В'},
 ];
@@ -843,11 +845,23 @@ function mrAoIsDimmer(devOrId) {
   return !!dev && dev.type === 'mr02m' && (detectedModuleTypeCode(dev.id) ?? getModuleTypeCode(dev)) === 15;
 }
 
+function observedNativeSerialText(value) {
+  const raw = String(value).trim();
+  if (!/^(?:[0-9]{1,10}|0[xX][0-9a-fA-F]{1,8})$/.test(raw)) return '—';
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n >= 0xffffffff) return '—';
+  return String(n) + ' (' + scanSerialHex(n) + ')';
+}
+
 function formatLiveDisplay(controlName, rec, devId) {
   if (!rec) return '—';
   if (rec.isError) return '⚠';
   const v = rec.value;
   if (v === '' || v == null) return '—';
+  if (controlName === 'serial') {
+    const device = (_config.devices || []).find((d) => d.id === devId);
+    if (device && ['mr02m', 'dtv', 'ce02m3'].includes(device.type)) return observedNativeSerialText(v);
+  }
   if (controlName === 'uptime_s') {
     return formatUptimeSeconds(v);
   }

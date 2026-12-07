@@ -871,14 +871,7 @@ class MR02mPoller(DevicePoller):
     def _poll_diag(self) -> None:
         self._refresh_di_modes()
         if self._sys_enabled("serial"):
-            try:
-                r = self.read_input_registers(self.address, 270, 2)
-                self.pub.pub_control(
-                    self.device_id, "serial", str(r[0] | (r[1] << 16)))
-            except ScanHold:
-                raise
-            except Exception:
-                pass
+            self._poll_cyntron_serial()
         if self._sys_enabled("mcu_vdd") or self._sys_enabled("mcu_temp"):
             try:
                 pt = self.read_holding_registers(
