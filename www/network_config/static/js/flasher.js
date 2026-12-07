@@ -1302,7 +1302,7 @@
   }
 
   function targetNeedsFirmwareIdentification(device) {
-    return !!device.signature_inferred || firmwareIdentityMissing(device.signature);
+    return serialUnread(device.serial_state) || !!device.signature_inferred || firmwareIdentityMissing(device.signature);
   }
 
   function isMpModuleSignatureForFirmwareHint(sig) {
@@ -1496,6 +1496,7 @@
       signature: dev.signature,
       in_bootloader: dev.in_bootloader,
       signature_inferred: !!dev.signature_inferred,
+      serial_state: dev.serial_state,
       baudrate: line.baudrate,
       parity: line.parity,
       stopbits: line.stopbits,
@@ -1551,6 +1552,7 @@
   }
 
   function isDeviceConfigSupported(d) {
+    if (!d || d.signature_inferred || serialUnread(d.serial_state)) return false;
     return !!deviceConfigKindFromSignature(d && d.signature);
   }
 
@@ -1761,8 +1763,8 @@
       }
       tr.innerHTML = `
         <td>${escapeHtml(String(d.address ?? '—'))}</td>
-        <td>${escapeHtml(d.serial_hex || '—')}<div class="flasher-sub">${escapeHtml(d.serial_dec || '')}</div></td>
-        <td>${escapeHtml(d.signature || '—')}</td>
+        <td>${escapeHtml(serialHex(d.serial))}<div class="flasher-sub">${escapeHtml(serialDetail(d))}</div></td>
+        <td>${escapeHtml(d.signature || '—')}${d.signature_inferred && d.signature ? '<div class="flasher-sub">подсказка, не подтверждено</div>' : ''}</td>
         <td>${escapeHtml(d.app_version || '—')}${firmwareAppUpdateHintForDevice(d)}</td>
         <td>${escapeHtml(d.bootloader_version || '—')}${firmwareBlUpdateHintForDevice(d)}</td>
         <td>${escapeHtml(String(d.baudrate || '—'))} ${escapeHtml(String(d.parity || ''))}${escapeHtml(String(d.stopbits || ''))}</td>
@@ -1985,10 +1987,27 @@
     return job;
   }
 
-  function serialHex(v) {
+  function serialU32(v) {
+    if (typeof v !== 'number' && (typeof v !== 'string' || !/^\d+$/.test(v))) return null;
     const n = Number(v);
-    if (!Number.isFinite(n)) return '—';
-    return '0x' + (n >>> 0).toString(16).toUpperCase().padStart(8, '0');
+    return Number.isInteger(n) && n > 0 && n < 0xFFFFFFFF ? n : null;
+  }
+
+  function serialHex(v) {
+    const n = serialU32(v);
+    return n === null ? '—' : '0x' + n.toString(16).toUpperCase().padStart(8, '0');
+  }
+
+  function serialUnread(s) {
+    return s === 'pending' || s === 'unconfirmed' || s === 'conflict';
+  }
+
+  function serialDetail(d) {
+    if (d.serial_state === 'conflict') return 'Источники SN расходятся';
+    if (d.serial_state === 'pending') return 'Проверяется…';
+    if (d.serial_state === 'unconfirmed') return 'SN не подтверждён';
+    const n = serialU32(d.serial);
+    return n === null ? '' : String(n);
   }
 
   function configDeviceFromSnapshot(snap) {
@@ -2011,9 +2030,12 @@
     dev.parity = snap.network.parity;
     dev.stopbits = snap.network.stopbits;
     dev.signature = snap.info.signature || dev.signature;
-    dev.serial = snap.info.serial || dev.serial;
+    if (Object.prototype.hasOwnProperty.call(snap.info, 'serial')) {
+      dev.serial = serialU32(snap.info.serial) || 0;
+      dev.serial_state = snap.info.serial_state;
+    }
     dev.serial_hex = serialHex(dev.serial);
-    dev.serial_dec = String((Number(dev.serial) >>> 0) || '');
+    dev.serial_dec = serialU32(dev.serial) !== null ? String(dev.serial) : '';
     dev.app_version = snap.info.app_version || dev.app_version;
     dev.bootloader_version = snap.info.bootloader_version || dev.bootloader_version;
   }
@@ -2801,9 +2823,8 @@
     const info = snap.info || {};
     const mr = snap.mr || {};
     const mcu = mr.mcu || {};
-    const serialNum = info.serial != null ? (info.serial >>> 0) : null;
-    const serialHexStr = serialNum != null ? ('0x' + serialNum.toString(16).toUpperCase().padStart(8, '0')) : '—';
-    const serialDecStr = serialNum != null ? String(serialNum >>> 0) : '—';
+    const serialHexStr = serialHex(info.serial);
+    const serialDecStr = serialDetail(info) || '—';
 
     function fmtRam(bytes) {
       if (bytes == null) return '—';
@@ -3381,7 +3402,7 @@
           <h4>Устройство</h4>
           <dl class="flasher-config-kv">
             <div><dt>Сигнатура</dt><dd>${escapeHtml(info.signature || '—')}</dd></div>
-            <div><dt>Серийный №</dt><dd class="mono">${escapeHtml(serialHex(info.serial))}</dd></div>
+            <div><dt>Серийный №</dt><dd class="mono">${escapeHtml(serialHex(info.serial))} ${escapeHtml(serialDetail(info))}</dd></div>
             <div><dt>Адрес</dt><dd>${escapeHtml(String(info.address ?? '—'))}</dd></div>
             <div><dt>Прошивка</dt><dd>${escapeHtml(info.app_version || '—')}</dd></div>
             <div><dt>Бутлоадер</dt><dd>${escapeHtml(info.bootloader_version || '—')}</dd></div>
@@ -5847,17 +5868,14 @@
   }
 
   function scanDeviceRowKey(dev) {
-    const wbSerial = Number(dev && dev.wb_scan_serial);
-    if (Number.isFinite(wbSerial) && wbSerial > 0 && wbSerial !== 0xFFFFFFFF) {
-      return 'wb:' + String(wbSerial >>> 0);
-    }
-    return [
-      'line',
+    const wbSerial = serialU32(dev && dev.wb_scan_serial);
+    const line = [
       Number(dev && dev.address) || 0,
       Number(dev && dev.baudrate) || 0,
       String(dev && dev.parity || ''),
       Number(dev && dev.stopbits) || 0,
     ].join(':');
+    return wbSerial === null ? 'line:' + line : 'wb:' + line + ':' + wbSerial;
   }
 
   function mergeScanField(prevValue, nextValue) {
@@ -5885,7 +5903,8 @@
     const prev = state.devices[idx] || {};
     const merged = Object.assign({}, prev);
     Object.keys(dev || {}).forEach((field) => {
-      merged[field] = mergeScanField(prev[field], dev[field]);
+      const authoritativeSerial = dev.serial_state && ['serial', 'serial_hex', 'serial_dec'].includes(field);
+      merged[field] = authoritativeSerial ? dev[field] : mergeScanField(prev[field], dev[field]);
     });
     if (Object.prototype.hasOwnProperty.call(dev, 'signature') && firmwareIdentityMissing(dev.signature)) {
       merged.signature_inferred = true;
@@ -5904,16 +5923,8 @@
   }
 
   function deviceSerialNumeric(dev) {
-    if (!dev) return 0xFFFFFFFF;
-    if (dev.serial != null) {
-      const sn = Number(dev.serial);
-      if (Number.isFinite(sn)) return sn >>> 0;
-    }
-    if (dev.serial_dec) {
-      const dec = Number(dev.serial_dec);
-      if (Number.isFinite(dec)) return dec >>> 0;
-    }
-    return 0xFFFFFFFF;
+    if (!dev || serialUnread(dev.serial_state)) return 0xFFFFFFFF;
+    return serialU32(dev.serial) ?? serialU32(dev.serial_dec) ?? 0xFFFFFFFF;
   }
 
   /* ── Запуск сканирования ─────────────────────────────────────────────── */
@@ -6303,3 +6314,4 @@
     window.flasherInit();
   }
 })();
+

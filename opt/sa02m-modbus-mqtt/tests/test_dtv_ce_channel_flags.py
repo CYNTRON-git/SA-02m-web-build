@@ -135,6 +135,8 @@ class _SysFlagsCases:
 
     def _run_diag(self, p, regs=(330, 373)):
         def rir(addr, reg, count):
+            if (reg, count) == (270, 2):
+                return [0x0001, 0x80ff]
             if count == 2:          # CE: one read of 123..124
                 return list(regs)
             return [regs[reg - 123]]
@@ -185,6 +187,7 @@ class _SysFlagsCases:
         p = type(self).make([
             {"key": "mcu_temp", "enabled": False},
             {"key": "mcu_vdd", "enabled": False},
+            {"key": "serial", "enabled": False},
         ])
         r = self._run_diag(p)
         r.assert_not_called()
@@ -198,6 +201,22 @@ class _SysFlagsCases:
         out = _published_controls(p.pub)
         self.assertEqual(out["mcu_vdd"], "3.3")
         self.assertEqual(out["mcu_temp"], "37.3")
+        self.assertEqual(out["serial"], str(0x80ff0001))
+
+    def test_serial_read_invalid_flags_error_without_overwriting_last_value(self):
+        p = type(self).make([{"key": "mcu_temp", "enabled": False},
+                            {"key": "mcu_vdd", "enabled": False}])
+        for bad in ([0, 0], [0xffff, 0xffff], [0x1234], [True, 1], [0x10000, 1]):
+            with self.subTest(bad=bad), mock.patch.object(
+                    p, "read_input_registers", return_value=bad) as r:
+                p._poll_diag()
+                r.assert_called_once_with(p.address, 270, 2)
+        p.pub.pub_control.assert_not_called()
+        p.pub.pub_error.assert_called_with(p.device_id, "serial", "r")
+        with mock.patch.object(p, "read_input_registers", return_value=[1, 0x80ff]):
+            p._poll_diag()
+        p.pub.pub_control.assert_called_once_with(p.device_id, "serial", str(0x80ff0001))
+        p.pub.pub_error.assert_called_with(p.device_id, "serial", "")
 
     def test_label_becomes_title_meta(self):
         p = type(self).make([{"key": "mcu_temp", "label": "  Нагрев платы ",

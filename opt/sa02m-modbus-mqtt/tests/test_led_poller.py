@@ -285,6 +285,31 @@ class TestOptionalBlocks(unittest.TestCase):
         self.assertEqual(p._fail_count, 1)
 
 
+class TestSerialDiagnostic(unittest.TestCase):
+    def test_exact_led_serial_is_polled_only_at_slow_cadence(self):
+        regs = led_bank()
+        regs[("i", 270)] = 0x1170
+        regs[("i", 271)] = 0x0e0b
+        p, pub, ser = _poller(regs)
+        p.poll_io()
+        self.assertNotIn("serial", _published(pub))
+        p.poll_slow_if_due(1e6)
+        self.assertEqual(_published(pub)["serial"], str(0x0e0b1170))
+        ser.blind.add(("i", 270))
+        p.poll_slow_if_due(1e6 + 30)
+        self.assertEqual(_published(pub)["serial"], str(0x0e0b1170))
+        self.assertEqual(_errors(pub)["serial"], "r")
+        self.assertEqual(ser.writes, [])
+
+    def test_led_serial_can_be_disabled(self):
+        p, pub, _ser = _poller(channels={"sys": [{"key": "serial", "enabled": False}]})
+        p.setup()
+        p.poll_slow_if_due(1e6)
+        self.assertNotIn("serial", _published(pub))
+        self.assertNotIn("serial", _errors(pub))
+        self.assertNotIn("serial", {c.args[1] for c in pub.pub_control_meta.call_args_list})
+
+
 class TestMarqueeText(unittest.TestCase):
     def test_the_window_is_read_on_the_slow_cadence_only(self):
         p, pub, ser = _poller()
@@ -717,7 +742,8 @@ class TestSetup(unittest.TestCase):
 
     def test_no_readonly_control_is_subscribed(self):
         subscribed = {c.args[1] for c in self.pub.subscribe_writeback.call_args_list}
-        readonly = {row[0] for row in lc.CONTROLS if row[3]}
+        self.assertEqual(self._meta()["serial"]["readonly"], "1")
+        readonly = {row[0] for row in lc.CONTROLS if row[3]} | {"serial"}
         self.assertEqual(subscribed & readonly, set())
 
     def test_range_bounds_reach_the_broker(self):

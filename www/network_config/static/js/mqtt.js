@@ -711,12 +711,16 @@ const MR02M_SYS_VARS = [
 
 const DTV_SYS_VARS = [
   {key: 'uptime_s', label: 'Время работы', unit: ''},
+  {key: 'serial', label: 'Серийный номер', unit: ''},
   {key: 'mcu_temp', label: 'Температура МК', unit: '°C'},
   {key: 'mcu_vdd', label: 'Питание МК', unit: 'В'},
 ];
 
+const LED_SYS_VARS = [{key: 'serial', label: 'Серийный номер', unit: ''}];
+
 const CE02M3_SYS_VARS = [
   {key: 'uptime_s', label: 'Время работы', unit: ''},
+  {key: 'serial', label: 'Серийный номер', unit: ''},
   {key: 'mcu_temp', label: 'Температура МК', unit: '°C'},
   {key: 'mcu_vdd', label: 'Питание МК', unit: 'В'},
 ];
@@ -843,11 +847,23 @@ function mrAoIsDimmer(devOrId) {
   return !!dev && dev.type === 'mr02m' && (detectedModuleTypeCode(dev.id) ?? getModuleTypeCode(dev)) === 15;
 }
 
+function observedNativeSerialText(value) {
+  const raw = String(value).trim();
+  if (!/^(?:[0-9]{1,10}|0[xX][0-9a-fA-F]{1,8})$/.test(raw)) return '—';
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n >= 0xffffffff) return '—';
+  return String(n) + ' (' + scanSerialHex(n) + ')';
+}
+
 function formatLiveDisplay(controlName, rec, devId) {
   if (!rec) return '—';
   if (rec.isError) return '⚠';
   const v = rec.value;
   if (v === '' || v == null) return '—';
+  if (controlName === 'serial') {
+    const device = (_config.devices || []).find((d) => d.id === devId);
+    if (device && ['mr02m', 'dtv', 'ce02m3', 'led'].includes(device.type)) return observedNativeSerialText(v);
+  }
   if (controlName === 'uptime_s') {
     return formatUptimeSeconds(v);
   }
@@ -1531,7 +1547,10 @@ function ingestMonitorTopic(topic, value) {
     return;
   }
   if (meta === 'error') {
-    setLiveValue(deviceId, name, value, value !== '' && value != null);
+    // Serial meta carries an error code, not a serial number. Keep the
+    // observed value so a successful read of the same SN can clear stale.
+    const liveValue = name === 'serial' ? _liveByDevice[deviceId]?.[name]?.value : value;
+    setLiveValue(deviceId, name, liveValue, value !== '' && value != null);
     return;
   }
   if (name === 'module_type' || name === 'connection') return;
@@ -2113,6 +2132,7 @@ function sysVarsForDevice(dev) {
   if (dev.type === 'mr02m') return MR02M_SYS_VARS;
   if (dev.type === 'dtv') return DTV_SYS_VARS;
   if (dev.type === 'ce02m3') return CE02M3_SYS_VARS;
+  if (dev.type === 'led') return LED_SYS_VARS;
   return [];
 }
 
@@ -2344,6 +2364,11 @@ function buildDeviceChannels(dev, container) {
   else if (dev.type === 'ce02m3') buildCE02M3Channels(dev, container);
   else if (dev.type === 'template') buildTemplateChannels(dev, container);
   else if (dev.type === 'carel') buildCarelChannels(dev, container);
+  else if (dev.type === 'led') {
+    const row = mqttChannelWidgetsRow();
+    row.appendChild(buildSysChannelGroup(dev, uiT('Системные'), LED_SYS_VARS, true));
+    container.appendChild(row);
+  }
 }
 
 function ensureAccordionBody(dev) {
@@ -4020,6 +4045,16 @@ async function pollMonitorDevice(deviceId) {
       ingestMonitorTopic(ev.topic, ev.value);
     }
   }
+  // The endpoint returns complete cache snapshots; cleared errors are
+  // omitted. Compare the SN error's presence even when its value is unchanged.
+  const serialTopic = topicPath(deviceId, 'serial');
+  const errorTopic = serialTopic + '/meta/error';
+  if (data.source === 'cache' && _monitorLastVal[errorTopic]
+      && (data.events || []).some((ev) => ev?.topic === serialTopic)
+      && !(data.events || []).some((ev) => ev?.topic === errorTopic && ev.value)) {
+    delete _monitorLastVal[errorTopic];
+    ingestMonitorTopic(errorTopic, '');
+  }
   _monitorPrimed = true;
 }
 
@@ -4069,10 +4104,12 @@ function flushMonitorQueue() {
   if (!el || !_monitorQueue.length) return;
   const frag = document.createDocumentFragment();
   for (const m of _monitorQueue) {
+    const staleSerial = m.topic.endsWith('/controls/serial/meta/error') && !!m.value;
     frag.appendChild(h('div', {'class': 'mqtt-monitor-line'},
       h('span', {'class': 'mqtt-monitor-ts'}, m.ts),
       h('span', {'class': 'mqtt-monitor-topic'}, m.topic),
-      h('span', {'class': 'mqtt-monitor-val'}, m.value),
+      h('span', {'class': 'mqtt-monitor-val' + (staleSerial ? ' mqtt-ch-live-err' : '')},
+        staleSerial ? uiT('Данные устарели') + ' (' + m.value + ')' : m.value),
     ));
   }
   _monitorQueue.length = 0;

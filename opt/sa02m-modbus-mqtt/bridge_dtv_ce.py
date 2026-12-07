@@ -25,8 +25,8 @@ from bridge_serial import (
 
 # The MQTT tab's «Системные» rows for DTV and CE (mqtt.js DTV_SYS_VARS /
 # CE02M3_SYS_VARS). Same input registers and scales as on MR-02m (105/106
-# uptime, 123 VDD, 124 temp), so type/units/default title come from the MR table.
-DTV_CE_SYS_KEYS = ("uptime_s", "mcu_temp", "mcu_vdd")
+# uptime, 123 VDD, 124 temp and 270/271 serial), so type/units/default title come from the MR table.
+DTV_CE_SYS_KEYS = ("uptime_s", "serial", "mcu_temp", "mcu_vdd")
 DTV_CE_SYS_CONTROLS = tuple(
     c for c in MR02M_SYS_CONTROLS if c[0] in DTV_CE_SYS_KEYS)
 
@@ -574,6 +574,8 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
             pass
 
     def _poll_diag(self) -> None:
+        if self._sys_enabled("serial"):
+            self._poll_cyntron_serial()
         for reg, (ch_name, scale, _, _) in [(k, v) for k, v in self.DTV_REGS.items()
                                              if k in (123, 124)]:
             if not self._sys_enabled(ch_name):
@@ -1219,6 +1221,8 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
             self.pub.pub_control(self.device_id, "uptime_s", str(uptime))
 
     def _poll_diag(self) -> None:
+        if self._sys_enabled("serial"):
+            self._poll_cyntron_serial()
         vdd_on = self._sys_enabled("mcu_vdd")
         temp_on = self._sys_enabled("mcu_temp")
         if not (vdd_on or temp_on):

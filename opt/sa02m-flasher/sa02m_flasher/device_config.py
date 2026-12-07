@@ -39,7 +39,7 @@ from .modbus_io import (
     read_holding,
     read_input_regs,
     regs_u32_lo_hi,
-    uint32_from_modbus_reg_pair_be,
+    resolve_web_device_serial,
     write_coil,
     write_multiple,
     write_single,
@@ -330,21 +330,25 @@ def _read_regs(send, slave: int, start: int, count: int, *, input_regs: bool = F
     return parse_regs_be_u16(payload)
 
 
-def _read_live_identity(send, slave: int, fallback: Dict[str, Any]) -> Dict[str, Any]:
+def _read_live_identity(send, slave: int, fallback: Dict[str, Any], *, verify_serial=False) -> Dict[str, Any]:
     signature = ""
-    serial = int(fallback.get("serial") or 0) & 0xFFFFFFFF
+    serial, serial_state = int(fallback.get("serial") or 0) & 0xFFFFFFFF, ""
     app_version = str(fallback.get("app_version") or "—").strip() or "—"
     observed_app_version = None
     bl_version = str(fallback.get("bootloader_version") or "—").strip() or "—"
     type_code = None
+    observed_bl_version = None
 
     pl_sig, err_sig = read_holding(send, slave, REG_SIGNATURE, REG_SIGNATURE_COUNT, 900)
     if not err_sig and pl_sig:
         signature = decode_signature_from_holding_290_payload(pl_sig).strip()
 
-    pl_ser, err_ser = read_holding(send, slave, REG_SERIAL_LO, 2, 900)
-    if not err_ser and pl_ser:
-        serial = uint32_from_modbus_reg_pair_be(pl_ser, 0)
+    if not verify_serial:
+        # Preserve timing of pre-existing write/identity call sites. Display
+        # snapshots take the independently checked path below.
+        pl_ser, err_ser = read_holding(send, slave, REG_SERIAL_LO, 2, 900)
+        if not err_ser and pl_ser:
+            serial = regs_u32_lo_hi(parse_regs_be_u16(pl_ser), 0)
 
     pl_ver, err_ver = read_holding(send, slave, REG_APP_VERSION, REG_APP_VERSION_COUNT, 900)
     if not err_ver and pl_ver and len(pl_ver) == REG_APP_VERSION_COUNT * 2:
@@ -358,6 +362,18 @@ def _read_live_identity(send, slave: int, fallback: Dict[str, Any]) -> Dict[str,
         parsed_bl = decode_bootloader_version_registers_8(pl_bl)
         if parsed_bl:
             bl_version = parsed_bl
+            observed_bl_version = parsed_bl
+
+    if verify_serial:
+        serial, serial_state = 0, "unconfirmed"
+        h = _read_regs(send, slave, REG_SERIAL_LO, 2, timeout_ms=700)
+        bootloader = observed_app_version == "0.0.0.0" and bool(observed_bl_version)
+        if signature and (bootloader or module_profiles.signature_is_known_module_family(signature)
+                          or signature.casefold() == "pi-02m"):
+            i = _read_regs(send, slave, REG_SERIAL_LO, 2, input_regs=True, timeout_ms=550) if not bootloader else []
+            serial, serial_state = resolve_web_device_serial(
+                regs_u32_lo_hi(h, 0), regs_u32_lo_hi(i, 0), bootloader=bootloader,
+            )
 
     regs0 = _read_regs(send, slave, 0, 1, input_regs=True, timeout_ms=500)
     if regs0:
@@ -370,6 +386,7 @@ def _read_live_identity(send, slave: int, fallback: Dict[str, Any]) -> Dict[str,
     return {
         "signature": signature or str(fallback.get("signature") or "").strip(),
         "serial": serial,
+        "serial_state": serial_state,
         "app_version": app_version,
         "observed_app_version": observed_app_version,
         "bootloader_version": bl_version,
@@ -2415,7 +2432,7 @@ def snapshot_for_device(
             payload["snapshot_detail"] = "full"
             payload["active_tab"] = active_tab
             return payload
-        identity = _read_live_identity(send, slave, device)
+        identity = _read_live_identity(send, slave, device, verify_serial=True)
         kind, identity = _resolve_kind(identity, device)
 
         network = _read_network(send, slave, device)
@@ -2427,6 +2444,7 @@ def snapshot_for_device(
             "info": {
                 "address": network["address"],
                 "serial": int(identity["serial"]) & 0xFFFFFFFF,
+                "serial_state": identity.get("serial_state", ""),
                 "signature": identity["signature"] or str(device.get("signature") or ""),
                 "app_version": identity["app_version"],
                 "bootloader_version": identity["bootloader_version"],
@@ -2832,3 +2850,4 @@ def write_allowed_coil(
     finally:
         close_transport()
     return snapshot_for_device(device_path, device, snapshot_detail="full")
+

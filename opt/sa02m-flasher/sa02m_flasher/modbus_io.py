@@ -302,6 +302,26 @@ def serial_reconcile_modbus_regs_with_wb(reg_serial: int, wb_serial: Optional[in
     return rs
 
 
+def resolve_web_device_serial(holding: int, inputs: int = 0, fast: int = 0, *,
+                              bootloader: bool = False) -> tuple[int, str]:
+    """Accept an exact uint32 with independently corroborated APP word order."""
+    def present(v: int) -> bool:
+        return type(v) is int and 0 < v < 0xFFFFFFFF
+
+    if bootloader and present(holding):
+        return (0, "conflict") if present(fast) and fast != holding else (holding, "bootloader")
+    options = {holding, u32_swap_halfwords(holding)} if present(holding) else set()
+    if present(inputs):
+        if inputs not in options or (present(fast) and fast != inputs):
+            return 0, "conflict"
+        return inputs, "input_match"
+    if present(fast):
+        if options and fast not in options:
+            return 0, "conflict"
+        return fast, "fast"
+    return 0, "unconfirmed"
+
+
 def regs_u32_lo_hi(regs: List[int], idx_lo: int) -> int:
     if idx_lo + 1 >= len(regs):
         return 0

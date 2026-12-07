@@ -63,8 +63,10 @@ def _flash_cancel_gate(cancel_evt, on_irreversible: Optional[Callable[[], None]]
 
 def _device_to_dict(dev: scn.DeviceInfo) -> Dict[str, Any]:
     d = asdict(dev)
-    d["serial_hex"] = f"0x{int(dev.serial) & 0xFFFFFFFF:08X}"
-    d["serial_dec"] = str(int(dev.serial) & 0xFFFFFFFF)
+    shown = 0 if dev.serial_state in ("pending", "unconfirmed", "conflict") else dev.serial
+    d["serial"] = shown
+    d["serial_hex"] = scn.format_serial_hex_only(shown)
+    d["serial_dec"] = scn.format_serial_decimal(shown) if shown not in (0, 0xFFFFFFFF) else ""
     if dev.wb_scan_serial is not None:
         d["wb_scan_serial_hex"] = f"0x{int(dev.wb_scan_serial) & 0xFFFFFFFF:08X}"
     return d
@@ -1557,6 +1559,8 @@ def _resolve_flash_route_for_device(
     """
     dev_sig = str(device.get("signature") or "").strip()
     firmware_is_wb = _firmware_file_is_wb(entry)
+    if device.get("serial_state") in ("pending", "unconfirmed", "conflict"):
+        return False, "Серийный номер не подтверждён: повторите чтение устройства."
     if device.get("signature_inferred") or mp.firmware_identity_missing(dev_sig):
         return False, "Требуется опознание семейства устройства по регистру 290."
     is_bl_fw = (entry.kind or "").lower() == "bootloader"
