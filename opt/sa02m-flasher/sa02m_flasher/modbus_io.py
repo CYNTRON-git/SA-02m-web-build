@@ -263,23 +263,6 @@ def u32_swap_halfwords(x: int) -> int:
     return ((x & 0xFFFF) << 16) | (x >> 16)
 
 
-def canonical_serial_u32_from_holding_regs_merge(raw: int) -> int:
-    """
-    После (reg271<<16)|reg270 на некоторых линиях/шлюзах получается «как struct.unpack('>I')» — перепутаны половины.
-    Признак: младшие 16 бит почти нулевые, старшие — основной блок номера → переставить половины.
-    """
-    raw &= 0xFFFFFFFF
-    if raw in (0, 0xFFFFFFFF):
-        return raw
-    lo = raw & 0xFFFF
-    hi = (raw >> 16) & 0xFFFF
-    if lo == 0 or hi == 0:
-        return raw
-    if lo < 0x1000 and hi >= 0x1000:
-        return u32_swap_halfwords(raw)
-    return raw
-
-
 def uint32_from_modbus_reg_pair_be(payload: bytes, offset: int = 0) -> int:
     """
     uint32 из двух подряд holding/input регистров в поле *данных* ответа 0x03/0x04 (без byte_count):
@@ -288,7 +271,7 @@ def uint32_from_modbus_reg_pair_be(payload: bytes, offset: int = 0) -> int:
 
     Нельзя делать struct.unpack('>I', payload[offset:offset+4]): это интерпретация как один 32-бит BE,
     что переставляет половины относительно пары регистров Modbus (даёт, например, 0xAF690005 вместо 0x0005AF69).
-    Дополнительно: canonical_serial_u32_from_holding_regs_merge — для типичной ошибки порядка половин.
+    Порядок слов задаётся картой регистров, а не величиной номера.
     """
     if payload is None or len(payload) < offset + 4:
         return 0
@@ -298,8 +281,7 @@ def uint32_from_modbus_reg_pair_be(payload: bytes, offset: int = 0) -> int:
     p3 = payload[offset + 3]
     reg0 = (p0 << 8) | p1
     reg1 = (p2 << 8) | p3
-    merged = ((reg1 & 0xFFFF) << 16) | (reg0 & 0xFFFF)
-    return canonical_serial_u32_from_holding_regs_merge(merged)
+    return (reg1 << 16) | reg0
 
 
 def serial_reconcile_modbus_regs_with_wb(reg_serial: int, wb_serial: Optional[int]) -> int:

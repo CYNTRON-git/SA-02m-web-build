@@ -66,13 +66,13 @@ class TestRtuDefaultsAreToday(unittest.TestCase):
         with self.assertRaises(ValueError):
             bridge_bus.device_bus({"id": "x", "baudrate": "fast"})
 
-    def test_rtu_entries_are_never_refused_by_the_validator(self):
+    def test_distinct_rtu_entries_are_accepted_by_the_validator(self):
         # A Modbus-only list still validates. HDLC mixed onto one of these
         # ports is a separate reason (mixed_framing), not a blanket refusal.
         devs = [{"id": "a", "type": "mr02m", "port": "/dev/COM1"},
                 {"id": "b", "type": "led", "address": 0},
                 {"id": "c", "type": "carel", "port": "/dev/COM3"},
-                {"id": "d", "type": "dtv", "transport": "rtu", "host": "x"}]
+                {"id": "d", "type": "dtv", "transport": "rtu", "address": 2, "host": "x"}]
         self.assertEqual(bridge_bus.validate_devices(devs), [])
 
 
@@ -185,7 +185,7 @@ class TestTcpRefused(unittest.TestCase):
                 self.assertEqual(_reason(entry), want)
 
     def test_every_reason_code_is_exercised(self):
-        seen = {w for w, _ in self.CASES} | {"tcp_endpoint_limit", "mixed_framing"}
+        seen = {w for w, _ in self.CASES} | {"tcp_endpoint_limit", "mixed_framing", "duplicate_modbus_address"}
         self.assertEqual(seen, set(bridge_bus.REASONS))
 
     def test_address_absent_is_unit_1(self):

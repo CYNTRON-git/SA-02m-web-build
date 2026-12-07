@@ -603,7 +603,9 @@ class FastModbusEventPortManager:
             self._last_poll_answered = True
             self._mark_slaves_empty(frame[3], frame[4])
             return False, []
-        if not frame[3] <= slave_id <= 247:
+        if not frame[3] <= slave_id <= 247 or slave_id not in self._devices:
+            # A foreign DATA/END is not an observation of our device. In
+            # particular, do not put its address/flag into the next poll ACK.
             return False, []
         if buf[2] == 0x12:
             # No events: [slave][0x46][0x12][flag][CRC_L][CRC_H] = 6 bytes

@@ -1178,6 +1178,11 @@ def _run_bootloader_flash_session(
     Одна сессия: перевод из приложения (при необходимости) → один COM на скорости загрузчика
     → wait на том же ser (MR) → второй prime при duplicate+fast → FlasherProtocol → прошивка.
     """
+    if duplicate_on_line and (is_wb_firmware or not use_fast_modbus):
+        # The WB firmware path is address-only (including reset/data). Do
+        # not send a frame that could act on multiple slaves at once.
+        return ("Обновление по общему адресу заблокировано: выберите "
+                "изолированное устройство с уникальным Modbus-адресом.")
     application_identity = None
     entered: Dict[str, Any] = {}
     entered_by_us = False
@@ -1627,7 +1632,7 @@ def run_flash_job(job: Job, ctx: Dict[str, Any], cfg: FlasherConfig, repo: Firmw
             use_fast = _resolve_use_fast_modbus(
                 use_fast, duplicate_on_line=dup, is_wb_firmware=is_wb
             )
-            if dup and not bool(params.get("use_fast_modbus")):
+            if dup and use_fast and not bool(params.get("use_fast_modbus")):
                 log_cb(
                     "Быстрый Modbus (0xFD 0x46): включён автоматически — на линии несколько устройств с одним Modbus-адресом.",
                     "info",
@@ -1776,7 +1781,7 @@ def run_flash_batch_job(job: Job, ctx: Dict[str, Any], cfg: FlasherConfig, repo:
                     duplicate_on_line=dup,
                     is_wb_firmware=is_wb,
                 )
-                if dup and not use_fast_requested:
+                if dup and use_fast and not use_fast_requested:
                     log_cb(
                         "Быстрый Modbus (0xFD 0x46): включён автоматически — на линии несколько устройств с одним Modbus-адресом.",
                         "info",

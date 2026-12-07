@@ -75,7 +75,7 @@ REASONS = (
     "timeout_invalid",
     "serial_keys_on_tcp",
     "tcp_endpoint_limit",
-    "mixed_framing",
+    "mixed_framing", "duplicate_modbus_address",
 )
 
 # Strict dotted-decimal: four 0..255 octets, no leading zeros, ASCII digits
@@ -324,7 +324,7 @@ def device_bus(cfg: dict) -> BusSpec:
 def validate_devices(devices) -> list:
     """[{"index", "id", "reason"}] for every entry the bridge would refuse.
 
-    A Modbus-only list still validates clean. A SPODES entry is judged on
+    A Modbus endpoint + unit is owned by one device row. A SPODES entry is judged on
     its own rules, and a COM port that carries both HDLC and Modbus refuses
     every entry on that port (other ports are left alone). Wrapper sockets,
     transparent HDLC gateways, Modbus TCP and raw RTU-over-TCP share the
@@ -383,7 +383,34 @@ def validate_devices(devices) -> list:
         if "hdlc" in info["kinds"] and "modbus" in info["kinds"]:
             for index, dev_id in info["rows"]:
                 out.append({"index": index, "id": dev_id, "reason": "mixed_framing"})
-    return out
+    # FC responses and Fast Events have no serial identity in the reply.
+    # Refuse *all* competing rows; electing first/last silently routes I/O
+    # to the wrong MQTT device. Group a physical UART independently of baud.
+    refused_indices = {entry["index"] for entry in out}
+    bindings = {}
+    for index, cfg in enumerate(devices or []):
+        if index in refused_indices or not isinstance(cfg, dict):
+            continue
+        try:
+            bus = device_bus(cfg)
+            if bus.transport not in (TRANSPORT_RTU, TRANSPORT_RTU_TCP, TRANSPORT_TCP):
+                continue
+            unit = int(cfg.get("address", 1))
+            if not 1 <= unit <= (255 if bus.transport == TRANSPORT_TCP else 247):
+                continue
+            route = (TRANSPORT_RTU, bus.port) if bus.transport == TRANSPORT_RTU else (
+                bus.transport, bus.host, bus.tcp_port)
+            bindings.setdefault((route, unit), []).append((index, cfg.get("id")))
+        except (ValueError, TypeError, OverflowError):
+            # Rejecting invalid transport/constructor arguments is handled
+            # by the existing validation; this pass only detects conflicts.
+            continue
+    for rows in bindings.values():
+        if len(rows) > 1:
+            for index, dev_id in rows:
+                out.append({"index": index, "id": dev_id,
+                            "reason": "duplicate_modbus_address"})
+    return sorted(out, key=lambda entry: entry["index"])
 
 
 def capabilities() -> dict:
