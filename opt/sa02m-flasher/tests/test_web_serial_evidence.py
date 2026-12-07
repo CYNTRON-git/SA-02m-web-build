@@ -142,3 +142,28 @@ def test_network_write_does_not_begin_if_selected_card_changed(monkeypatch):
         device_config.apply_network_settings("fixture", {"address": 11, "signature":"CE02M3",
             "config_expected_serial": sn+1}, {"address": 11, "baudrate": 115200, "stopbits": 1})
     write.assert_not_called()
+
+
+@pytest.mark.parametrize("empty_h", [0, 0xFFFFFFFF])
+def test_blank_bootloader_h_never_promotes_old_fast_observation(monkeypatch, empty_h):
+    sn = 235596385
+    io(monkeypatch, "CE02M3", empty_h, boot=True)
+    item = scanner.scan_address("fixture", 11, [(115200, "N", 1)], wb_serial_hint=sn, wb_scan_row_serial=sn)
+    row = _device_to_dict(item)
+    assert row["serial"] == 0 and row["serial_state"] == "unconfirmed"
+    assert row["wb_scan_serial"] == sn and row["serial_hex"] == "—"
+    from types import SimpleNamespace
+    from sa02m_flasher.runner import _resolve_flash_route_for_device
+    assert _resolve_flash_route_for_device(row, SimpleNamespace(file="unused.fw"))[1]
+
+
+@pytest.mark.parametrize("h,i,fast,state,shown", [
+    (235596385, 0, 235596385, "bootloader", 235596385),
+    (235596385, 0, 0, "bootloader", 235596385),
+    (235596385, 0, 235596386, "conflict", 0),
+    (0, 235596385, 235596385, "unconfirmed", 0),
+    (0xFFFFFFFF, 235596385, 235596385, "unconfirmed", 0),
+])
+def test_bootloader_identity_uses_only_fresh_h_with_optional_fast_veto(h, i, fast, state, shown):
+    from sa02m_flasher.modbus_io import resolve_web_device_serial
+    assert resolve_web_device_serial(h, i, fast, bootloader=True) == (shown, state)

@@ -308,7 +308,11 @@ def resolve_web_device_serial(holding: int, inputs: int = 0, fast: int = 0, *,
     def present(v: int) -> bool:
         return type(v) is int and 0 < v < 0xFFFFFFFF
 
-    if bootloader and present(holding):
+    if bootloader:
+        # Only a fresh valid BL H270 identifies this responder; an earlier
+        # scan observation must not rescue erased/unread identity for routing.
+        if not present(holding):
+            return 0, "unconfirmed"
         return (0, "conflict") if present(fast) and fast != holding else (holding, "bootloader")
     options = {holding, u32_swap_halfwords(holding)} if present(holding) else set()
     if present(inputs):
