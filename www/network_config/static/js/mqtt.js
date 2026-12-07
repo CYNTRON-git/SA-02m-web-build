@@ -2957,7 +2957,8 @@ function refreshScanAddAll() {
     const sel = tr && tr.querySelector('select');
     return !!(sel && sel.value);
   };
-  const newCount = view.devices.filter((d, i) => !already(d) && typed(i)).length;
+  const blocked = (d) => view.blocked.has(Number(d.addr));
+  const newCount = view.devices.filter((d, i) => !blocked(d) && !already(d) && typed(i)).length;
   if (newCount <= 0) {
     if (view.addAllBtn) view.addAllBtn.remove();
     view.addAllBtn = null;
@@ -2969,7 +2970,7 @@ function refreshScanAddAll() {
     addAllBtn.onclick = () => {
       const rows = view.tbody.querySelectorAll('tr');
       view.devices.forEach((d, i) => {
-        if (already(d)) return;
+        if (blocked(d) || already(d)) return;
         const tr = rows[i];
         if (!tr) return;
         const sel = tr.querySelector('select');
@@ -3004,16 +3005,36 @@ function beginScanResults(target) {
   table.appendChild(tbody);
   el.appendChild(table);
   _scanView = {
-    el, tbody, target, seen: new Set(), devices: [], addAllBtn: null,
+    el, tbody, target, seen: new Set(), blocked: new Set(), devices: [], addAllBtn: null,
   };
   return _scanView;
+}
+
+function showScanAddressConflicts(conflicts) {
+  const view = _scanView;
+  if (!view || !Array.isArray(conflicts)) return;
+  const lines = [];
+  for (const item of conflicts) {
+    if (!item || !Number.isInteger(item.addr) || item.addr < 1 || item.addr > 247
+        || !Array.isArray(item.serials)) continue;
+    const serials = [...new Set(item.serials.filter(
+      (sn) => Number.isInteger(sn) && sn >= 0 && sn <= 0xffffffff))];
+    if (serials.length < 2) continue;
+    view.blocked.add(item.addr);
+    lines.push(h('li', {}, String(item.addr) + ': '
+      + serials.map((sn) => '0x' + sn.toString(16).toUpperCase().padStart(8, '0')).join(', ')));
+  }
+  if (!lines.length) return;
+  view.el.appendChild(h('div', {'role': 'alert'},
+    h('p', {}, uiT('Конфликт адресов Modbus. Эти адреса не опрашиваются и не добавляются.')),
+    h('ul', {}, ...lines)));
 }
 
 function appendScanDevice(dev) {
   const view = _scanView;
   if (!view || !dev) return;
   const addr = Number(dev.addr);
-  if (!Number.isInteger(addr) || view.seen.has(addr)) return;
+  if (!Number.isInteger(addr) || view.seen.has(addr) || view.blocked.has(addr)) return;
   view.seen.add(addr);
   view.devices.push(dev);
   const target = view.target;
@@ -3059,7 +3080,7 @@ function appendScanDevice(dev) {
         addBtn = h('button', {'class': 'btn btn-primary btn-sm'}, uiT('+ Добавить'));
         addBtn.disabled = !typeSelect.value;
         addBtn.onclick = () => {
-          if (!typeSelect.value) return;
+          if (!typeSelect.value || view.blocked.has(addr)) return;
           addDeviceFromScan(dev, typeSelect.value, nameInput.value, port, baud, gateway ? target : null);
           addBtn.replaceWith(scanListedCheck());
           refreshScanAddAll();
@@ -3208,19 +3229,26 @@ async function runScan() {
   const finishBar = () => { if (alive()) setScanProgress(100, true); };
 
   try {
+    // Address-conflict information is terminal. Do not make a fast row
+    // actionable until that information has been applied.
+    const fastDevices = new Map();
     const fast = await postScanPhase(
-      Object.assign({}, base, {phase: 'fast'}), ac.signal, onDevice, onProgress);
+      Object.assign({}, base, {phase: 'fast'}), ac.signal,
+      (dev) => { if (dev) fastDevices.set(Number(dev.addr), dev); }, onProgress);
     if (!alive()) return;
     if (fast.error) {
       showError(fast.error);
       finishBar();
       return;
     }
-    const fastStatus = fast.done && fast.done.fast_scan && fast.done.fast_scan.status;
+    const fastReport = fast.done && fast.done.fast_scan;
+    const fastStatus = fastReport && fastReport.status;
+    showScanAddressConflicts(fastReport && fastReport.address_conflicts);
     if ((fast.done && fast.done.cancelled) || fastStatus === 'cancelled') {
       setScanStatus(uiT('Сканирование отменено'), false);
       return;
     }
+    fastDevices.forEach(onDevice);
     const fastWarning = fastStatus === 'timeout'
       ? uiT('Быстрый поиск: нет ответа.')
       : fastStatus === 'partial' ? uiT('Быстрый поиск завершён не полностью.') : '';
@@ -3229,7 +3257,7 @@ async function runScan() {
     setScanProgress(SCAN_FAST_PCT, true);
     _scanStdProgress = true;
     setScanStatus(uiT('Обычный опрос…'), true);
-    const known = _scanView ? Array.from(_scanView.seen) : [];
+    const known = _scanView ? [...new Set([..._scanView.seen, ..._scanView.blocked])] : [];
     const windows = scanAddrWindows(range);
     for (let wi = 0; wi < windows.length; wi++) {
       const win = windows[wi];
@@ -3264,6 +3292,10 @@ async function runScan() {
     finishBar();
     const n = _scanView ? _scanView.devices.length : 0;
     if (n === 0) {
+      if (_scanView && _scanView.blocked.size > 0) {
+        finishStatus(uiT('Нет устройств с уникальными адресами для добавления.'));
+        return;
+      }
       finishStatus(via === 'gateway'
         ? uiT('Устройства не найдены. Проверьте IP шлюза, TCP-порт и линию RS-485.')
         : 'Устройства не найдены. Проверьте порт, скорость и подключение.');

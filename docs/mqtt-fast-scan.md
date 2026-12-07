@@ -23,9 +23,13 @@ interruption is tested separately.
 A diagnostic caller may supply `"phase":"fast","fast_profile":"legacy"` to
 the same authenticated POST endpoint to run a separate, bounded `0x60`
 session. It is not started automatically and no NEXT switches function
-codes. This adds no Fast write commands. Results in the UI are still keyed
-by RTU address; resolving colliding addresses by serial and validating a
-physical mixed line are separate work. Gateway clients at low UART rates
-should provide their actual `baudrate` for the fast receive window.
+codes. This adds no Fast write commands. Multiple distinct serials at one RTU address appear in
+`fast_scan.address_conflicts` as `{addr, serials}`. The scanner skips those
+addresses for identification and standard fallback. The web UI displays
+the serials in hexadecimal and excludes these addresses from Add and Add All.
+It neither readdresses devices nor modifies already configured pollers.
+Conflict detection covers only devices that gave a valid FOUND in this
+session; a physical mixed line is not yet validated. Gateway clients at low
+UART rates should provide the actual `baudrate` for the fast receive window.
 
 Reference: [Wiren Board scan order and END frame](https://github.com/wirenboard/wb-modbus-ext-scanner/blob/main/docs/protocol.en.md#scan-order).

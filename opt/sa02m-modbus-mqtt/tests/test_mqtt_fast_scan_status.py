@@ -100,6 +100,28 @@ class FastScanTest(unittest.TestCase):
                 self.assertEqual(result["fast_scan"]["reason"], reason)
                 self.assertEqual(result["devices"], [{"addr": 12}])
 
+    def test_duplicate_address_keeps_serials_but_never_probes_or_emits_address(self):
+        def hit(sn, addr):
+            return frame(0x46, 3, sn.to_bytes(4, "big") + bytes([addr]))
+
+        for terminal in ([frame(0x46, 4)], [b"\xfd\x46"]):
+            with self.subTest(terminal=terminal):
+                wire = Wire([[hit(0x0001FF37, 12)], [hit(0xffffffff, 12)],
+                             [hit(5, 15)], terminal])
+                events = []
+                with mock.patch.object(scan, "RtuTcpLink", return_value=wire), \
+                        mock.patch.object(scan, "_scan_row", side_effect=lambda _, addr, **kw: {"addr": addr}) as identify, \
+                        mock.patch.object(scan, "gateway_std_scan") as std, \
+                        mock.patch.object(scan.time, "sleep"):
+                    result = scan._scan_gateway("192.0.2.1", 4001, 32, emit=events.append)
+                identify.assert_called_once()
+                self.assertEqual(identify.call_args.args[1], 15)
+                self.assertEqual(std.call_args.kwargs["skip"], {12, 15})
+                self.assertEqual(result["fast_scan"]["address_conflicts"],
+                                 [{"addr": 12, "serials": [0x0001FF37, 0xffffffff]}])
+                self.assertEqual(result["devices"], [{"addr": 15}])
+                self.assertEqual(events, [{"event": "device", "device": {"addr": 15}, "phase": "fast"}])
+
     def test_cancellation_stops_requests(self):
         wire = Wire([[b""]], cancel=True)
         result = self.gateway(wire)

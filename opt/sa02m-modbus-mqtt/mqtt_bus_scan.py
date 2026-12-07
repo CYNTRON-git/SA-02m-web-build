@@ -912,19 +912,25 @@ def _fast_then_standard(ser, max_addr, *, phase, known, baudrate, stopbits,
     seen = set(known)
     devices = []
     if phase in ("all", "fast"):
-        announced = set()
         hits = fast_scan_fmb(ser, profile=fast_profile, summary=fast_result,
                              baudrate=baudrate if fast_baudrate is None else fast_baudrate)
+        by_addr = {}
         for item in hits:
+            addr, sn = item["addr"], item["serial"]
+            by_addr.setdefault(addr, set()).add(sn)
+        conflicts = [{"addr": addr, "serials": sorted(serials)}
+                     for addr, serials in sorted(by_addr.items()) if len(serials) > 1]
+        if conflicts:
+            # Never identify a conflicting slave by RTU address. Carry the
+            # exclusion into every ordinary sweep (including the COM 8N2 pass).
+            seen.update(item["addr"] for item in conflicts)
+            if fast_result is not None:
+                fast_result["address_conflicts"] = conflicts
+        for addr in by_addr:
             if _cancelled:
                 break
-            try:
-                addr = int(item.get("addr", 0))
-            except (TypeError, ValueError, AttributeError):
+            if addr in seen:
                 continue
-            if addr in seen or addr in announced or not 1 <= addr <= 247:
-                continue
-            announced.add(addr)
             _remember_row(
                 ser, addr, baudrate=baudrate, stopbits=stopbits, seen=seen,
                 devices=devices, emit=emit, phase_name="fast", fast_hit=True)
