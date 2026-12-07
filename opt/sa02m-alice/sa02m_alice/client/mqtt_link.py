@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any, Callable, Iterable, Optional, Tuple
+from typing import Any, Callable, Iterable, Optional, Set, Tuple
 
 from .reload_watch import RetainedGrace
 
@@ -128,6 +128,11 @@ class MqttLink:
         # pass yet, the main thread's initial pass is still to come».
         self._pass_ran = False
         self._resubscribes = 0
+        # The catalogue delta must not use a freshly recomputed roster as its
+        # OLD snapshot. Keep only managed topics whose enqueue paho accepted
+        # in one live epoch. This is not a broker SUBACK or an assertion about
+        # ad-hoc auto-provisioning (those use the public pass-through methods).
+        self._managed_topics: Set[str] = set()
 
     # -- lifecycle (main thread) ----------------------------------------------
     def connect(self) -> "MqttLink":
@@ -153,6 +158,8 @@ class MqttLink:
         exits on its own state instead of waiting out a select timeout."""
         client, self._client = self._client, None
         self._connected.clear()
+        with self._lock:
+            self._managed_topics.clear()
         if client is None:
             return
         for step in (client.disconnect, client.loop_stop):
@@ -198,11 +205,39 @@ class MqttLink:
             accepted, total, _retry = self._pass()
         return accepted
 
+    def managed_topics(self) -> Set[str]:
+        with self._lock:
+            return set(self._managed_topics)
+
+    def desired_topics(self) -> Set[str]:
+        return set(self._topics())
+
+    def _managed_request(self, topic: str, *, enabled: bool, qos: int = 1) -> Any:
+        with self._lock:
+            epoch = self._connacks
+            live = self._connected.is_set()
+            peer = self._client
+        result = peer.subscribe(topic, qos=qos) if enabled else peer.unsubscribe(topic)
+        with self._lock:
+            if (live and self._connected.is_set() and epoch == self._connacks
+                    and peer is self._client and _rc_value(result[0]) == 0):
+                if enabled:
+                    self._managed_topics.add(topic)
+                else:
+                    self._managed_topics.discard(topic)
+        return result
+
+    def subscribe_managed(self, topic: str, qos: int = 1) -> Any:
+        return self._managed_request(topic, enabled=True, qos=qos)
+
+    def unsubscribe_managed(self, topic: str) -> Any:
+        return self._managed_request(topic, enabled=False)
+
     def _pass(self) -> Tuple[int, int, bool]:
         with self._lock:
             start_n = self._connacks
             start_up = self._connected.is_set()
-        topics = sorted(set(self._topics()))
+        topics = sorted(self.desired_topics())
         accepted = 0
         if topics:
             # ARM BEFORE SUBSCRIBE — the broker can deliver the retained burst
@@ -210,7 +245,7 @@ class MqttLink:
             self._grace.arm(topics, self._grace_s)
             for topic in topics:
                 try:
-                    rc, _mid = self._client.subscribe(topic, qos=1)
+                    rc, _mid = self.subscribe_managed(topic, qos=1)
                 except Exception as exc:
                     self._log.error("MQTT subscribe failed for %s: %s", topic, exc)
                     continue
@@ -230,7 +265,7 @@ class MqttLink:
         return accepted, len(topics), retry
 
     def subscribe(self, topic: str, qos: int = 1) -> Any:
-        """Pass-through for apply_reload and the auto-provision extra."""
+        """Pass-through for auto-provision's separate discovery subscriptions."""
         return self._client.subscribe(topic, qos=qos)
 
     def unsubscribe(self, topic: str) -> Any:
@@ -258,7 +293,13 @@ class MqttLink:
             if _rc_value(rc) != 0:
                 self._log.warning("MQTT CONNACK refused (rc=%s) by %s:%d", rc, self._host, self._port)
                 return
+            if isinstance(flags, dict):
+                session_present = flags.get("session present", 0)
+            else:
+                session_present = getattr(flags, "session_present", 0)
             with self._lock:
+                if not session_present:
+                    self._managed_topics.clear()
                 self._connacks += 1
                 n = self._connacks
                 self._connected.set()
@@ -269,10 +310,6 @@ class MqttLink:
             count = self.subscribe_all()
             with self._lock:
                 self._resubscribes += 1
-            if isinstance(flags, dict):
-                session_present = flags.get("session present", 0)
-            else:
-                session_present = getattr(flags, "session_present", 0)
             self._log.info(
                 "MQTT reconnected (#%d, session_present=%s): resubscribed %d topics",
                 n, int(bool(session_present)), count,

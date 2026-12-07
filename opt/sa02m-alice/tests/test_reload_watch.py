@@ -248,6 +248,58 @@ class TestRetainedGrace(unittest.TestCase):
 
 
 class TestApplyReload(_DevicesFileCase):
+    def test_bridge_only_owner_change_diffs_the_previous_managed_subscriptions(self):
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from sa02m_alice.client.mqtt_link import MqttLink
+        from sa02m_alice.config import bridge_families, topics
+        from .fake_paho import FakePahoClient
+
+        nested = "/devices/floor/kitchen/controls/temperature"
+        nested_error = "/devices/floor/kitchen/meta/error"
+        keep = "/devices/+/meta/driver"
+        transient = "/devices/discovery/controls/#"
+        bridge = Path(self.tmpdir) / "bridge.yaml"
+        index = Path(self.tmpdir) / "family-evidence.json"
+        parent = {"id":"floor", "type":"template", "port":"/dev/COM2", "address":3}
+        child = {"id":"floor/kitchen", "type":"led", "port":"/dev/COM2", "address":4}
+        bridge.write_text(json.dumps({"devices":[parent]}))
+        self.write(_doc([nested]))
+        saved_doc = Path(self.path).read_bytes()
+        with patch.object(topics, "YAML_CANDIDATES", (bridge,)), patch.object(bridge_families, "INDEX", index):
+            registry = DeviceRegistry()
+            grace = RetainedGrace()
+            broker = FakePahoClient()
+            link = MqttLink("fixture.invalid", 1883,
+                            topics=lambda: registry.subscribe_topics() | {keep}, grace=grace,
+                            grace_s=5, on_message=lambda *_: None, client_factory=lambda _: broker).connect()
+            self.addCleanup(link.close)
+            broker.accept()
+            link.subscribe_all()
+            self.assertNotIn(nested_error, {t for t, _ in broker.subscribed})
+            link.subscribe(transient, qos=1)  # discovery has its own lifecycle
+
+            bridge.write_text(json.dumps({"devices":[parent, child]}))
+            self.assertEqual(Path(self.path).read_bytes(), saved_doc)
+            self.assertIn(nested_error, registry.subscribe_topics())
+            observations = []
+            broker.on_subscribe_hook = lambda topic: observations.append((topic, grace.suppress(topic)))
+            added, removed = apply_reload(registry, link, grace, window_s=5, log=self.log)
+            self.assertEqual((added, removed), ({nested_error}, set()))
+            self.assertEqual(observations, [(nested_error, True)])
+            self.assertIn((nested_error, 1), broker.subscribed)
+            self.assertEqual(broker.unsubscribed, [])
+            self.assertEqual(apply_reload(registry, link, grace, window_s=5, log=self.log),
+                             (set(), set()))
+
+            bridge.write_text(json.dumps({"devices":[parent]}))
+            self.assertEqual(apply_reload(registry, link, grace, window_s=5, log=self.log),
+                             (set(), {nested_error}))
+            self.assertEqual(broker.unsubscribed, [nested_error])
+            self.assertNotIn(keep, broker.unsubscribed)
+            self.assertNotIn(transient, broker.unsubscribed)
+
     def test_topic_diff_subscribes_added_unsubscribes_removed(self):
         self.write(_doc([TOPIC_A]))
         registry = DeviceRegistry()

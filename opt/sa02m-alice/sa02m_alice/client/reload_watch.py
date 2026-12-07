@@ -184,7 +184,10 @@ def apply_reload(
     the document could not be loaded. `mqtt` is duck-typed (subscribe /
     unsubscribe) so tests can pass a fake.
     """
-    old: Set[str] = set(registry.subscribe_topics())
+    managed = callable(getattr(type(mqtt), "managed_topics", None))
+    # A bridge-only change can alter the registry's desired topics BEFORE
+    # reload(). Compare to the real link's prior managed subscriptions.
+    old: Set[str] = mqtt.managed_topics() if managed else set(registry.subscribe_topics())
     try:
         registry.reload()
     except Exception as exc:
@@ -195,13 +198,17 @@ def apply_reload(
         log.error("device document reload failed, keeping the previous set: %s", exc)
         return set(), set()
 
-    new: Set[str] = set(registry.subscribe_topics())
+    new: Set[str] = mqtt.desired_topics() if managed else set(registry.subscribe_topics())
+    subscribe = mqtt.subscribe_managed if managed else mqtt.subscribe
+    unsubscribe = mqtt.unsubscribe_managed if managed else mqtt.unsubscribe
     added = new - old
     removed = old - new
 
     for topic in sorted(removed):  # sorted() for deterministic assertions only
         try:
-            mqtt.unsubscribe(topic)
+            result = unsubscribe(topic)
+            if managed and result[0] != 0:
+                log.warning("MQTT unsubscribe refused for %s (rc=%s)", topic, result[0])
         except Exception as exc:
             log.error("unsubscribe failed for %s: %s", topic, exc)
 
@@ -212,7 +219,9 @@ def apply_reload(
         grace.arm(added, window_s)
         for topic in sorted(added):
             try:
-                mqtt.subscribe(topic, qos=1)
+                result = subscribe(topic, qos=1)
+                if managed and result[0] != 0:
+                    log.warning("MQTT subscribe refused for %s (rc=%s)", topic, result[0])
             except Exception as exc:
                 log.error("subscribe failed for %s: %s", topic, exc)
 
