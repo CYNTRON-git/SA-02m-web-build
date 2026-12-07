@@ -158,5 +158,53 @@ class BridgeCommandAdmissionTests(unittest.TestCase):
                 self.assertEqual(reader.reason(POWER), "not_admitted")
 
 
+    def test_confirmed_nested_owner_is_offline_only_at_its_own_metadata_topic(self):
+        nested = "/devices/floor/kitchen/controls/power"
+        parent = "/devices/floor/controls/power"
+        exact_down = "/devices/floor/kitchen/meta/error"
+        parent_down = "/devices/floor/meta/error"
+        self.config(row("floor/kitchen", "led", 1), row("floor", "template", 2))
+        guard = inventory.led_readonly_source()
+        self.assertEqual(guard.reason("/devices/floor/kitchen/controls/ocp_r"), "read_only")
+        self.assertEqual(guard.reason("/devices/floor/controls/ocp_r"), "")
+        registry = DeviceRegistry({"devices":[device("lamp", nested), device("parent", parent)]},
+                                  profile=constants.CATALOGUE_PROFILE)
+        publish = Mock(return_value=True)
+        engine = Engine(registry, AidStore(str(self.root / "aids.json")), publish)
+        engine.rebuild()
+        binding = next(spec for spec in engine.specs if spec.device_id == "lamp").services[0].bindings[0]
+        self.assertIn(exact_down, registry.subscribe_topics())
+        self.assertEqual(engine.devices_for(exact_down), {"lamp"})
+        self.assertEqual(engine.devices_for(parent_down), {"parent"})
+        for topic in (nested, parent):
+            engine.note_mqtt(topic, "1", False)
+        engine.note_mqtt(exact_down, "r", False)
+        self.assertEqual(registry.apply_actions(action("lamp"))[1], [])
+        self.assertEqual(registry.apply_actions(action("parent"))[1], [(parent + "/on", "0")])
+        with self.assertLogs("sa02m_homekit.engine", "WARNING"), self.assertRaises(WriteRefused):
+            engine.write("lamp", binding, False)
+        publish.assert_not_called()
+        engine.note_mqtt(exact_down, "", False)
+        engine.note_mqtt(parent_down, "r", False)
+        engine.write("lamp", binding, False)
+        publish.assert_called_once_with(nested + "/on", "0")
+        self.assertEqual(registry.apply_actions(action("parent"))[1], [])
+
+    def test_owner_is_not_guessed_from_unknown_or_canonical_looking_nested_path(self):
+        self.config(row("floor", "template", 2), row("led-COM2-19", "template", 3))
+        outside = "/devices/floor/led-COM2-19/controls/power"
+        registry = DeviceRegistry({"devices":[device("manual", outside)]})
+        self.assertIsNone(registry.mqtt_owner(outside))
+        self.assertEqual(registry.mqtt_owner("/devices/led-COM2-19/controls/power"), "led-COM2-19")
+        self.assertEqual(inventory.led_readonly_source().reason("/devices/led-COM2-19/controls/ocp_r"), "")
+        registry.note_mqtt(outside, "1")
+        registry.note_mqtt("/devices/floor/meta/error", "r")
+        self.assertEqual(registry.apply_actions(action("manual"))[1], [(outside + "/on", "0")])
+        self.source.write_text("devices: [{id: floor/kitchen, type: template, type: led}]")
+        uncertain = inventory.led_readonly_source()
+        self.assertIsNone(uncertain.owner("/devices/floor/kitchen/controls/power"))
+        self.assertEqual(uncertain.reason("/devices/floor/kitchen/controls/ocp_r"), "read_only")
+
+
 if __name__ == "__main__":
     unittest.main()

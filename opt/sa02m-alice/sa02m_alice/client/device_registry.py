@@ -11,6 +11,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 from ..common import constants as C
 from ..common.config_store import load_devices
 from ..config import ahu_status, device_types, inventory, models, scene_devices, topics
+from ..config.bridge_roster import bridge_topic_owner
 from . import converters, capability_values
 
 log = logging.getLogger("sa02m_alice.registry")
@@ -65,8 +66,12 @@ def _mqtt_device_id(topic: str) -> Optional[str]:
     return mid or None
 
 
-def _device_meta_error_id(topic: str) -> Optional[str]:
+def _device_meta_error_id(topic: str, owner_of=None) -> Optional[str]:
     """`/devices/<id>/meta/error` → `<id>`. Control-level `/meta/error` is not this."""
+    if owner_of is not None and topic.endswith(_CONTROL_ERROR_SUFFIX):
+        owner = owner_of(topic)
+        if owner and topic == _DEVICES_PREFIX + owner + _CONTROL_ERROR_SUFFIX:
+            return owner
     parts = topic.split("/")
     if (
         len(parts) == 5
@@ -91,13 +96,13 @@ def _control_error_target(topic: str) -> Optional[str]:
     return base
 
 
-def is_availability_topic(topic: str) -> bool:
+def is_availability_topic(topic: str, owner_of=None) -> bool:
     """True for the poller flags that can change a device's reachability:
     `/devices/<id>/meta/error` (slave offline) or `<control>/meta/error`
     (channel dead). Only these can move a `query_devices()` answer between
     reachable and DEVICE_UNREACHABLE, so only these earn a sweep."""
     return (
-        _device_meta_error_id(topic) is not None
+        _device_meta_error_id(topic, owner_of) is not None
         or _control_error_target(topic) is not None
     )
 
@@ -113,13 +118,13 @@ def _unreachable_stub(did: str) -> Dict[str, Any]:
     }
 
 
-def _availability_topics_for(control_topic: str) -> Set[str]:
+def _availability_topics_for(control_topic: str, owner_of=_mqtt_device_id) -> Set[str]:
     """Poller availability topics that decide whether `control_topic` is live."""
     extra: Set[str] = set()
     if not control_topic:
         return extra
     extra.add(control_topic.rstrip("/") + _CONTROL_ERROR_SUFFIX)
-    mid = _mqtt_device_id(control_topic)
+    mid = owner_of(control_topic)
     if mid:
         extra.add("%s%s/meta/error" % (_DEVICES_PREFIX, mid))
         if "-COM" in mid:
@@ -131,7 +136,7 @@ def _availability_topics_for(control_topic: str) -> Set[str]:
     return extra
 
 
-def _onboard_controller_topic(topic: str, controller_id: str) -> bool:
+def _onboard_controller_topic(topic: str, controller_id: str, owner_of=_mqtt_device_id) -> bool:
     """True for the board's own telemetry (`/devices/<controller-id>/…`).
 
     Not a Modbus slave: there is no poller `/meta/error` per coil. The
@@ -139,11 +144,11 @@ def _onboard_controller_topic(topic: str, controller_id: str) -> bool:
     not start the 90 s age-out — a quiet beeper would otherwise be announced
     DEVICE_UNREACHABLE while the controller is still up.
     """
-    mid = _mqtt_device_id(topic)
+    mid = owner_of(topic)
     return bool(mid and controller_id and mid == controller_id)
 
 
-def _modbus_slave_topic(topic: str) -> bool:
+def _modbus_slave_topic(topic: str, owner_of=_mqtt_device_id) -> bool:
     """True when the topic is a poller slave (`/devices/<driver>-COM<n>-<addr>/…`).
 
     GPIO and board telemetry live under `/devices/SA-02m/…` and have no
@@ -152,7 +157,7 @@ def _modbus_slave_topic(topic: str) -> bool:
     last value is merely retained or unchanged (the poller skips a quiet
     republish).
     """
-    mid = _mqtt_device_id(topic)
+    mid = owner_of(topic)
     return bool(mid and "-COM" in mid)
 
 
@@ -289,6 +294,15 @@ class DeviceRegistry:
         log.info("catalogue built (%s): %d devices — %s",
                  self._profile, len(parts), " ".join(parts))
 
+    def mqtt_owner(self, topic: str) -> Optional[str]:
+        candidate = bridge_topic_owner(topic)
+        if "/" in candidate:
+            # Do not project a nested binding onto the first level, or infer
+            # identity from a canonical-looking suffix. Require exact evidence.
+            proved_owner = getattr(self._led_readonly, "owner", None)
+            return proved_owner(topic) if callable(proved_owner) else None
+        return _mqtt_device_id(topic)
+
     def mqtt_topics(self) -> Set[str]:
         with self._lock:
             return set(self._topic_map.keys())
@@ -307,7 +321,7 @@ class DeviceRegistry:
             catalog = set(self._topic_map.keys())
             extra: Set[str] = set()
             for topic in catalog:
-                extra.update(_availability_topics_for(topic))
+                extra.update(_availability_topics_for(topic, self.mqtt_owner))
             return catalog | extra
 
     def _slave_down(self, topic: str) -> bool:
@@ -315,7 +329,7 @@ class DeviceRegistry:
         scene command topic that is ALSO the engine's own flag: with
         `sa02m-rules` down nobody consumes `run/on`, and a DONE would be a lie
         (docs/contracts/alice-mqtt-mapping.md §Scene devices)."""
-        mid = _mqtt_device_id(topic)
+        mid = self.mqtt_owner(topic)
         if mid and (self._device_error.get(mid) or "").strip():
             return True
         return bool(
@@ -331,12 +345,12 @@ class DeviceRegistry:
         return bool(topics) and all(scene_devices.is_virtual_scene_topic(t) for t in topics)
 
     def _note_slave_live(self, topic: str) -> None:
-        mid = _mqtt_device_id(topic)
+        mid = self.mqtt_owner(topic)
         if mid and "-COM" in mid:
             self._slave_live_ts[mid] = self._clock()
 
     def _slave_recently_live(self, topic: str) -> bool:
-        mid = _mqtt_device_id(topic)
+        mid = self.mqtt_owner(topic)
         if not mid:
             return False
         ts = self._slave_live_ts.get(mid)
@@ -352,7 +366,7 @@ class DeviceRegistry:
         """
         if not (self._control_error.get(topic) or "").strip():
             return False
-        if _modbus_slave_topic(topic) and self._slave_recently_live(topic):
+        if _modbus_slave_topic(topic, self.mqtt_owner) and self._slave_recently_live(topic):
             return False
         return True
 
@@ -381,8 +395,8 @@ class DeviceRegistry:
         raw = self._mqtt_cache.get(topic)
         if raw is None:
             return None
-        if _modbus_slave_topic(topic) or _onboard_controller_topic(
-            topic, self._controller_id
+        if _modbus_slave_topic(topic, self.mqtt_owner) or _onboard_controller_topic(
+            topic, self._controller_id, self.mqtt_owner
         ):
             return raw
         if self._mqtt_live.get(topic):
@@ -409,7 +423,7 @@ class DeviceRegistry:
         Availability `/meta/error` topics are cached as flags, never reported.
         """
         with self._lock:
-            mid = _device_meta_error_id(topic)
+            mid = _device_meta_error_id(topic, self.mqtt_owner)
             if mid is not None:
                 self._device_error[mid] = payload.strip()
                 return False
@@ -632,7 +646,7 @@ class DeviceRegistry:
                         # announce every scene switch DOWN in the Alice app.
                         continue
                     raw = self._fresh_payload(
-                        topic, age_retained=_modbus_slave_topic(topic)
+                        topic, age_retained=_modbus_slave_topic(topic, self.mqtt_owner)
                     )
                     if raw is None:
                         reachable = False
@@ -657,7 +671,7 @@ class DeviceRegistry:
                     if (self._control_error.get(topic) or "").strip():
                         continue
                     raw = self._fresh_payload(
-                        topic, age_retained=_modbus_slave_topic(topic)
+                        topic, age_retained=_modbus_slave_topic(topic, self.mqtt_owner)
                     )
                     if raw is None:
                         continue
@@ -705,7 +719,7 @@ class DeviceRegistry:
         can change the answer, so any other topic returns at once. `None`
         (the snapshot/reload path) always sweeps.
         """
-        if topic is not None and not is_availability_topic(topic):
+        if topic is not None and not is_availability_topic(topic, self.mqtt_owner):
             return []
         entries = self.query_devices()
         out: List[Dict[str, Any]] = []
@@ -852,7 +866,7 @@ class DeviceRegistry:
                             }
                         )
                         continue
-                    polled = _modbus_slave_topic(topic)
+                    polled = _modbus_slave_topic(topic, self.mqtt_owner)
                     # A Modbus write goes out unless the slave itself is
                     # down. Sticky per-channel `r` (busy bus / scenario
                     # burst) must not refuse the command.
@@ -933,9 +947,9 @@ class DeviceRegistry:
                 # topic must not become a device_state event for a switch
                 # whose position we do not know.
                 return out
-            if _modbus_slave_topic(topic) and not self._mqtt_live.get(topic):
+            if _modbus_slave_topic(topic, self.mqtt_owner) and not self._mqtt_live.get(topic):
                 return out
-            raw = self._fresh_payload(topic, age_retained=_modbus_slave_topic(topic))
+            raw = self._fresh_payload(topic, age_retained=_modbus_slave_topic(topic, self.mqtt_owner))
             if raw is None:
                 return out
             for did, kind, item in self._topic_map.get(topic, []):

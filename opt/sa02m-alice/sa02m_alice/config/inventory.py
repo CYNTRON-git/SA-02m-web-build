@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..common.config_store import file_fingerprint
 from . import bridge_families
-from .bridge_roster import bridge_topic, picker_id
+from .bridge_roster import bridge_topic, bridge_topic_owner, picker_id
 
 # Channel groups, in the order the picker renders them. `other` holds the
 # named controls of the non-modular device families (DTV sensors, Carel unit
@@ -488,6 +488,16 @@ def led_readonly_source(*, follow_changes=False):
     def readonly(topic):
         return bool(reason(topic))
 
+    def owner(topic):
+        candidate = bridge_topic_owner(topic)
+        if candidate:
+            refresh()
+            if (not unavailable and not getattr(families, "unidentified", True)
+                    and candidate in families and candidate not in families.blocked):
+                return candidate
+        return None
+
+    readonly.owner = owner
     readonly.reason = reason
     readonly.refresh = refresh
     return readonly
