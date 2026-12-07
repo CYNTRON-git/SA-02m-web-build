@@ -59,7 +59,8 @@ class FastScanTest(unittest.TestCase):
                 result = self.gateway(wire)
                 self.assertEqual({"profile": "modern", "status": "complete", "hits": 1},
                                  result["fast_scan"])
-                self.assertEqual([{"addr": 12}], result["devices"])
+                self.assertEqual([{"addr": 12, "fast_serial": 0x0001FF37,
+                                   "fast_serial_profile": "modern"}], result["devices"])
                 self.assertEqual([b"\xfd\x46\x01", b"\xfd\x46\x02"],
                                  [pkt[:3] for pkt in wire.writes])
         wire = Wire([[hit], [end]])
@@ -83,6 +84,16 @@ class FastScanTest(unittest.TestCase):
         self.assertEqual([b"\xfd\x60\x01"], [pkt[:3] for pkt in wire.writes])
         lease.return_value.__exit__.assert_called_once()
 
+    def test_modern_and_legacy_publish_same_exact_full_wire_serial(self):
+        for profile, fc in (("modern", 0x46), ("legacy", 0x60)):
+            events = []
+            payload = bytes.fromhex("80 ff 00 01 0c")
+            result = self.gateway(Wire([[frame(fc, 3, payload)], [frame(fc, 4)]]),
+                                  fast_profile=profile, emit=events.append)
+            row = {"addr": 12, "fast_serial": 0x80FF0001, "fast_serial_profile": profile}
+            self.assertEqual(result["devices"], [row])
+            self.assertEqual(events[0]["device"], row)
+
     def test_silence_not_protocol_empty(self):
         result = self.gateway(Wire([[b"\xff"]]))
         self.assertEqual(result["fast_scan"]["status"], "timeout")
@@ -98,7 +109,8 @@ class FastScanTest(unittest.TestCase):
                 result = self.gateway(Wire([[hit], chunks]))
                 self.assertEqual(result["fast_scan"]["status"], "partial")
                 self.assertEqual(result["fast_scan"]["reason"], reason)
-                self.assertEqual(result["devices"], [{"addr": 12}])
+                self.assertEqual(result["devices"], [{"addr": 12, "fast_serial": 0x0001EB37,
+                                                      "fast_serial_profile": "modern"}])
 
     def test_duplicate_address_keeps_serials_but_never_probes_or_emits_address(self):
         def hit(sn, addr):
@@ -119,8 +131,9 @@ class FastScanTest(unittest.TestCase):
                 self.assertEqual(std.call_args.kwargs["skip"], {12, 15})
                 self.assertEqual(result["fast_scan"]["address_conflicts"],
                                  [{"addr": 12, "serials": [0x0001FF37, 0xffffffff]}])
-                self.assertEqual(result["devices"], [{"addr": 15}])
-                self.assertEqual(events, [{"event": "device", "device": {"addr": 15}, "phase": "fast"}])
+                row = {"addr": 15, "fast_serial": 5, "fast_serial_profile": "modern"}
+                self.assertEqual(result["devices"], [row])
+                self.assertEqual(events, [{"event": "device", "device": row, "phase": "fast"}])
 
     def test_cancellation_stops_requests(self):
         wire = Wire([[b""]], cancel=True)

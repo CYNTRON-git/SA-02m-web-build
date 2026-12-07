@@ -3010,6 +3010,11 @@ function beginScanResults(target) {
   return _scanView;
 }
 
+function scanSerialHex(serial) {
+  if (!Number.isInteger(serial) || serial < 0 || serial > 0xffffffff) return '';
+  return '0x' + serial.toString(16).toUpperCase().padStart(8, '0');
+}
+
 function showScanAddressConflicts(conflicts) {
   const view = _scanView;
   if (!view || !Array.isArray(conflicts)) return;
@@ -3022,7 +3027,7 @@ function showScanAddressConflicts(conflicts) {
     if (serials.length < 2) continue;
     view.blocked.add(item.addr);
     lines.push(h('li', {}, String(item.addr) + ': '
-      + serials.map((sn) => '0x' + sn.toString(16).toUpperCase().padStart(8, '0')).join(', ')));
+      + serials.map(scanSerialHex).join(', ')));
   }
   if (!lines.length) return;
   view.el.appendChild(h('div', {'role': 'alert'},
@@ -3087,9 +3092,11 @@ function appendScanDevice(dev) {
         };
         return addBtn;
       })());
+  const wireSn = scanSerialHex(dev.fast_serial);
   view.tbody.appendChild(h('tr', {},
     h('td', {'class': 'mono'}, String(dev.addr)),
-    h('td', {'class': 'mqtt-scan-sig'}, scanTypeHint(dev)),
+    h('td', {'class': 'mqtt-scan-sig'}, scanTypeHint(dev)
+      + (wireSn ? ' · SN ' + wireSn : '')),
     h('td', {}, typeSelect),
     h('td', {}, nameInput),
     actionCell

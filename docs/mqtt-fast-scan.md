@@ -33,3 +33,13 @@ session; a physical mixed line is not yet validated. Gateway clients at low
 UART rates should provide the actual `baudrate` for the fast receive window.
 
 Reference: [Wiren Board scan order and END frame](https://github.com/wirenboard/wb-modbus-ext-scanner/blob/main/docs/protocol.en.md#scan-order).
+
+For each unique Fast hit the device row and terminal preserve the CRC-checked
+`fast_serial` (raw unsigned wire value) and `fast_serial_profile` (`modern`
+or `legacy`). The browser renders eight hexadecimal digits. Standard-only
+rows do not invent a serial or infer an order from its digits. These fields
+do not configure a device, authorize an update, assert physical uniqueness,
+or prove that the observed value is its factory assignment. Compare snapshots
+before and after a separately authorized update, using the same port/profile,
+and independently check the expected assigned identity.
+

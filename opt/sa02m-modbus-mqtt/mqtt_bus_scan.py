@@ -885,7 +885,7 @@ def _scan_row(ser, addr, *, baudrate, stopbits, fast_hit=False, probe_carel=Fals
 
 def _remember_row(ser, addr, *, baudrate, stopbits, seen, devices, emit,
                   phase_name, only_template=False, fast_hit=False,
-                  probe_carel=False):
+                  probe_carel=False, fast_identity=None):
     """Identify ``addr`` once and publish the same row the UI table shows."""
     if addr in seen:
         return False
@@ -894,6 +894,8 @@ def _remember_row(ser, addr, *, baudrate, stopbits, seen, devices, emit,
         probe_carel=probe_carel)
     if only_template and row.get("type") != "template":
         return False
+    if fast_identity is not None:
+        row["fast_serial"], row["fast_serial_profile"] = fast_identity
     seen.add(addr)
     devices.append(row)
     if emit is not None:
@@ -933,7 +935,8 @@ def _fast_then_standard(ser, max_addr, *, phase, known, baudrate, stopbits,
                 continue
             _remember_row(
                 ser, addr, baudrate=baudrate, stopbits=stopbits, seen=seen,
-                devices=devices, emit=emit, phase_name="fast", fast_hit=True)
+                devices=devices, emit=emit, phase_name="fast", fast_hit=True,
+                fast_identity=(next(iter(by_addr[addr])), fast_profile))
     if phase in ("all", "standard") and not _cancelled:
         def on_hit(addr):
             _remember_row(
