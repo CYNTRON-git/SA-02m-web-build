@@ -87,38 +87,100 @@ class AdmissionTests(unittest.TestCase):
             homekit_review.reviewed_findings(result, review, net, digest)
         self.assertNotIn("applicability", raw)
 
-    def test_homekit_source_graph_refuses_extra_top_level_module_or_dropin(self):
-        repo = HERE.parents[1]
-        folder = repo / "vendor-src/admission/homekit"
-        review = {"product_files_sha256":sha(folder/"product-files.json"), "package_files_sha256":sha(folder/"package-files.json"),
-                  "builder_inputs_sha256":sha(folder/"candidate.json"), "extra_source_files":{}}
-        with tempfile.TemporaryDirectory() as place:
-            root=Path(place)
-            for relative in homekit_review.SOURCE_ROOTS:
-                shutil.copytree(repo/relative, root/relative)
-            injected=root/"opt/sa02m-homekit/sitecustomize.py"
-            injected.touch()
-            with self.assertRaisesRegex(ValueError,"module membership changed"):
-                homekit_review.verify_graph(Inventory(), root, folder, review, root/"wheelhouse")
-            injected.unlink()
-            override = root/"etc/systemd/system/sa02m-homekit.service.d"
-            override.mkdir(parents=True)
-            with self.assertRaisesRegex(ValueError,"service drop-in"):
-                homekit_review.verify_graph(Inventory(), root, folder, review, root/"wheelhouse")
-            override.rmdir()
-            for name in json.loads((folder / "product-files.json").read_bytes()):
-                if not (root / name).exists():
-                    (root / name).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(repo / name, root / name)
-            for name in ("opt/sa02m-rules/sa02m_rules/capability_binding.py",
-                         "opt/sa02m-alice/sa02m_alice/config/bridge_roster.py",
-                         "opt/sa02m-alice/sa02m_alice/config/__init__.py"):
-                path = root / name
-                original = path.read_bytes()
-                path.write_bytes(original + b"\n")
-                with self.assertRaisesRegex(ValueError, "HomeKit review input changed: HomeKit source " + name):
-                    homekit_review.verify_graph(Inventory(), root, folder, review, root/"wheelhouse")
-                path.write_bytes(original)
+    def test_homekit_source_graph_refuses_unreviewed_module_dropin_or_linkage(self):
+        # This is a verifier test, not permission to review the current production graph.
+        # All synthetic inputs, manifests, and receipts live under TemporaryDirectory.
+        # Never generate a new production review from a checkout under test.
+        linked = (
+            "opt/sa02m-rules/sa02m_rules/capability_binding.py",
+            "opt/sa02m-alice/sa02m_alice/config/bridge_roster.py",
+            "opt/sa02m-alice/sa02m_alice/config/__init__.py",
+        )
+        sources = {
+            **{name: f"# synthetic reviewed test source {i}\n".encode() for i, name in enumerate(linked)},
+            "opt/sa02m-homekit/sa02m_homekit/main.py": b"# synthetic service module\n",
+            "opt/sa02m-modbus-mqtt/bridge_bus.py": b"# synthetic producer\n",
+            "opt/sa02m-spodes/spodes/__init__.py": b"# synthetic package marker\n",
+            "etc/systemd/system/sa02m-homekit.service": b"# synthetic unit, not installed\n",
+        }
+        wheel = "fixture_component-1.0-py3-none-any.whl"
+        wheel_bytes = b"synthetic digest-only data, not an installable wheel\n"
+
+        def create(root):
+            def put(relative, data):
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                return path
+
+            def receipt(relative, data):
+                filename = put(relative, data)
+                return {"bytes": len(data), "sha256": sha(filename)}
+
+            # The Alice top-level marker is verified against a separate, fixed digest.
+            put(homekit_review.ALICE_MARKER, b"# auto-created for unittest discovery\n")
+            product = {name: receipt(name, data) for name, data in sources.items()}
+            row = receipt(f"wheelhouse/{wheel}", wheel_bytes)
+            folder = root / "synthetic-review"
+            manifests = {
+                "product_files_sha256": ("product-files.json", product),
+                "package_files_sha256": ("package-files.json", {"wheels": {wheel: row}}),
+                "builder_inputs_sha256": ("candidate.json", {"fixture": "test_only"}),
+            }
+            review = {field: sha(put(f"synthetic-review/{name}", release.canonical(value)))
+                      for field, (name, value) in manifests.items()}
+            review["extra_source_files"] = {}
+            review["installation_profiles"] = {
+                "pyca_51_0_1": {name: sha(put(name, b"# synthetic installer recipe\n"))
+                                 for name in homekit_review.INSTALL_RECIPES},
+            }
+            inv = Inventory()
+            inv.hk = {"fixture-component": "1.0"}
+            inv.hk_hashes = {"fixture-component": {row["sha256"]}}
+            return inv, folder, review
+
+        def append(path):
+            path.write_bytes(path.read_bytes() + b"# test-only change\n")
+
+        def add_directory(path):
+            path.mkdir(parents=True)
+
+        def extra_module(path):
+            path.write_bytes(b"# unreviewed synthetic module\n")
+
+        def wrong_wheel_lock(_path, inv):
+            inv.hk_hashes["fixture-component"] = {"0" * 64}
+
+        def install_shape_change(path):
+            path.write_bytes(b"# a different synthetic installer\n")
+
+        cases = [
+            ("extra module", "opt/sa02m-homekit/sitecustomize.py", extra_module,
+             "HomeKit product module membership changed"),
+            ("drop-in", "etc/systemd/system/sa02m-homekit.service.d", add_directory,
+             "unreviewed HomeKit service drop-in"),
+            *(("source linkage " + name, name, append, "HomeKit review input changed: HomeKit source " + name)
+              for name in linked),
+            ("installer", "scripts/06b-rules.sh", install_shape_change,
+             "HomeKit installation recipe combination changed"),
+            ("manifest", "synthetic-review/product-files.json", append,
+             "HomeKit review input changed: HomeKit product-files.json"),
+            ("changed wheel receipt", f"wheelhouse/{wheel}", append,
+             "HomeKit review input changed: HomeKit ARM wheel " + wheel),
+            ("wheel differs from lock", f"wheelhouse/{wheel}", None, "HomeKit ARM wheel differs from lock"),
+        ]
+        for label, relative, mutate, reason in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as place:
+                root = Path(place)
+                inv, folder, review = create(root)
+                homekit_review.verify_graph(inv, root, folder, review, root / "wheelhouse")
+                if mutate is None:
+                    wrong_wheel_lock(root / relative, inv)
+                else:
+                    mutate(root / relative)
+                with self.assertRaises(ValueError) as caught:
+                    homekit_review.verify_graph(inv, root, folder, review, root / "wheelhouse")
+                self.assertEqual(str(caught.exception), reason)
 
     def test_homekit_requires_one_complete_installer_profile(self):
         with tempfile.TemporaryDirectory() as place:

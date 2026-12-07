@@ -51,14 +51,35 @@ await check('ALL counts sensors, outputs and system rows', async () => {
   const s = await setup({ ...auto, sensors_present: [] });
   assert.equal(s.run('countChannelsEnabled(_config.devices[0])'), 30);
   assert.equal(s.run('countChannelsTotal(_config.devices[0])'), 30);
-  assert.equal(s.run('countPollEnabled(_config.devices[0])'), 33);
+  assert.equal(s.run('countPollEnabled(_config.devices[0])'), 34);
 });
 await check('explicit counts ignore unknown and duplicate/coil mask entries', async () => {
   const s = await setup({ ...auto, sensors_present: ['temp_ext', 'temp_ext', 'future', 'buzzer', 'leds'],
     channels: { sys: [{ key: 'mcu_temp', enabled: false }] } });
   assert.equal(s.run('countChannelsEnabled(_config.devices[0])'), 3);
-  assert.equal(s.run('countPollEnabled(_config.devices[0])'), 5);
+  assert.equal(s.run('countPollEnabled(_config.devices[0])'), 6);
 });
+await check('serial is a read-only system reading, not an I/O selection', async () => {
+  const legacy = { ...auto, sensors_present: ['temp_ext'] };
+  const s = await setup(legacy);
+  s.run(`setLiveValue(_config.devices[0].id, 'serial', '235596385', false, {skipDom: true});
+    buildDTVChannels(_config.devices[0], container)`);
+  const nodes = s.ctx.container.all();
+  const live = nodes.filter(el => el.getAttribute('data-live') === auto.id + ':serial');
+  assert.equal(live.length, 1);
+  assert.equal(live[0].textContent, '235596385 (0x0E0AEA61)');
+  const row = live[0].parent.parent;
+  assert.ok(row.all().some(el => el.textContent === 'serial' && el.classList.contains('topic-preview')));
+  assert.equal(row.all().some(el => el.tagName === 'BUTTON'), false);
+  assert.equal(nodes.some(el => el.getAttribute('data-dtv-sensor') === 'serial'
+    || el.getAttribute('data-dtv-output') === 'serial'), false);
+  assert.deepEqual(plain(s.run('_config.devices[0]')), legacy);
+  assert.equal(s.run('_unsaved'), false);
+  const optedOut = await setup({ ...legacy, channels: { sys: [{ key: 'serial', enabled: false }] } });
+  assert.equal(optedOut.run('countChannelsEnabled(_config.devices[0])'), 3);
+  assert.equal(optedOut.run('countPollEnabled(_config.devices[0])'), 6);
+});
+
 await check('absent and malformed capability do not guess numeric counts', async () => {
   for (const caps of [null, {}, { ...capability, sensor_keys: [] },
     { ...capability, sensor_keys: ['bad/key'] },

@@ -25,7 +25,8 @@ RESP = bytes.fromhex("0103021234b533")
 
 
 class Bench:
-    def __init__(self, mode="rtu_over_tcp"):
+    def __init__(self, mode="rtu_over_tcp", *, response=RESP):
+        self.response = response
         self.master, self.slave = os.openpty()
         self.device = os.ttyname(self.slave)
         self.executor = ThreadPoolExecutor(max_workers=4)
@@ -75,7 +76,7 @@ class Bench:
                 if self.done.is_set():
                     return
             self.events.append("reply")
-            os.write(self.master, data + RESP)
+            os.write(self.master, data + self.response)
 
     async def __aenter__(self):
         self.open_patch.start()
@@ -638,14 +639,33 @@ def test_transparent_preserves_raw_payload_and_fanout():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("frame", [
-    sg._append_crc(bytes.fromhex("fd4601")),
-    sg._append_crc(bytes.fromhex("fd4608010203040300000001")),
-    sg._append_crc(bytes.fromhex("fd460801020304100000007bf6") + bytes(246)),
+@pytest.mark.parametrize(("frame", "response"), [
+    pytest.param(
+        sg._append_crc(bytes.fromhex("fd4601")),
+        sg._append_crc(bytes.fromhex("fd4603feff000106")),
+        id="fc46-scan-start",
+    ),
+    pytest.param(
+        sg._append_crc(bytes.fromhex("fd6002")),
+        sg._append_crc(bytes.fromhex("fd6004")),
+        id="fc60-scan-end",
+    ),
+    pytest.param(
+        sg._append_crc(bytes.fromhex("fd4608010203040300000001")),
+        sg._append_crc(bytes.fromhex("fd46090102030403021234")),
+        id="fc46-by-serial-read",
+    ),
+    pytest.param(
+        sg._append_crc(bytes.fromhex("fd460801020304100000007bf6") + bytes(246)),
+        sg._append_crc(bytes.fromhex("fd460901020304100000007b")),
+        id="fc46-by-serial-max-length",
+    ),
 ])
-def test_fast_modbus_socket_fragmentation_and_coalescing(frame):
+def test_fast_modbus_socket_fragmentation_and_coalescing(frame, response):
     async def run():
-        async with Bench() as bench:
+        # A scan may only return a matching Fast Modbus scan result, not the
+        # default regular FC03 response. Simulate the arbitration bytes on UART.
+        async with Bench(response=b"\xff" * 3 + response) as bench:
             reader, writer = await bench.connect()
             # Drip every byte separately, including the final CRC split.
             for byte in frame[:-1]:
@@ -655,7 +675,7 @@ def test_fast_modbus_socket_fragmentation_and_coalescing(frame):
             assert not bench.requests
             writer.write(frame[-1:] + frame)
             await writer.drain()
-            assert await asyncio.wait_for(reader.readexactly(len(RESP) * 2), 3) == RESP * 2
+            assert await asyncio.wait_for(reader.readexactly(len(response) * 2), 3) == response * 2
             assert bench.requests == [frame, frame]
             writer.close()
             await writer.wait_closed()
