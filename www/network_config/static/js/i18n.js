@@ -15,6 +15,10 @@
   const attrOriginal = new WeakMap();
 
   const DICT = {
+    'Последний замеченный SN ведомого': 'Last observed serial number of the downstream device',
+    'Прозрачный режим: SN не извлекается': 'Transparent mode: serial number is not decoded',
+    'Последний ответ': 'Last response',
+    'Время последнего ответа неизвестно': 'Last response time is unknown',
     // DTV configuration policy and presentation.
     'Системные': 'System channels',
     "Публичный HLS-поток для Алисы": "Public HLS stream for Alice",

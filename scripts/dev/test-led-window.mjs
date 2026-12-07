@@ -243,7 +243,7 @@ function clampInt(value, min, max, fallback) {
   return Math.max(min, Math.min(max, num));
 }
 
-const stateStub = { configTab: 'led_pwm', configBodyKey: '', configSnapshot: null, configBusy: false };
+const stateStub = { devices: [], configTab: 'led_pwm', configBodyKey: '', configSnapshot: null, configBusy: false };
 const calls = { api: [], toasts: [], banners: [], applied: [], invalidated: 0, refreshed: 0 };
 let apiReply = null;
 let apiThrows = null;
@@ -284,6 +284,8 @@ const seamParts = () => [
   extractFn(flasherSrc, 'signatureLooksLikeCarel'),
   extractFn(flasherSrc, 'signatureLooksLikeLed'),
   extractFn(flasherSrc, 'deviceConfigKindFromSignature'),
+  extractFn(flasherSrc, 'serialU32'),
+  extractFn(flasherSrc, 'serialUnread'),
   extractFn(flasherSrc, 'isDeviceConfigSupported'),
   extractFn(flasherSrc, 'deviceConfigTitle'),
   extractFn(flasherSrc, 'carelFamilyFromSignature'),
@@ -426,6 +428,16 @@ if (seam) {
   for (const sig of PY_ALIASES) {
     eq(seam.deviceConfigKindFromSignature(sig), 'led', `deviceConfigKindFromSignature('${sig}') === 'led'`);
     check(seam.isDeviceConfigSupported({ signature: sig }) === true, `isDeviceConfigSupported('${sig}') — the row is double-clickable`);
+  }
+  {
+    const row = { signature: 'RGBW_WS2812', address: 7, baudrate: 9600, parity: 'N', stopbits: 1, wb_scan_serial: 0x80000001 };
+    for (const serial_state of ['pending', 'unconfirmed', 'conflict'])
+      check(!seam.isDeviceConfigSupported({ ...row, serial_state }), 'unverified identity does not open configuration: ' + serial_state);
+    stateStub.devices = [row, { ...row, wb_scan_serial: 0x80000002 }];
+    check(!seam.isDeviceConfigSupported(row), 'two serials at one framing block address-only configuration');
+    stateStub.devices = [row];
+    check(seam.isDeviceConfigSupported(row), 'one confirmed address and identity may open configuration');
+    stateStub.devices = [];
   }
   eq(seam.deviceConfigKindFromSignature('RGBW_WS2812_v2'), 'led', "a firmware suffix on a long alias still reads as 'led' (prefix rule)");
   eq(seam.deviceConfigKindFromSignature('rgbw_ws2812'), 'led', 'case is tolerated');

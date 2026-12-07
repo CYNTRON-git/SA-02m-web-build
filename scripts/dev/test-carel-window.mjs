@@ -151,7 +151,7 @@ function listRow(headText, valueText, valueClass) {
 
 const DOM = new Map();
 const documentStub = { activeElement: null };
-const stateStub = { configTab: 'plant', configBodyKey: '' };
+const stateStub = { devices: [], configTab: 'plant', configBodyKey: '' };
 const windowStub = { sa02mI18n: { lang: 'ru', t: s => s } };
 function configModalEl(id) { return DOM.get(id) || null; }
 
@@ -181,6 +181,8 @@ const parts = [
   extractConst(src, 'LED_SIGNATURE_PREFIXES'),
   extractFn(src, 'signatureLooksLikeLed'),
   extractFn(src, 'deviceConfigKindFromSignature'),
+  extractFn(src, 'serialU32'),
+  extractFn(src, 'serialUnread'),
   extractFn(src, 'isDeviceConfigSupported'),
   extractFn(src, 'deviceConfigTitle'),
   extractFn(src, 'carelFamilyFromSignature'),
@@ -300,6 +302,16 @@ for (const sig of CAREL_SIGS) {
   check(api.isDeviceConfigSupported({ signature: sig }) === true,
     `isDeviceConfigSupported('${sig}') — row is double-clickable, window opens`);
 }
+  {
+    const row = { signature: 'uARIA', address: 7, baudrate: 9600, parity: 'N', stopbits: 1, wb_scan_serial: 0x80000001 };
+    for (const serial_state of ['pending', 'unconfirmed', 'conflict'])
+      check(!api.isDeviceConfigSupported({ ...row, serial_state }), 'unverified identity does not open configuration: ' + serial_state);
+    stateStub.devices = [row, { ...row, wb_scan_serial: 0x80000002 }];
+    check(!api.isDeviceConfigSupported(row), 'two serials at one framing block address-only configuration');
+    stateStub.devices = [row];
+    check(api.isDeviceConfigSupported(row), 'one confirmed address and identity may open configuration');
+    stateStub.devices = [];
+  }
 const NON_CAREL = [['6AI6AO', 'mr'], ['12AI', 'mr'], ['Sens.', 'dtv'], ['CE02M3', 'ce'], ['MR2M-01', '']];
 for (const [sig, want] of NON_CAREL) {
   eq(api.deviceConfigKindFromSignature(sig), want,
