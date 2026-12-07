@@ -330,6 +330,25 @@ def _read_regs(send, slave: int, start: int, count: int, *, input_regs: bool = F
     return parse_regs_be_u16(payload)
 
 
+def _selected_serials(device):
+    # These are only constraints on fresh evidence, never evidence by themselves.
+    values = [device.get(k) for k in ("config_expected_serial", "wb_scan_serial")]
+    if device.get("serial_state") in ("input_match", "fast", "bootloader"):
+        values.append(device.get("serial"))
+    return [v for v in values if type(v) is int and 0 < v < 0xFFFFFFFF]
+
+
+def _card_write_identity(send, slave, device, *, need_identity=False):
+    if device.get("serial_state") in ("pending", "unconfirmed", "conflict"):
+        raise ValueError("Серийный номер выбранного устройства не подтверждён")
+    if not _selected_serials(device):
+        return _read_live_identity(send, slave, device) if need_identity else None
+    live = _read_live_identity(send, slave, device, verify_serial=True)
+    if live["serial_state"] != "input_match":
+        raise ValueError("Серийный номер выбранного устройства не подтверждён")
+    return live
+
+
 def _read_live_identity(send, slave: int, fallback: Dict[str, Any], *, verify_serial=False) -> Dict[str, Any]:
     signature = ""
     serial, serial_state = int(fallback.get("serial") or 0) & 0xFFFFFFFF, ""
@@ -374,6 +393,10 @@ def _read_live_identity(send, slave: int, fallback: Dict[str, Any], *, verify_se
             serial, serial_state = resolve_web_device_serial(
                 regs_u32_lo_hi(h, 0), regs_u32_lo_hi(i, 0), bootloader=bootloader,
             )
+
+        # A valid pair identifies the *responder*, not necessarily the selected row.
+        if serial and any(expected != serial for expected in _selected_serials(fallback)):
+            serial, serial_state = 0, "conflict"
 
     regs0 = _read_regs(send, slave, 0, 1, input_regs=True, timeout_ms=500)
     if regs0:
@@ -521,6 +544,8 @@ def configuration_file_operation(device_path, device, *, configuration=None,
         return dict(zip(range(start, start + count), values)) if len(values) == count else {}
 
     try:
+        if configuration is not None and not preview_only:
+            _card_write_identity(send, slave, device)
         kind_word = words_at(0, 1, True)
         if not kind_word:
             raise ValueError('Fresh MR module identity unavailable')
@@ -2329,6 +2354,7 @@ def led_write(
     send, close_transport = _open_transport(device_path, device)
     try:
         slave = _device_slave(device)
+        _card_write_identity(send, slave, device)
         # Two reads the plan needs FROM THE DEVICE, not from the request: reg 418
         # is read-modify-write (tiling is preserved, never composed from nothing),
         # and the PC-clock seed must know which effect is running.
@@ -2521,6 +2547,7 @@ def apply_network_settings(
     send, close_transport = _open_transport(device_path, device)
     try:
         slave = _device_slave(device)
+        _card_write_identity(send, slave, device)
         current = _read_network(send, slave, device)
         current_fast = bool(current.get("fast_modbus"))
         if current["address"] != address:
@@ -2642,7 +2669,7 @@ def write_allowed_holding(
     send, close_transport = _open_transport(device_path, device)
     try:
         slave = _device_slave(device)
-        identity = _read_live_identity(send, slave, device)
+        identity = _card_write_identity(send, slave, device, need_identity=True)
         observed_type = identity.get('type_code')
         kind, identity = _resolve_kind(identity, device)
         if kind == CAREL_KIND:
@@ -2735,7 +2762,7 @@ def write_bus_mode(
     send, close_transport = _open_transport(device_path, device)
     try:
         slave = _device_slave(device)
-        identity = _read_live_identity(send, slave, device)
+        identity = _card_write_identity(send, slave, device, need_identity=True)
         kind, identity = _resolve_kind(identity, device)
         family = family_from_kind(kind)
         if not bus_mode.selector_supported(family):
@@ -2801,7 +2828,7 @@ def write_allowed_coil(
     send, close_transport = _open_transport(device_path, device)
     try:
         slave = _device_slave(device)
-        identity = _read_live_identity(send, slave, device)
+        identity = _card_write_identity(send, slave, device, need_identity=True)
         observed_type = identity.get('type_code')
         kind, identity = _resolve_kind(identity, device)
         if kind == CAREL_KIND:

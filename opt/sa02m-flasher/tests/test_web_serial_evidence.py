@@ -93,3 +93,52 @@ def test_configuration_dialog_does_not_restore_stale_scan_serial(input_value, ex
     )
     result = device_config._read_live_identity(Mock(), 11, {"serial": 12345}, verify_serial=True)
     assert result["serial"] == expected and result["serial_state"] == state
+
+
+@pytest.mark.parametrize("boot", [False, True])
+def test_wrong_live_pair_never_rebinds_selected_card(monkeypatch, boot):
+    expected, observed = 0x80FF0001, 235596386
+    h, _, _ = io(monkeypatch, "CE02M3", observed, high_first=not boot, boot=boot)
+    monkeypatch.setattr(device_config, "read_holding", lambda _, a, reg, n, t: (h[reg], None))
+    monkeypatch.setattr(device_config, "_read_regs", lambda _, a, reg, n, input_regs=False, **kw:
+                        scanner.parse_regs_be_u16(pair(observed) if input_regs else h[reg]))
+    # A bare legacy display value has no authority. A selected row is a constraint.
+    for selected in ({"wb_scan_serial": expected}, {"config_expected_serial": expected},
+                     {"serial_state": "input_match", "serial": expected}):
+        result = device_config._read_live_identity(Mock(), 11, selected, verify_serial=True)
+        assert (result["serial"], result["serial_state"]) == (0, "conflict")
+        with pytest.raises(ValueError, match="не подтверждён"):
+            device_config._card_write_identity(Mock(), 11, selected)
+    h[270] = pair(expected, high_first=not boot)
+    observed = expected
+    live = device_config._read_live_identity(Mock(), 11, {"config_expected_serial": expected},
+                                              verify_serial=True)
+    assert live["serial"] == expected and live["serial_state"] == ("bootloader" if boot else "input_match")
+
+
+def test_missing_second_bank_never_uses_pinned_row_as_live_proof(monkeypatch):
+    sn = 235596385
+    h, _, _ = io(monkeypatch, "CE02M3", sn)
+    monkeypatch.setattr(device_config, "read_holding", lambda _, a, reg, n, t: (h[reg], None))
+    monkeypatch.setattr(device_config, "_read_regs", lambda _, a, reg, n, input_regs=False, **kw:
+                        [] if input_regs else scanner.parse_regs_be_u16(h[reg]))
+    dev = {"config_expected_serial": sn}
+    result = device_config._read_live_identity(Mock(), 11, dev, verify_serial=True)
+    assert (result["serial"], result["serial_state"]) == (0, "unconfirmed")
+    with pytest.raises(ValueError, match="не подтверждён"):
+        device_config._card_write_identity(Mock(), 11, dev)
+
+
+def test_network_write_does_not_begin_if_selected_card_changed(monkeypatch):
+    sn = 235596385
+    h, _, _ = io(monkeypatch, "CE02M3", sn)
+    write = Mock(side_effect=AssertionError("no write permitted"))
+    monkeypatch.setattr(device_config, "write_single", write)
+    monkeypatch.setattr(device_config, "_open_transport", lambda *a, **k: (Mock(), Mock()))
+    monkeypatch.setattr(device_config, "read_holding", lambda _, a, reg, n, t: (h[reg], None))
+    monkeypatch.setattr(device_config, "_read_regs", lambda _, a, reg, n, input_regs=False, **kw:
+                        scanner.parse_regs_be_u16(pair(sn) if input_regs else h[reg]))
+    with pytest.raises(ValueError, match="не подтверждён"):
+        device_config.apply_network_settings("fixture", {"address": 11, "signature":"CE02M3",
+            "config_expected_serial": sn+1}, {"address": 11, "baudrate": 115200, "stopbits": 1})
+    write.assert_not_called()

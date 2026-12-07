@@ -1553,6 +1553,12 @@
 
   function isDeviceConfigSupported(d) {
     if (!d || d.signature_inferred || serialUnread(d.serial_state)) return false;
+    // A confirmed response still cannot make an address-only configuration
+    // command safe if the same physical framing has two scanned serials.
+    if (state.devices.some(other => other !== d && Number(other.address) === Number(d.address)
+      && Number(other.baudrate) === Number(d.baudrate) && other.parity === d.parity
+      && other.stopbits === d.stopbits && serialU32(other.wb_scan_serial) !== null
+      && serialU32(d.wb_scan_serial) !== null && other.wb_scan_serial !== d.wb_scan_serial)) return false;
     return !!deviceConfigKindFromSignature(d && d.signature);
   }
 
@@ -1624,6 +1630,7 @@
       info: {
         address: dev.address,
         serial: dev.serial,
+        serial_state: dev.serial_state,
         signature: sig,
         app_version: dev.app_version || '',
         bootloader_version: dev.bootloader_version || '',
@@ -1732,6 +1739,7 @@
 
   function sortDevicesByAddress() {
     const selectedKeys = selectedDeviceKeysFromIndices();
+    const openDevice = state.configOpen ? currentConfigDevice() : null;
     state.devices.sort((a, b) => {
       const aa = deviceAddressNumeric(a);
       const ab = deviceAddressNumeric(b);
@@ -1741,6 +1749,7 @@
       if (ba !== bb) return ba - bb;
       return deviceSerialNumeric(a) - deviceSerialNumeric(b);
     });
+    if (openDevice) state.configDeviceIdx = state.devices.indexOf(openDevice);
     restoreSelectionByKeys(selectedKeys);
   }
 
@@ -2023,6 +2032,14 @@
       if (ln.parity) dev.parity = ln.parity;
       if (ln.stopbits) dev.stopbits = ln.stopbits;
       dev.app_version = snap.info.app_version || dev.app_version;
+      return;
+    }
+    // A disputed snapshot is not allowed to change the route or product of the selection.
+    if (serialUnread(snap.info.serial_state)) {
+      dev.serial = 0;
+      dev.serial_state = snap.info.serial_state;
+      dev.serial_hex = '—';
+      dev.serial_dec = '';
       return;
     }
     dev.address = snap.network.address;
@@ -4445,6 +4462,21 @@
   }
 
   function applyConfigSnapshot(snap, silent) {
+    if (state.configOpen && !currentConfigDevice()) return;
+    if (snap && snap.info && serialUnread(snap.info.serial_state)) {
+      configDeviceFromSnapshot(snap);
+      state.configSnapshot = null;
+      state.configBodyKey = '';
+      renderDevices();
+      const msg = serialDetail(snap.info);
+      const sub = configModalEl('flasher-config-sub');
+      const tabs = configModalEl('flasher-config-tabs');
+      const body = configModalEl('flasher-config-body');
+      if (sub) sub.textContent = msg;
+      if (tabs) tabs.textContent = '';
+      if (body) body.textContent = msg;
+      return;
+    }
     let merged = snap;
     if (
       snap &&
@@ -4535,6 +4567,12 @@
     ++_configPollSeq;
     state.configOpen = true;
     state.configDeviceIdx = idx;
+    // The selected identity survives failed polls. A new scan starts a new row.
+    const selected = state.devices[idx];
+    if (['input_match', 'fast', 'bootloader'].includes(selected.serial_state)) {
+      selected.config_expected_serial = serialU32(selected.config_expected_serial)
+        ?? serialU32(selected.wb_scan_serial) ?? serialU32(selected.serial);
+    }
     state.configTab = 'info';
     state.configSnapshot = null;
     state.configFilePreview = null;
@@ -5893,6 +5931,20 @@
     return nextValue;
   }
 
+  function preserveScanSelection(prev, next) {
+    if (!prev || !next) return next;
+    // A line key alone cannot distinguish a replacement on ordinary Modbus.
+    const pinned = serialU32(prev.config_expected_serial) ??
+      (['input_match', 'fast', 'bootloader'].includes(prev.serial_state) ? serialU32(prev.serial) : null);
+    if (pinned === null) return next;
+    const candidate = serialU32(next.serial);
+    if (candidate !== null && candidate !== pinned && !serialUnread(next.serial_state)) {
+      return Object.assign({}, prev, {config_expected_serial: pinned, serial: 0,
+        serial_state: 'conflict', serial_hex: '—', serial_dec: ''});
+    }
+    return Object.assign({}, next, {config_expected_serial: pinned});
+  }
+
   function upsertScannedDevice(dev) {
     const key = scanDeviceRowKey(dev);
     const idx = state.devices.findIndex(item => scanDeviceRowKey(item) === key);
@@ -5909,16 +5961,20 @@
     if (Object.prototype.hasOwnProperty.call(dev, 'signature') && firmwareIdentityMissing(dev.signature)) {
       merged.signature_inferred = true;
     }
-    state.devices[idx] = merged;
+    state.devices[idx] = preserveScanSelection(prev, merged);
   }
 
   function replaceScannedDevices(list) {
     const selectedKeys = selectedDeviceKeysFromIndices();
+    const current = state.configOpen ? currentConfigDevice() : null;
+    const openKey = current ? scanDeviceRowKey(current) : null;
+    const previous = new Map(state.devices.map(d => [scanDeviceRowKey(d), d]));
     state.devices = [];
     state.selectedDeviceIndices.clear();
     (list || []).forEach((dev) => {
-      upsertScannedDevice(dev);
+      upsertScannedDevice(preserveScanSelection(previous.get(scanDeviceRowKey(dev)), dev));
     });
+    if (state.configOpen) state.configDeviceIdx = openKey === null ? -1 : state.devices.findIndex(d => scanDeviceRowKey(d) === openKey);
     restoreSelectionByKeys(selectedKeys);
   }
 
