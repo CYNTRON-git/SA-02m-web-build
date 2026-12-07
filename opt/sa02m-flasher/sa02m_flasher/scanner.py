@@ -359,7 +359,7 @@ def _extended_scan_ensure_bootloader_line(
 def _apply_signature_from_serial_if_missing(dev: DeviceInfo) -> DeviceInfo:
     """
     Если рег. 290 дал пустую/бинарную сигнатуру (например EEPROM 240 занят блобом 4TO6DI),
-    подставить тип по диапазону серийного (см. serial_ranges).
+    показать только однозначную подсказку по историческому диапазону. Не использовать её для выбора прошивки.
     """
     if not _is_scan_info_missing(dev.signature):
         return dev

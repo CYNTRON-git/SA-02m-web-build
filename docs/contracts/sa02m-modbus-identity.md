@@ -22,3 +22,13 @@ slaves. Do not synthesize an ACK to drain it: the queue is not owned by this
 configuration. On the bench, record the offending bank and remove it from the
 line or correct the roster; verify the classic fallback and event recovery
 before reuse. This pilot does not alter event arbitration.
+
+The legacy SN hint table is not a production allocation registry. In two
+historical ranges it lists both СЭ-02м-3 and 10DICON, or both DTV and
+6DO5DI2AO. Discovery leaves the signature unknown when more than one or no
+entry matches. A single historical match remains only an inferred display
+hint. Direct HR290 is authoritative; a CRC-valid Fast response from a
+different SN does not identify this target. Neither a missing signature
+nor an inferred hint can select a firmware family. These changes do not
+alter any interval or factory provisioning policy.
+

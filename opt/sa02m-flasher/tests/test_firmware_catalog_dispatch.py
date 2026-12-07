@@ -60,27 +60,65 @@ class TestCatalogRunnerDispatch(unittest.TestCase):
         for ext, wire in ((".bin", raw), (".fw", packed(raw, b"12AI"))):
             self.assert_manifest_refused_before_port("MR-02m_1.2.3.4" + ext, wire, "1.2.3.4", "MR-02m")
 
-    def test_extended_scan_retries_inferred_signature_and_marks_only_wire_evidence(self) -> None:
+    def test_historical_serial_ranges_never_pick_a_flash_family(self) -> None:
+        from sa02m_flasher import scanner, serial_ranges
+        cases = (
+            (235581384, ("10DICON", "SE02M3")),
+            (235586384, ("6DO5DI2AO", "DTV")),
+            (235546384, ("6DO",)),
+            (1234, ()),
+        )
+        for sn, candidates in cases:
+            with self.subTest(sn=sn):
+                self.assertEqual(serial_ranges.signature_candidates_from_serial(sn), candidates)
+                row = scanner.DeviceInfo(12, 115200, "N", 1, "", "1.0.0.1", "0.0.0.1", sn, False)
+                hint = scanner._apply_signature_from_serial_if_missing(row)
+                self.assertEqual(hint.signature, candidates[0] if len(candidates) == 1 else "")
+                self.assertEqual(hint.signature_inferred, len(candidates) == 1)
+                for image in (
+                    SimpleNamespace(file="mr.fw", kind="app", device="MR-02m"),
+                    SimpleNamespace(file="ce.fw", kind="app", device="CE-02m-3"),
+                    SimpleNamespace(file="dtv.fw", kind="app", device="RTU-Sensor"),
+                    SimpleNamespace(file="wb.wbfw", kind="app", device="WB"),
+                ):
+                    _, err = runner._resolve_flash_route_for_device(
+                        {"signature": hint.signature, "signature_inferred": hint.signature_inferred}, image)
+                    self.assertIn("290", err)
+
+    def test_extended_scan_uses_direct_signature_and_keeps_conflicting_hint_unknown(self) -> None:
         from sa02m_flasher import scanner
-        sn = 235581384  # Overlapping meter/10DICON production range.
-        for responder, expected, inferred in ((sn, "CE02M3", False), (sn + 1, "10DICON", True)):
-            with self.subTest(responder=responder), contextlib.ExitStack() as stack:
-                raw = scanner.DeviceInfo(12, 115200, "N", 1, "", "1.0.0.1", "0.0.0.1", sn, False)
-                guess = scanner._apply_signature_from_serial_if_missing(raw)
-                self.assertTrue(guess.signature_inferred)
-                def transfer(ser, request, **kwargs):
-                    reg = int.from_bytes(request[8:10], "big")
-                    payload = (b"".join(bytes((0, c)) for c in b"CE02M3".ljust(12, b"\0"))
-                               if reg == 290 else bytes(16))
-                    frame = b"\xfd\x46\x09" + responder.to_bytes(4, "big") + bytes((3, len(payload))) + payload
-                    return frame + runner.modbus_rtu.crc16_modbus(frame).to_bytes(2, "little")
-                for name, result in (("_wb_ext_scan", [(12, sn)]), ("scan_address", guess),
-                                     ("open_port", mock.Mock()), ("_wb_ext_scan_host_preamble", None)):
-                    stack.enter_context(mock.patch.object(scanner, name, return_value=result))
-                bus = stack.enter_context(mock.patch.object(scanner, "send_receive", side_effect=transfer))
-                _, _, devices = scanner._broadcast_probe_bauds("/dev/test", [(115200, "N", 1)])
-                self.assertTrue(bus.called)
-                self.assertEqual((devices[0].signature, devices[0].signature_inferred), (expected, inferred))
+        cases = (
+            (235581384, "CE02M3", "CE02M3", "CE-02m-3"),
+            (235586384, "Sens.", "Sens", "RTU-Sensor"),
+        )
+        for sn, wire_signature, expected, product in cases:
+            for matching_reply in (True, False):
+                responder = sn if matching_reply else sn + 1
+                with self.subTest(sn=sn, responder=responder), contextlib.ExitStack() as stack:
+                    raw = scanner.DeviceInfo(12, 115200, "N", 1, "", "1.0.0.1", "0.0.0.1", sn, False)
+                    hint = scanner._apply_signature_from_serial_if_missing(raw)
+                    self.assertEqual((hint.signature, hint.signature_inferred), ("", False))
+                    def transfer(ser, request, **kwargs):
+                        reg = int.from_bytes(request[8:10], "big")
+                        payload = (b"".join(bytes((0, c)) for c in wire_signature.encode().ljust(12, b"\0"))
+                                   if reg == 290 else bytes(16))
+                        frame = b"\xfd\x46\x09" + responder.to_bytes(4, "big") + bytes((3, len(payload))) + payload
+                        return frame + runner.modbus_rtu.crc16_modbus(frame).to_bytes(2, "little")
+                    for name, result in (("_wb_ext_scan", [(12, sn)]), ("scan_address", hint),
+                                         ("open_port", mock.Mock()), ("_wb_ext_scan_host_preamble", None)):
+                        stack.enter_context(mock.patch.object(scanner, name, return_value=result))
+                    bus = stack.enter_context(mock.patch.object(scanner, "send_receive", side_effect=transfer))
+                    _, _, devices = scanner._broadcast_probe_bauds("/dev/test", [(115200, "N", 1)])
+                    self.assertTrue(bus.called)
+                    self.assertEqual((devices[0].signature, devices[0].signature_inferred),
+                                     (expected if matching_reply else "", False))
+                    target = {"signature": devices[0].signature,
+                              "signature_inferred": devices[0].signature_inferred}
+                    same = SimpleNamespace(file="same.fw", kind="app", device=product)
+                    other = SimpleNamespace(file="other.fw", kind="app", device="MR-02m")
+                    self.assertEqual(runner._resolve_flash_route_for_device(target, same)[1] is None,
+                                     matching_reply)
+                    self.assertIsNotNone(runner._resolve_flash_route_for_device(target, other)[1])
 
     def test_swapped_serial_words_require_a_valid_fast_reply_for_the_selected_sn(self) -> None:
         serial = 0x0E0A03E8

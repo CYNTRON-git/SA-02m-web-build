@@ -1557,7 +1557,7 @@ def _resolve_flash_route_for_device(
     """
     dev_sig = str(device.get("signature") or "").strip()
     firmware_is_wb = _firmware_file_is_wb(entry)
-    if device.get("signature_inferred"):
+    if device.get("signature_inferred") or mp.firmware_identity_missing(dev_sig):
         return False, "Требуется опознание семейства устройства по регистру 290."
     is_bl_fw = (entry.kind or "").lower() == "bootloader"
     err = validate_firmware_device_route(
@@ -2039,3 +2039,4 @@ def _direct_modbus_bus_write(device_path: str, device: Dict[str, Any], target_mo
         return _write_single(send, slave, device_config.REG_FAST_MODBUS, int(target_mode) & 0xFFFF, 800)
     finally:
         close_transport()
+
