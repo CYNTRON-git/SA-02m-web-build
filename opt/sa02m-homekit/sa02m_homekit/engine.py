@@ -104,6 +104,10 @@ class Engine:
         self._events: Deque[Event] = deque()
         self._events_dropped = 0
 
+    def _mqtt_owner(self, topic: str) -> Optional[str]:
+        resolver = getattr(type(self.registry), "mqtt_owner", None)
+        return resolver(self.registry, topic) if callable(resolver) else mqtt_device_of(topic)
+
     # ── accessory set ────────────────────────────────────────────────────
     def rebuild(self, *, document_loaded: bool = True) -> bool:
         """Re-project the registry's catalogue. True when what iOS caches
@@ -143,7 +147,7 @@ class Engine:
                 if not topic:
                     continue
                 by_topic.setdefault(topic, set()).add(did)
-                mid = mqtt_device_of(topic)
+                mid = self._mqtt_owner(topic)
                 if mid:
                     by_mid.setdefault(mid, set()).add(did)
         counters: Dict[str, Tuple[str, int, str, Any]] = {}
@@ -199,7 +203,7 @@ class Engine:
             if hit is None and topic.endswith(_META_ERROR):
                 hit = self._by_topic.get(topic[: -len(_META_ERROR)])
             if hit is None:
-                mid = mqtt_device_of(topic)
+                mid = self._mqtt_owner(topic)
                 hit = self._by_mid.get(mid, set()) if mid else set()
             return set(hit)
 

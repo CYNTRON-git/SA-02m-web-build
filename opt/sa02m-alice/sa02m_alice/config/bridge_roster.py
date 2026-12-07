@@ -118,6 +118,23 @@ def bridge_topic(topic):
     name, _, control = path[len("/devices/"):].rpartition("/controls/")
     control = control.removesuffix("/on")
     return (name, control) if name and control and "/" not in control else ("", "")
+
+
+def bridge_topic_owner(topic):
+    """Return a syntactic owner candidate, not an admission or alias assertion."""
+    path = str(topic or "")
+    if not path.startswith("/devices/"):
+        return ""
+    stem = path.removesuffix("/meta/error")
+    name, _ = bridge_topic(stem)
+    if name:
+        return name
+    # Owner-level metadata has no '/controls/' segment; an invalid control
+    # path must not be reinterpreted as a second owner's availability.
+    rest = stem[len("/devices/"):]
+    if stem != path and rest and not any(part in ("", "controls", "meta") for part in rest.split("/")[1:]):
+        return rest
+    return ""
 # The released .32 compose routine only registers in memory. Unknown older
 # entry points have no declared bus-free capability and cannot clear an alarm.
 _RELEASE_32 = "618f8a6ff15c688faa04e4c70a3049cff82cdfbe3e83096a4c3c2b62b036c73a"
