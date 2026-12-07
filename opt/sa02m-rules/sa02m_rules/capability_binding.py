@@ -74,14 +74,20 @@ def write_blocker():
         writable = getattr(inventory, "LED_WRITABLE", ())
     families = {}
     previous = None
+    retry = False
+    stale_owners = frozenset()
     reader = _roster_reader()
 
     def refresh():
-        nonlocal families, previous
+        nonlocal families, previous, retry, stale_owners
         scope = getattr(reader, "producer_scope", lambda: (reader.PRODUCER,))()
         revision = tuple((path, file_token(path)) for path in (*source_paths(), *scope))
-        if previous != revision:
-            families = reader.merge_families(families, _bridge_families(reader))
+        if previous != revision or retry:
+            evidence = _bridge_families(reader)
+            families = reader.merge_families(families, evidence)
+            stale = getattr(getattr(inventory, "bridge_families", None), "stale_owned_ids", None)
+            retry = evidence is None or getattr(evidence, "uncertain", False)
+            stale_owners = stale() if retry and callable(stale) else frozenset()
             previous = revision
         return revision
 
@@ -94,7 +100,7 @@ def write_blocker():
         if not device or not control or "/" in control:
             return ""
         refresh()
-        if device in getattr(families, "blocked", ()):
+        if device in getattr(families, "blocked", ()) or device in stale_owners:
             if (device in getattr(families, "observed_led", ()) and control in known
                     and control not in writable):
                 return "read_only"

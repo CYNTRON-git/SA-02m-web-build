@@ -458,9 +458,13 @@ def led_readonly_source(*, follow_changes=False):
         if files != previous_files or retry:
             updated, unavailable = bridge_families.load_families(topics.YAML_CANDIDATES, topics._load_yaml)
             families = bridge_families.merge_families(families, updated)
-            stale_owners = bridge_families.stale_owned_ids() if unavailable else frozenset()
+            # A stale allowed family never authorizes. The redacted index
+            # can still identify an owner to deny when the current source
+            # is unreadable, malformed, or lacks a trustworthy producer.
+            incomplete = unavailable or updated is None or getattr(updated, "uncertain", False)
+            stale_owners = bridge_families.stale_owned_ids() if incomplete else frozenset()
             # A failed live read can be repaired in place with identical stat fields.
-            retry = follow_changes and updated is None
+            retry = follow_changes and incomplete
             previous_files = files
         return files, retry, unavailable
 
@@ -472,7 +476,7 @@ def led_readonly_source(*, follow_changes=False):
         blocked = device_id in getattr(families, "blocked", ())
         # If the installed YAML exists but its current evidence cannot be
         # read, no previously known owned ID may acquire a write by fallback.
-        if blocked or unavailable and (device_id in families or device_id in stale_owners):
+        if blocked or device_id in stale_owners or unavailable and device_id in families:
             if control in LED_READONLY and device_id in getattr(families, "observed_led", ()):
                 return "read_only"  # preserve an already known, intrinsic protection
             return "not_admitted"

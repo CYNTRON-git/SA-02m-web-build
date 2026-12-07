@@ -212,5 +212,100 @@ class BridgeCommandAdmissionTests(unittest.TestCase):
         self.assertEqual(uncertain.reason("/devices/floor/kitchen/controls/ocp_r"), "read_only")
 
 
+    def assert_owned_write_refused(self, registry, binding):
+        registry.note_mqtt(POWER, "1")
+        registry.note_mqtt(OUTSIDE, "1")
+        result, commands = registry.apply_actions(action("lamp"))
+        self.assertEqual(commands, [])
+        self.assertEqual(result[0]["capabilities"][0].get("error_code"), "DEVICE_UNREACHABLE")
+        self.assertEqual(registry.get_cached(POWER), "1")
+        self.assertEqual(registry.apply_actions(action("manual"))[1], [(OUTSIDE + "/on", "0")])
+        publish = Mock(return_value=True)
+        engine = Engine(registry, AidStore(str(self.root / "denied-aids.json")), publish)
+        engine.rebuild()
+        with self.assertLogs("sa02m_homekit.engine", "WARNING"), self.assertRaises(WriteRefused):
+            engine.write("lamp", binding, False)
+        publish.assert_not_called()
+
+    def rules_app(self):
+        path = self.root / "blocked-devices.conf"
+        path.write_text(json.dumps(self.doc))
+        with patch.object(service, "ALICE_DEVICES", str(path)):
+            return service.RulesApp(Mock(), str(self.root / "blocked-rules.json"))
+
+    def open_healthy_registry(self):
+        self.config(row(ALIAS, "template", 1), row("previous", "template", 3))
+        warm = DeviceRegistry(self.doc, profile=constants.CATALOGUE_PROFILE)
+        engine = Engine(warm, AidStore(str(self.root / "seed-aids.json")), Mock())
+        engine.rebuild()
+        binding = next(spec for spec in engine.specs if spec.device_id == "lamp").services[0].bindings[0]
+        self.assertEqual(warm._led_readonly.reason(POWER), "")
+        return warm, binding
+
+    def test_readable_malformed_source_does_not_restore_cached_permissions(self):
+        warm, binding = self.open_healthy_registry()
+        bridge_families.write_index(self.source, self.index)
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy), ExitStack() as stack:
+                if legacy:
+                    stack.enter_context(patch.object(capability_binding, "led_readonly_source", None))
+                self.config(row(ALIAS, "template", 1), row("previous", "template", 3))
+                bridge_families.write_index(self.source, self.index)
+                rules = self.rules_app()
+                self.assertEqual(rules.check_target("lamp", "on_off"), "")
+                # Operator can read the file; parsing, not access, failed.
+                self.source.write_text("devices: [")
+                self.assertEqual(bridge_families.load_families((self.source,), topics._load_yaml), (None, False))
+                for registry in (warm, DeviceRegistry(self.doc, profile=constants.CATALOGUE_PROFILE)):
+                    self.assert_owned_write_refused(registry, binding)
+                for app in (rules, self.rules_app()):
+                    self.assertEqual(app.pub("lamp", "on_off", True), "not admitted")
+                    app.client.publish.assert_not_called()
+                    self.assertIsNone(app.pub("manual", "on_off", True))
+                # An exact, valid current configuration can release the quarantine.
+                self.config(row(ALIAS, "template", 1))
+                self.assertEqual(rules.check_target("lamp", "on_off"), "")
+                self.assertEqual(warm._led_readonly.reason(POWER), "")
+
+    def test_missing_driver_or_entry_dependency_cannot_approve_named_rows(self):
+        warm, binding = self.open_healthy_registry()
+        import bridge_led
+        rows = [row(ALIAS, "led", 1), row("healthy", "template", 2)]
+        for fault in ("driver", "entry"):
+            with self.subTest(fault=fault), ExitStack() as stack:
+                self.config(*rows)
+                if fault == "driver":
+                    stack.enter_context(patch.object(bridge_led, "LedPoller", side_effect=ImportError("test only")))
+                    accepted, refused = bridge_roster.bridge_admission(rows)
+                    self.assertEqual(accepted, [("template", "healthy")])
+                    self.assertEqual(refused[0]["reason"], "driver_unavailable")
+                else:
+                    stack.enter_context(patch.dict(sys.modules, {"serial": None}))
+                    with self.assertRaises((ImportError, SystemExit)):
+                        bridge_roster.bridge_admission(rows)
+                families = bridge_roster.admitted_families({"devices":rows})
+                for registry in (warm, DeviceRegistry(self.doc, profile=constants.CATALOGUE_PROFILE)):
+                    self.assert_owned_write_refused(registry, binding)
+                self.assertTrue(families.uncertain)
+                self.assertEqual(families.blocked, {ALIAS, "healthy"})
+                self.assertEqual(warm._led_readonly.reason("/devices/previous/controls/power"), "not_admitted")
+                self.assertEqual(warm._led_readonly.reason("/devices/healthy/controls/power"), "not_admitted")
+                self.assertEqual(warm._led_readonly.reason(POWER), "not_admitted")
+                self.assertEqual(warm._led_readonly.reason(OUTSIDE), "")
+                for legacy in (False, True):
+                    with self.subTest(legacy=legacy), ExitStack() as local:
+                        if legacy:
+                            local.enter_context(patch.object(capability_binding, "led_readonly_source", None))
+                        rules = self.rules_app()
+                        self.assertEqual(rules.pub("lamp", "on_off", True), "not admitted")
+                        rules.client.publish.assert_not_called()
+                        self.assertIsNone(rules.pub("manual", "on_off", True))
+                bridge_families.write_index(self.source, self.index)
+                with patch.object(bridge_families.os, "access", return_value=False):
+                    self.assertEqual(inventory.led_readonly_source().reason(POWER), "not_admitted")
+        self.assertEqual(warm._led_readonly.reason(POWER), "")  # same YAML, dependency restored
+        self.assertEqual(warm._led_readonly.reason(ALARM), "read_only")
+
+
 if __name__ == "__main__":
     unittest.main()

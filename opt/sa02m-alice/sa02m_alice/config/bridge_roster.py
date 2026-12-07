@@ -200,17 +200,18 @@ def bridge_admission(rows):
 
 class FamilyEvidence(dict):
     """Known family observations and independent, non-writable named refusals."""
-    def __init__(self, values=(), *, unidentified=False, blocked=(), publishable=True):
+    def __init__(self, values=(), *, unidentified=False, blocked=(), publishable=True, uncertain=False):
         super().__init__(values)
         self.unidentified = unidentified
         self.blocked = frozenset(blocked)
         self.publishable = publishable
+        self.uncertain = uncertain
 
 
-def _possible_leds(rows, *, uncertain_ids=False):
-    # With no trustworthy negative evidence, an explicit LED can still arm
-    # protection, including on an alias previously owned by a template.
-    result = FamilyEvidence(unidentified=True)
+def _possible_leds(rows):
+    # A missing producer or ambiguous source cannot attest to any write.
+    # An explicit LED still provides deny-only diagnostic protection.
+    result = FamilyEvidence(unidentified=True, uncertain=True)
     for row in rows:
         if not isinstance(row, dict) or type(row.get("id")) not in (str, int):
             continue
@@ -219,19 +220,23 @@ def _possible_leds(rows, *, uncertain_ids=False):
             continue
         if isinstance(row.get("type"), str) and row["type"].lower() == "led":
             result[name] = True
-        elif uncertain_ids:
+        else:
             result.setdefault(name, None)
+    result.blocked = frozenset(result)
     return result or None
 
 
 def merge_families(previous, evidence):
     if evidence is None:
-        return previous
-    partial = getattr(evidence, "unidentified", False)
+        # A previous accepted configured owner remains identifiable, but a
+        # malformed replacement cannot carry forward its write authority.
+        evidence = FamilyEvidence(unidentified=True, uncertain=True)
+    uncertain = getattr(evidence, "uncertain", False)
+    partial = getattr(evidence, "unidentified", False) or uncertain
     blocked = set(getattr(previous, "blocked", ())) if partial else set()
     old_led = getattr(previous, "observed_led", {name for name, led in previous.items() if led is True})
     observed_led = set(old_led) if partial else set()
-    current = FamilyEvidence(previous if partial else (), unidentified=partial)
+    current = FamilyEvidence(previous if partial else (), unidentified=partial, uncertain=uncertain)
     for name, led in evidence.items():
         current[name] = previous.get(name, True) if led is None else led
         if led is None:
@@ -244,6 +249,8 @@ def merge_families(previous, evidence):
         if led is not None:
             blocked.discard(name)
     current.observed_led = frozenset(observed_led)
+    if uncertain:
+        blocked.update(current)
     current.blocked = frozenset(blocked | set(getattr(evidence, "blocked", ())))
     return current
 
@@ -261,11 +268,11 @@ def admitted_families(doc):
         prepared, refused = bridge_admission(rows)
     except (AttributeError, ImportError, IndexError, KeyError, OSError, OverflowError, RecursionError,
             subprocess.SubprocessError, SystemExit, TypeError, ValueError):
-        return _possible_leds(rows, uncertain_ids=True)
+        return _possible_leds(rows)
     # A missing reader dependency may remove a real producer participant
     # from a shared framing or endpoint constraint. No negative is proven.
     if any(entry["reason"] == "driver_unavailable" for entry in refused):
-        return _possible_leds(rows, uncertain_ids=True)
+        return _possible_leds(rows)
     rejected = set()
     unidentified = False
     result = FamilyEvidence()
