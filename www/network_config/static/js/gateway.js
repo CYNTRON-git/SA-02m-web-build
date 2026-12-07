@@ -227,7 +227,7 @@ function _renderDevicePanel(area) {
             <th>TCP</th>
             <th>Бод</th>
             <th>Статус</th>
-            <th>${uiT('Последний SN ведомого')}</th>
+            <th>${uiT('Последний замеченный SN ведомого')}</th>
           </tr>
         </thead>
         <tbody>
@@ -283,7 +283,7 @@ function _renderPortPanel(area, port) {
 
       ${_ownershipScopeHtml(port)}
       <div id="gw-downstream-${port}" class="field-hint">
-        ${uiT('Последний SN ведомого')} — ${_downstreamIdentityHtml(st)}
+        ${uiT('Последний замеченный SN ведомого')} — ${_downstreamIdentityHtml(st)}
       </div>
       <div class="gw-form-rows">
 
@@ -607,7 +607,7 @@ function _refreshActivePanel() {
     const st = (_status.ports || {})[_activeSub] || {};
     if (countersEl) countersEl.innerHTML = _countersHtml(st);
     const downstreamEl = document.getElementById(`gw-downstream-${_activeSub}`);
-    if (downstreamEl) downstreamEl.innerHTML = `${uiT('Последний SN ведомого')} — ${_downstreamIdentityHtml(st)}`;
+    if (downstreamEl) downstreamEl.innerHTML = `${uiT('Последний замеченный SN ведомого')} — ${_downstreamIdentityHtml(st)}`;
   }
 }
 
@@ -652,7 +652,13 @@ function _downstreamIdentityHtml(st) {
       (seen.outer_fc !== 0x46 && seen.outer_fc !== 0x60)) return '—';
   const hex = '0x' + seen.serial.toString(16).toUpperCase().padStart(8, '0');
   const fc = '0x' + seen.outer_fc.toString(16).toUpperCase();
-  return `${seen.serial} (${hex}) · Modbus ${seen.unit} · FC ${fc}`;
+  const timestamp = Number.isFinite(seen.observed_at) && seen.observed_at > 0
+    ? new Date(seen.observed_at * 1000)
+    : null;
+  const lastSeen = timestamp && Number.isFinite(timestamp.getTime())
+    ? uiT('Последний ответ') + ': ' + timestamp.toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
+    : uiT('Время последнего ответа неизвестно');
+  return `${seen.serial} (${hex}) · Modbus ${seen.unit} · FC ${fc} · ${lastSeen}`;
 }
 
 // ── Status helpers ────────────────────────────────────────────────────────────
