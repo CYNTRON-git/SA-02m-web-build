@@ -14,15 +14,14 @@ over a fake port, for every config in CONFIGS, then
     incl. a channel disabled in channels_enabled or a phase left out of
     `phases`),
   - every valued control carries meta/readonly,
-  - every valued control carries meta/units except the dimensionless ones
-    (DIMENSIONLESS); with every channel on the unit-less set must EQUAL it, so
-    a stale exemption fails too.
+  - every valued control carries meta/units except the dimensionless measurements
+    and the text serial identity; with every channel on the unit-less set must
+    equal those explicit exceptions, so a stale exemption fails too.
 """
 from __future__ import annotations
 
 import re
 import sys
-import threading
 import types
 import unittest
 from pathlib import Path
@@ -65,6 +64,8 @@ DEV = "ce02m3-COMtest-14"
 # and ct_ratio_x1000 is the CT ratio K x1000.
 DIMENSIONLESS = frozenset({"pf_a", "pf_b", "pf_c", "pf_total",
                            "ct_ratio_x1000"})
+UNITLESS = DIMENSIONLESS | {"serial"}  # The serial is a text identity, not a measurement.
+FIXTURE_SERIAL = 0xE1234567
 
 _ALL_ON = {
     "voltages": True, "line_voltages": True, "currents": True,
@@ -94,6 +95,8 @@ class _FakePort:
     """Answers every read with `count` non-zero registers (no 0x8000 gaps)."""
 
     def read_input_registers(self, addr, start, count):
+        if (start, count) == (270, 2):
+            return [0x4567, 0xE123]
         return [(start + i) % 0x7FFF + 1 for i in range(count)]
 
     def read_holding_registers(self, addr, start, count):
@@ -101,21 +104,16 @@ class _FakePort:
 
 
 def _capturing_publisher():
-    pub = bridge_mqtt.MQTTPublisher.__new__(bridge_mqtt.MQTTPublisher)
-    pub._lock = threading.Lock()
-    pub._retain = True
-    pub._unchanged_republish_s = 0
-    pub._last_pub = {}
-    pub._ctrl_meta = {}
-    pub._ctrl_meta_pub = {}
-    pub._dev_meta = {}
-    pub._dev_meta_pub = {}
-    topics: list[str] = []
-    pub.pub = lambda topic, payload, retain=None: topics.append(topic)
+    topics: dict[str, str] = {}
+    client = mock.Mock()
+    client.publish.side_effect = lambda topic, payload, **_kw: topics.__setitem__(topic, payload)
+    # Use the actual publisher state and publish path; only Paho is inert.
+    with mock.patch.object(bridge_mqtt.mqtt, "Client", return_value=client):
+        pub = bridge_mqtt.MQTTPublisher({"max_unchanged_interval": 0})
     return pub, topics
 
 
-def _full_cycle_topics(extra_cfg: dict) -> list[str]:
+def _full_cycle_topics(extra_cfg: dict) -> dict[str, str]:
     pub, topics = _capturing_publisher()
     cfg = {"id": DEV, "type": "ce02m3", "port": "/dev/COMtest", "address": 14}
     cfg.update(extra_cfg)
@@ -152,14 +150,20 @@ class TestCe02m3MetaNames(unittest.TestCase):
     maxDiff = None
 
     def setUp(self):
-        self.runs = {n: _split(_full_cycle_topics(c))
-                     for n, c in CONFIGS.items()}
+        self.topics = {n: _full_cycle_topics(c) for n, c in CONFIGS.items()}
+        self.runs = {n: _split(topics) for n, topics in self.topics.items()}
 
     def test_capture_is_not_vacuous(self):
         # An empty capture would pass the orphan check trivially.
         valued, meta = self.runs["all_on"]
         self.assertIn("power_total", valued)
         self.assertIn("voltage_a", valued)
+        serial_topic = f"/devices/{DEV}/controls/serial"
+        topics = self.topics["all_on"]
+        self.assertEqual(topics[serial_topic], str(FIXTURE_SERIAL))
+        self.assertEqual(topics[f"{serial_topic}/meta/type"], "text")
+        self.assertEqual(topics[f"{serial_topic}/meta/readonly"], "1")
+        self.assertNotIn(f"{serial_topic}/meta/units", topics)
         self.assertGreaterEqual(len(valued), 40)
         self.assertGreaterEqual(len(meta), 40)
         valued, _ = self.runs["one_phase_most_off"]
@@ -182,17 +186,17 @@ class TestCe02m3MetaNames(unittest.TestCase):
                     sorted(n for n in valued
                            if "readonly" not in meta.get(n, set())), [])
 
-    def test_every_valued_control_carries_units_unless_dimensionless(self):
+    def test_every_valued_control_carries_units_unless_unitless_by_contract(self):
         for cfg, (valued, meta) in self.runs.items():
             with self.subTest(cfg=cfg):
                 unitless = {n for n in valued
                             if "units" not in meta.get(n, set())}
-                self.assertEqual(sorted(unitless - DIMENSIONLESS), [])
+                self.assertEqual(sorted(unitless - UNITLESS), [])
         valued, meta = self.runs["all_on"]
         self.assertEqual(
             {n for n in valued if "units" not in meta.get(n, set())},
-            set(DIMENSIONLESS),
-            "a DIMENSIONLESS name now carries units or is no longer valued")
+            set(UNITLESS),
+            "an explicitly unit-less control now carries units or is no longer valued")
 
     def test_power_total_carries_watts(self):
         _, meta = self.runs["all_on"]

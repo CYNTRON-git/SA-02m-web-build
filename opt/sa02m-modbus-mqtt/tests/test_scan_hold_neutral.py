@@ -196,12 +196,32 @@ class TestStatefulPause(unittest.TestCase):
 
     def test_led_optional_pause_does_not_paint_aux_and_text_faults(self):
         import test_led_poller as led_tests
-        p, pub, port = led_tests._poller()
-        with mock.patch.object(port, "read_holding_registers", side_effect=serial.ScanHold) as read:
+        regs = led_tests.led_bank()
+        regs.update({("i", 270): 0x4567, ("i", 271): 0xE123})
+        p, pub, port = led_tests._poller(regs=regs)
+        with mock.patch.object(port, "read_input_registers", wraps=port.read_input_registers) as read_serial, \
+                mock.patch.object(port, "read_holding_registers", side_effect=serial.ScanHold) as read_optional:
             with self.assertRaises(serial.ScanHold):
                 p.poll_slow_if_due(1000000)
-        self.assertEqual(read.call_count, 1)
+        read_serial.assert_called_once_with(p.address, 270, 2)
+        read_optional.assert_called_once_with(p.address, led_tests.lm.MB2WS_FX_AUX, 1)
+        pub.pub_control.assert_called_once_with(p.device_id, "serial", str(0xE1234567))
+        # The earlier successful serial read may only clear its own error.
+        pub.pub_error.assert_called_once_with(p.device_id, "serial", "")
+        self.assertEqual(port.writes, [])
+
+    def test_led_serial_input_pause_stops_before_optional_holding_reads(self):
+        import test_led_poller as led_tests
+        p, pub, port = led_tests._poller()
+        with mock.patch.object(port, "read_input_registers", side_effect=serial.ScanHold) as read_serial, \
+                mock.patch.object(port, "read_holding_registers") as read_optional:
+            with self.assertRaises(serial.ScanHold):
+                p.poll_slow_if_due(1000000)
+        read_serial.assert_called_once_with(p.address, 270, 2)
+        read_optional.assert_not_called()
+        pub.pub_control.assert_not_called()
         pub.pub_error.assert_not_called()
+        self.assertEqual(port.writes, [])
 
     def test_carel_pause_does_not_retry_alarm_block(self):
         import bridge_carel

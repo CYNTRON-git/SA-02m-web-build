@@ -237,11 +237,14 @@ class TestCompose(_Isolated):
         self.assertEqual(len(by_bus), 2)
 
     def test_a_real_rtu_baud_conflict_is_still_reported(self):
-        devices = [{"id": "a", "type": "mr02m", "port": "/dev/COM2", "baudrate": 9600},
-                   {"id": "b", "type": "mr02m", "port": "/dev/COM2", "baudrate": 19200},
+        # Different units exercise the baud diagnostic, not duplicate-address refusal.
+        devices = [{"id": "a", "type": "mr02m", "port": "/dev/COM2", "baudrate": 9600, "address": 1},
+                   {"id": "b", "type": "mr02m", "port": "/dev/COM2", "baudrate": 19200, "address": 2},
                    _tcp_template(id="c")]
         with self.assertLogs("bridge", level="ERROR") as logs:
-            self._compose(devices)
+            by_bus, _fmb, refused = self._compose(devices)
+        self.assertEqual(refused, [])
+        self.assertEqual(set(by_bus), {"/dev/COM2:9600", "/dev/COM2:19200", "tcp:192.0.2.10:502"})
         self.assertEqual(len([ln for ln in logs.output if "several baud" in ln]), 1)
 
     def test_a_refused_tcp_entry_is_skipped_loudly_and_rtu_still_registers(self):
