@@ -8,15 +8,21 @@ import stat
 import tempfile
 
 from ..common.config_store import file_fingerprint, file_revision
-from .bridge_roster import PRODUCER, FamilyEvidence, MAX_BYTES, admitted_families, merge_families, parse_yaml, read_regular, yaml_devices
+from .bridge_roster import PRODUCER, FamilyEvidence, MAX_BYTES, admitted_families, merge_families, parse_yaml, producer_scope, read_regular, yaml_devices
 
 SOURCE = "/etc/sa02m-modbus-mqtt.yaml"
 INDEX = "/run/sa02m-homekit-families/devices.json"
 
 
+def producer_files():
+    return producer_scope(PRODUCER)
+
+
 def _index_revision(st):
-    # Readers must not authorize from a pre-validation writer's partial roster.
-    return [5, *file_revision(st), *(file_fingerprint(PRODUCER) or ())]
+    # Pre-refusal indices and indices verified under different endpoint rules
+    # cannot authorize a command. Missing files get explicit placeholders.
+    inputs = [file_fingerprint(path) for path in producer_files()]
+    return [6, *file_revision(st), *(list(value) if value is not None else None for value in inputs)]
 
 
 def write_index(source, destination):
@@ -24,7 +30,7 @@ def write_index(source, destination):
     content, source_stat = read_regular(source)
     revision = _index_revision(source_stat)
     families = admitted_families(parse_yaml(content))
-    if families is None:
+    if families is None or not families.publishable:
         raise ValueError("invalid bridge device list")
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(destination))
     try:
@@ -32,6 +38,8 @@ def write_index(source, destination):
             document = {"revision": revision, "led": families}
             if families.unidentified:
                 document["unidentified"] = True
+            if families.blocked:
+                document["blocked"] = sorted(families.blocked)
             json.dump(document, output, separators=(",", ":"))
         os.chmod(tmp, 0o640)
         os.replace(tmp, destination)
@@ -48,12 +56,31 @@ def _read_index(source):
         if isinstance(index, dict) and index.get("revision") == revision:
             families = index.get("led")
             unidentified = index.get("unidentified", False)
+            blocked = index.get("blocked", [])
             if (type(unidentified) is bool and isinstance(families, dict)
-                    and all(v is None or type(v) is bool for v in families.values())):
-                return FamilyEvidence(families, unidentified=unidentified)
+                    and all(v is None or type(v) is bool for v in families.values())
+                    and isinstance(blocked, list) and all(type(item) is str and item in families for item in blocked)
+                    and len(blocked) == len(set(blocked))):
+                return FamilyEvidence(families, unidentified=unidentified, blocked=blocked)
     except (OSError, ValueError, RecursionError):
         pass
     return None
+
+
+def stale_owned_ids():
+    """Old or stale redacted data may deny a known owner's writes, never allow them."""
+    try:
+        index = json.loads(read_regular(INDEX)[0])
+        if not isinstance(index, dict):
+            return frozenset()
+        revision, families = index.get("revision"), index.get("led")
+        if (not isinstance(revision, list) or not revision or type(revision[0]) is not int
+                or revision[0] not in (2, 3, 4, 5, 6) or not isinstance(families, dict)
+                or not all(v is None or type(v) is bool for v in families.values())):
+            return frozenset()
+        return frozenset(name for name in families if name.strip())
+    except (OSError, ValueError, RecursionError):
+        return frozenset()
 
 
 def load_families(paths, load_yaml):

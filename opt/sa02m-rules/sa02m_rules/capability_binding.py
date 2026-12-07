@@ -55,9 +55,9 @@ def _bridge_families(bridge_roster):
 def write_blocker():
     if led_readonly_source is not None and hasattr(getattr(inventory, "bridge_families", None), "merge_families"):
         readonly = led_readonly_source(follow_changes=True)
-        if hasattr(readonly, "refresh"):
+        if hasattr(readonly, "refresh") and callable(getattr(readonly, "reason", None)):
             def reason(topic):
-                return "read_only" if readonly(topic) else ""
+                return readonly.reason(topic)
             reason.refresh = readonly.refresh
             return reason
 
@@ -78,7 +78,8 @@ def write_blocker():
 
     def refresh():
         nonlocal families, previous
-        revision = tuple((path, file_token(path)) for path in (*source_paths(), reader.PRODUCER))
+        scope = getattr(reader, "producer_scope", lambda: (reader.PRODUCER,))()
+        revision = tuple((path, file_token(path)) for path in (*source_paths(), *scope))
         if previous != revision:
             families = reader.merge_families(families, _bridge_families(reader))
             previous = revision
@@ -93,6 +94,11 @@ def write_blocker():
         if not device or not control or "/" in control:
             return ""
         refresh()
+        if device in getattr(families, "blocked", ()):
+            if (device in getattr(families, "observed_led", ()) and control in known
+                    and control not in writable):
+                return "read_only"
+            return "not_admitted"
         if device in families:
             led = families[device]
         else:

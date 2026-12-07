@@ -103,6 +103,21 @@ def picker_id(row):
 _HERE = Path(__file__).resolve()
 _OPT = _HERE.parents[2 if _HERE.parent.name == "sa02m_rules" else 3]
 PRODUCER = _OPT / "sa02m-modbus-mqtt" / "modbus_mqtt_bridge.py"
+ADMISSION_MODULES = ("bridge_admission.py", "bridge_bus.py", "bridge_meta.py")
+
+
+def producer_scope(entry=None):
+    entry = Path(PRODUCER if entry is None else entry)
+    return (entry, *(entry.with_name(name) for name in ADMISSION_MODULES))
+
+
+def bridge_topic(topic):
+    path = str(topic or "").strip()
+    if not path.startswith("/devices/"):
+        return "", ""
+    name, _, control = path[len("/devices/"):].rpartition("/controls/")
+    control = control.removesuffix("/on")
+    return (name, control) if name and control and "/" not in control else ("", "")
 # The released .32 compose routine only registers in memory. Unknown older
 # entry points have no declared bus-free capability and cannot clear an alarm.
 _RELEASE_32 = "618f8a6ff15c688faa04e4c70a3049cff82cdfbe3e83096a4c3c2b62b036c73a"
@@ -167,10 +182,12 @@ def bridge_admission(rows):
 
 
 class FamilyEvidence(dict):
-    """None keeps the last family for that id; an anonymous refusal keeps unmentioned ids."""
-    def __init__(self, values=(), *, unidentified=False):
+    """Known family observations and independent, non-writable named refusals."""
+    def __init__(self, values=(), *, unidentified=False, blocked=(), publishable=True):
         super().__init__(values)
         self.unidentified = unidentified
+        self.blocked = frozenset(blocked)
+        self.publishable = publishable
 
 
 def _possible_leds(rows, *, uncertain_ids=False):
@@ -193,9 +210,24 @@ def _possible_leds(rows, *, uncertain_ids=False):
 def merge_families(previous, evidence):
     if evidence is None:
         return previous
-    current = previous.copy() if getattr(evidence, "unidentified", False) else {}
+    partial = getattr(evidence, "unidentified", False)
+    blocked = set(getattr(previous, "blocked", ())) if partial else set()
+    old_led = getattr(previous, "observed_led", {name for name, led in previous.items() if led is True})
+    observed_led = set(old_led) if partial else set()
+    current = FamilyEvidence(previous if partial else (), unidentified=partial)
     for name, led in evidence.items():
         current[name] = previous.get(name, True) if led is None else led
+        if led is None:
+            if name in old_led:
+                observed_led.add(name)
+        elif led is True:
+            observed_led.add(name)
+        else:
+            observed_led.discard(name)
+        if led is not None:
+            blocked.discard(name)
+    current.observed_led = frozenset(observed_led)
+    current.blocked = frozenset(blocked | set(getattr(evidence, "blocked", ())))
     return current
 
 
@@ -220,23 +252,36 @@ def admitted_families(doc):
     rejected = set()
     unidentified = False
     result = FamilyEvidence()
+    anonymous = False
     for entry in refused:
         name = entry["id"]
         if type(name) not in (str, int) or not str(name).strip():
-            unidentified = True
+            unidentified = anonymous = True
         else:
             rejected.add(str(name))
+    seen = set()
     for kind, device_id in prepared:
         name = str(device_id)
         if type(device_id) not in (str, int) or not name.strip():
             continue
+        if name in seen:
+            rejected.add(name)  # two distinct pollers cannot own the same MQTT route
+        seen.add(name)
         if kind == "led":
             result[name] = True
         elif not unidentified and name not in rejected:
             result.setdefault(name, False)
-    if refused and not result:
+    if refused and not result and not rejected:
         return None
-    result.unidentified = unidentified
+    # A complete, all-conflict topology is valid negative evidence, even
+    # though it contains no good poller. A malformed replacement does not
+    # attest to removal of unrelated devices or get a new redacted index.
+    topology_only = not anonymous and all(entry.get("reason") in {
+        "duplicate_modbus_address", "mixed_framing", "tcp_endpoint_limit"
+    } for entry in refused)
+    result.publishable = bool(result) or topology_only
+    result.unidentified = unidentified or not result.publishable
+    result.blocked = frozenset(rejected)
     for name in rejected:
         result.setdefault(name, None)
     return result

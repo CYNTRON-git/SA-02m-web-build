@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..common.config_store import file_fingerprint
 from . import bridge_families
-from .bridge_roster import picker_id
+from .bridge_roster import bridge_topic, picker_id
 
 # Channel groups, in the order the picker renders them. `other` holds the
 # named controls of the non-modular device families (DTV sensors, Carel unit
@@ -439,7 +439,7 @@ def _bridge_yaml():
 
 def bridge_config_fingerprint():
     from . import topics
-    paths = (*topics.YAML_CANDIDATES, bridge_families.INDEX, bridge_families.PRODUCER)
+    paths = (*topics.YAML_CANDIDATES, bridge_families.INDEX, *bridge_families.producer_files())
     return tuple(file_fingerprint(p) for p in paths)
 
 
@@ -448,39 +448,47 @@ def led_readonly_source(*, follow_changes=False):
     from . import topics
     families = {}
     unavailable = False
+    stale_owners = frozenset()
     previous_files = None
     retry = False
 
     def refresh():
-        nonlocal families, unavailable, previous_files, retry
+        nonlocal families, unavailable, stale_owners, previous_files, retry
         files = bridge_config_fingerprint() if follow_changes else ()
         if files != previous_files or retry:
             updated, unavailable = bridge_families.load_families(topics.YAML_CANDIDATES, topics._load_yaml)
             families = bridge_families.merge_families(families, updated)
+            stale_owners = bridge_families.stale_owned_ids() if unavailable else frozenset()
             # A failed live read can be repaired in place with identical stat fields.
             retry = follow_changes and updated is None
             previous_files = files
         return files, retry, unavailable
 
-    def readonly(topic):
-        path = str(topic or "").strip()
-        if not path.startswith("/devices/"):
-            return False
-        # A legacy manual binding may name the command address itself. The
-        # driver still has no setter for that reading, including under an alias.
-        device_id, _, control = path[len("/devices/"):].rpartition("/controls/")
-        if not device_id or control.removesuffix("/on") not in LED_READONLY:
-            return False
+    def reason(topic):
+        device_id, control = bridge_topic(topic)
+        if not device_id:
+            return ""
         refresh()
-        # A restricted consumer may briefly see the new YAML before its
-        # sanitized index. Do not acknowledge a diagnostic write in that gap.
+        blocked = device_id in getattr(families, "blocked", ())
+        # If the installed YAML exists but its current evidence cannot be
+        # read, no previously known owned ID may acquire a write by fallback.
+        if blocked or unavailable and (device_id in families or device_id in stale_owners):
+            if control in LED_READONLY and device_id in getattr(families, "observed_led", ()):
+                return "read_only"  # preserve an already known, intrinsic protection
+            return "not_admitted"
+        if control not in LED_READONLY:
+            return ""
         if unavailable:
-            return True
+            return "read_only"
         if device_id in families:
-            return families[device_id]
+            return "read_only" if families[device_id] else ""
         match = re.fullmatch(r"led-COM[1-5]-([1-9][0-9]{0,2})", device_id)
-        return bool(match and int(match[1]) <= 247)
+        return "read_only" if match and int(match[1]) <= 247 else ""
 
+    def readonly(topic):
+        return bool(reason(topic))
+
+    readonly.reason = reason
     readonly.refresh = refresh
     return readonly
 

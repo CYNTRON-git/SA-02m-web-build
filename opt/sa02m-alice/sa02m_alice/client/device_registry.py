@@ -837,7 +837,9 @@ class DeviceRegistry:
                         )
                         continue
                     topic = str(local.get("mqtt") or "")
-                    if local.get("writable") is False or self._led_readonly(topic):
+                    guard = getattr(self._led_readonly, "reason", None)
+                    refusal = guard(topic) if guard is not None else self._led_readonly(topic)
+                    if local.get("writable") is False or refusal:
                         # Latching DI / report-only capability: query and
                         # report stay, a command must not publish `/on`.
                         cap_results.append(
@@ -845,7 +847,8 @@ class DeviceRegistry:
                                 "type": ctype,
                                 "state": cap.get("state") or {},
                                 "status": C.STATUS_ERROR,
-                                "error_code": C.ERR_INVALID_ACTION,
+                                "error_code": (C.ERR_DEVICE_UNREACHABLE if refusal == "not_admitted"
+                                               else C.ERR_INVALID_ACTION),
                             }
                         )
                         continue
