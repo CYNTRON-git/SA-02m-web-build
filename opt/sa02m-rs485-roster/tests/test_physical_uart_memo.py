@@ -5,12 +5,14 @@ from pathlib import Path
 import stat
 import sys
 from types import SimpleNamespace
+from unittest.mock import patch
 
 PKG = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PKG))
-sys.path.insert(0, str(PKG.parent / "sa02m-modbus-mqtt"))
-import bridge_bus  # noqa: E402
-import polling_roster  # noqa: E402
+with patch.object(sys, "path", sys.path[:]):
+    sys.path.insert(0, str(PKG))
+    sys.path.insert(0, str(PKG.parent / "sa02m-modbus-mqtt"))
+    import bridge_bus
+    import polling_roster
 
 
 def test_cold_and_warm_membership_share_uart_evidence(tmp_path, monkeypatch):
