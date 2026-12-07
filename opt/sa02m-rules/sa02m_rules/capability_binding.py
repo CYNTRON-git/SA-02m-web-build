@@ -1,5 +1,8 @@
 """Use the installed Alice converter; raw undeclared targets stay legacy."""
+from importlib import import_module
+import json
 import os
+import stat
 import re
 import sys
 
@@ -30,14 +33,70 @@ def file_token(path):
         return None
 
 
+_EVIDENCE_VERSION = 2
+_DEFAULT_INDEX = "/run/sa02m-homekit-families/devices.json"
+_MAX_DENY_BYTES = 256 * 1024
+
+
 def _roster_reader():
-    # The Rules installer includes the parser even when Alice stays on an
-    # older release. A source checkout uses the same file from its sibling.
+    # A current Rules installation ships its own copy. Never substitute an
+    # installed Alice reader whose positive evidence semantics are unknown.
+    for name, package in ((".bridge_roster", __package__),
+                          ("sa02m_alice.config.bridge_roster", None)):
+        try:
+            reader = import_module(name, package)
+        except ImportError:
+            continue
+        version = getattr(reader, "COMMAND_EVIDENCE_VERSION", None)
+        if type(version) is int and version == _EVIDENCE_VERSION:
+            return reader
+    return None
+
+
+def _read_deny_input(path, parse):
+    """Last-resort marker scan; the result may only block known device names."""
     try:
-        from . import bridge_roster
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            st = os.fstat(stream.fileno())
+            if stat.S_ISREG(st.st_mode) and st.st_size <= _MAX_DENY_BYTES:
+                content = stream.read(_MAX_DENY_BYTES + 1)
+                if len(content) <= _MAX_DENY_BYTES:
+                    return parse(content)
+    except (ImportError, OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def _index_path():
+    return getattr(getattr(inventory, "bridge_families", None), "INDEX", _DEFAULT_INDEX)
+
+
+def _names(values):
+    return frozenset(str(name) for name in values if type(name) in (str, int) and str(name).strip())
+
+
+def _unproved_names(paths, index_path):
+    # Missing companion code can never yield an allow. Recognize only
+    # explicitly named configured rows/prior index entries, not manual IDs.
+    result = set()
+    index = _read_deny_input(index_path, json.loads)
+    if isinstance(index, dict) and isinstance(index.get("led"), dict):
+        result.update(_names(index["led"]))
+    try:
+        import yaml
     except ImportError:
-        from sa02m_alice.config import bridge_roster
-    return bridge_roster
+        return result
+    for path in paths:
+        def parse(content):
+            try:
+                return yaml.safe_load(content)
+            except yaml.YAMLError:
+                return None
+        doc = _read_deny_input(path, parse)
+        if isinstance(doc, dict) and isinstance(doc.get("devices"), list):
+            result.update(_names(row.get("id") for row in doc["devices"] if isinstance(row, dict)))
+    return result
 
 
 def _bridge_families(bridge_roster):
@@ -53,9 +112,13 @@ def _bridge_families(bridge_roster):
 
 
 def write_blocker():
-    if led_readonly_source is not None and hasattr(getattr(inventory, "bridge_families", None), "merge_families"):
+    version = getattr(inventory, "COMMAND_EVIDENCE_VERSION", None)
+    if led_readonly_source is not None and type(version) is int and version == _EVIDENCE_VERSION:
         readonly = led_readonly_source(follow_changes=True)
-        if hasattr(readonly, "refresh") and callable(getattr(readonly, "reason", None)):
+        evidence = getattr(readonly, "evidence_version", None)
+        if (type(evidence) is int and evidence == _EVIDENCE_VERSION
+                and callable(getattr(readonly, "refresh", None))
+                and callable(getattr(readonly, "reason", None))):
             def reason(topic):
                 return readonly.reason(topic)
             reason.refresh = readonly.refresh
@@ -80,14 +143,17 @@ def write_blocker():
 
     def refresh():
         nonlocal families, previous, retry, stale_owners
-        scope = getattr(reader, "producer_scope", lambda: (reader.PRODUCER,))()
-        revision = tuple((path, file_token(path)) for path in (*source_paths(), *scope))
+        paths, index_path = source_paths(), _index_path()
+        scope = reader.producer_scope() if reader is not None else ()
+        revision = tuple((path, file_token(path)) for path in (*paths, index_path, *scope))
         if previous != revision or retry:
-            evidence = _bridge_families(reader)
-            families = reader.merge_families(families, evidence)
-            stale = getattr(getattr(inventory, "bridge_families", None), "stale_owned_ids", None)
-            retry = evidence is None or getattr(evidence, "uncertain", False)
-            stale_owners = stale() if retry and callable(stale) else frozenset()
+            if reader is None:
+                stale_owners |= _unproved_names(paths, index_path)
+            else:
+                evidence = _bridge_families(reader)
+                families = reader.merge_families(families, evidence)
+                retry = evidence is None or getattr(evidence, "uncertain", False)
+                stale_owners = reader.stale_owned_ids(index_path) if retry else frozenset()
             previous = revision
         return revision
 

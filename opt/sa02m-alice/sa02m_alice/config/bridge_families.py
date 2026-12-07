@@ -8,10 +8,9 @@ import stat
 import tempfile
 
 from ..common.config_store import file_fingerprint, file_revision
-from .bridge_roster import PRODUCER, FamilyEvidence, MAX_BYTES, admitted_families, merge_families, parse_yaml, producer_scope, read_regular, yaml_devices
+from .bridge_roster import PRODUCER, INDEX, FamilyEvidence, MAX_BYTES, admitted_families, merge_families, parse_yaml, producer_scope, read_regular, stale_owned_ids as _stale_owned_ids, yaml_devices
 
 SOURCE = "/etc/sa02m-modbus-mqtt.yaml"
-INDEX = "/run/sa02m-homekit-families/devices.json"
 
 
 def producer_files():
@@ -71,19 +70,7 @@ def _read_index(source):
 
 
 def stale_owned_ids():
-    """Old or stale redacted data may deny a known owner's writes, never allow them."""
-    try:
-        index = json.loads(read_regular(INDEX)[0])
-        if not isinstance(index, dict):
-            return frozenset()
-        revision, families = index.get("revision"), index.get("led")
-        if (not isinstance(revision, list) or not revision or type(revision[0]) is not int
-                or revision[0] not in (2, 3, 4, 5, 6, 7) or not isinstance(families, dict)
-                or not all(v is None or type(v) is bool for v in families.values())):
-            return frozenset()
-        return frozenset(name for name in families if name.strip())
-    except (OSError, ValueError, RecursionError):
-        return frozenset()
+    return _stale_owned_ids(INDEX)
 
 
 def load_families(paths, load_yaml):

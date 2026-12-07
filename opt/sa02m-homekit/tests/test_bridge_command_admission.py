@@ -307,5 +307,49 @@ class BridgeCommandAdmissionTests(unittest.TestCase):
         self.assertEqual(warm._led_readonly.reason(ALARM), "read_only")
 
 
+    def test_old_rules_peer_has_no_authority_without_explicit_evidence_contract(self):
+        warm, _binding = self.open_healthy_registry()
+        bridge_families.write_index(self.source, self.index)
+        old = Mock()
+        old.reason.return_value = ""
+        old.evidence_version = 1
+        with patch.object(capability_binding, "led_readonly_source", return_value=old), \
+                patch.object(inventory, "COMMAND_EVIDENCE_VERSION", 1, create=True):
+            # The fallback is the installed standalone roster implementation,
+            # not the older Alice reason/refresh callable with the same shape.
+            rules = self.rules_app()
+            self.assertEqual(rules.check_target("lamp", "on_off"), "")
+            self.collision(mixed=True)
+            for candidate in (rules, self.rules_app()):
+                candidate.client.publish.reset_mock()
+                self.assertEqual(candidate.pub("lamp", "on_off", True), "not admitted")
+                self.assertEqual(candidate.pub("kitchen", "power", True), "not admitted")
+                candidate.client.publish.assert_not_called()
+                self.assertIsNone(candidate.pub("manual", "on_off", True))
+            self.source.write_text("devices: [")
+            cold = self.rules_app()
+            self.assertEqual(cold.pub("lamp", "on_off", True), "not admitted")
+            self.assertEqual(cold.pub("kitchen", "power", True), "not admitted")
+            cold.client.publish.assert_not_called()
+            self.assertIsNone(cold.pub("manual", "power", True))
+            self.config(row(ALIAS, "template", 1))
+            self.assertEqual(rules.check_target("lamp", "on_off"), "")
+            self.assertEqual(capability_binding._roster_reader().COMMAND_EVIDENCE_VERSION, 2)
+            old.reason.assert_not_called()
+        self.assertEqual(warm._led_readonly.evidence_version, 2)
+
+    def test_no_verified_rules_reader_uses_declared_names_only_as_a_denial(self):
+        self.config(row(ALIAS, "led", 3))
+        with patch.object(capability_binding, "_roster_reader", return_value=None), \
+                patch.object(capability_binding, "led_readonly_source", None):
+            rules = self.rules_app()
+            self.assertEqual(rules.pub("lamp", "on_off", True), "not admitted")
+            self.assertEqual(rules.pub("kitchen", "power", True), "not admitted")
+            self.source.write_text("devices: [")
+            self.assertEqual(rules.pub("lamp", "on_off", True), "not admitted")
+            rules.client.publish.assert_not_called()
+            self.assertIsNone(rules.pub("manual", "power", True))
+
+
 if __name__ == "__main__":
     unittest.main()

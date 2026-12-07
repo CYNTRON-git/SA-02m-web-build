@@ -103,6 +103,28 @@ def picker_id(row):
 _HERE = Path(__file__).resolve()
 _OPT = _HERE.parents[2 if _HERE.parent.name == "sa02m_rules" else 3]
 PRODUCER = _OPT / "sa02m-modbus-mqtt" / "modbus_mqtt_bridge.py"
+# Consumers may delegate authorization only to a reader explicitly
+# implementing named refusal, uncertain input and old-index deny semantics.
+COMMAND_EVIDENCE_VERSION = 2
+INDEX = "/run/sa02m-homekit-families/devices.json"
+
+
+def stale_owned_ids(path):
+    """Old or stale redacted data may deny a known owner's writes, never allow them."""
+    try:
+        index = json.loads(read_regular(path)[0])
+        if not isinstance(index, dict):
+            return frozenset()
+        revision, families = index.get("revision"), index.get("led")
+        if (not isinstance(revision, list) or not revision or type(revision[0]) is not int
+                or revision[0] not in (2, 3, 4, 5, 6, 7) or not isinstance(families, dict)
+                or not all(v is None or type(v) is bool for v in families.values())):
+            return frozenset()
+        return frozenset(name for name in families if name.strip())
+    except (OSError, ValueError, RecursionError):
+        return frozenset()
+
+
 ADMISSION_MODULES = ("bridge_admission.py", "bridge_bus.py", "bridge_meta.py")
 
 
