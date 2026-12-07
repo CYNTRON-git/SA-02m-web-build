@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
 """
-Диапазоны серийных номеров по типам модулей. По 5000 номеров на тип.
+Исторические диапазоны для подсказок о типе модуля; не реестр выдачи SN.
 Серийный номер: 4 байта по адресу 0x080000C4 в Flash, little-endian.
-Начальные значения в десятичной системе, смещение +5000 для каждого следующего типа.
+Часть диапазонов пересекается. Только регистр 290 подтверждает изделие.
 """
 from __future__ import annotations
 
 from typing import Dict, Tuple, List, Optional
 
-# (start, end) включительно; десятичная система; по 5000 на тип
+# (start, end) включительно; исторические UI-данные, не новые аллокации.
 SERIAL_RANGES: Dict[str, Tuple[int, int]] = {
     "6DO8DI":  (235536384, 235541383),   # 6xDO_8xDI
     "4DO6DI":  (235541384, 235546383),   # 4xDO_6xDI
@@ -55,20 +55,19 @@ def clamp_serial_to_range(serial: int, module_type: str) -> int:
     return serial & 0xFFFFFFFF
 
 
-def signature_from_serial(serial: int) -> Optional[str]:
-    """
-    Тип платы по серийному (как на производстве), если номер попадает в известный диапазон.
-    «NONE» (весь запас) не используется — только именованные типы.
-    """
+def signature_candidates_from_serial(serial: int) -> Tuple[str, ...]:
+    """Historical candidates, never a firmware identity or an issuance rule."""
     s = int(serial) & 0xFFFFFFFF
     if s in (0, 0xFFFFFFFF):
-        return None
-    for name, (lo, hi) in SERIAL_RANGES.items():
-        if name == "NONE":
-            continue
-        if lo <= s <= hi:
-            return name
-    return None
+        return ()
+    return tuple(name for name, (lo, hi) in SERIAL_RANGES.items()
+                 if name != "NONE" and lo <= s <= hi)
+
+
+def signature_from_serial(serial: int) -> Optional[str]:
+    """Return a display hint only when one historical range matches."""
+    candidates = signature_candidates_from_serial(serial)
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def get_default_serial_for_signature(signature: str) -> Optional[int]:

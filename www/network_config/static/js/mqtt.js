@@ -711,12 +711,16 @@ const MR02M_SYS_VARS = [
 
 const DTV_SYS_VARS = [
   {key: 'uptime_s', label: 'Время работы', unit: ''},
+  {key: 'serial', label: 'Серийный номер', unit: ''},
   {key: 'mcu_temp', label: 'Температура МК', unit: '°C'},
   {key: 'mcu_vdd', label: 'Питание МК', unit: 'В'},
 ];
 
+const LED_SYS_VARS = [{key: 'serial', label: 'Серийный номер', unit: ''}];
+
 const CE02M3_SYS_VARS = [
   {key: 'uptime_s', label: 'Время работы', unit: ''},
+  {key: 'serial', label: 'Серийный номер', unit: ''},
   {key: 'mcu_temp', label: 'Температура МК', unit: '°C'},
   {key: 'mcu_vdd', label: 'Питание МК', unit: 'В'},
 ];
@@ -843,11 +847,23 @@ function mrAoIsDimmer(devOrId) {
   return !!dev && dev.type === 'mr02m' && (detectedModuleTypeCode(dev.id) ?? getModuleTypeCode(dev)) === 15;
 }
 
+function observedNativeSerialText(value) {
+  const raw = String(value).trim();
+  if (!/^(?:[0-9]{1,10}|0[xX][0-9a-fA-F]{1,8})$/.test(raw)) return '—';
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n >= 0xffffffff) return '—';
+  return String(n) + ' (' + scanSerialHex(n) + ')';
+}
+
 function formatLiveDisplay(controlName, rec, devId) {
   if (!rec) return '—';
   if (rec.isError) return '⚠';
   const v = rec.value;
   if (v === '' || v == null) return '—';
+  if (controlName === 'serial') {
+    const device = (_config.devices || []).find((d) => d.id === devId);
+    if (device && ['mr02m', 'dtv', 'ce02m3', 'led'].includes(device.type)) return observedNativeSerialText(v);
+  }
   if (controlName === 'uptime_s') {
     return formatUptimeSeconds(v);
   }
@@ -1531,7 +1547,10 @@ function ingestMonitorTopic(topic, value) {
     return;
   }
   if (meta === 'error') {
-    setLiveValue(deviceId, name, value, value !== '' && value != null);
+    // Serial meta carries an error code, not a serial number. Keep the
+    // observed value so a successful read of the same SN can clear stale.
+    const liveValue = name === 'serial' ? _liveByDevice[deviceId]?.[name]?.value : value;
+    setLiveValue(deviceId, name, liveValue, value !== '' && value != null);
     return;
   }
   if (name === 'module_type' || name === 'connection') return;
@@ -2113,6 +2132,7 @@ function sysVarsForDevice(dev) {
   if (dev.type === 'mr02m') return MR02M_SYS_VARS;
   if (dev.type === 'dtv') return DTV_SYS_VARS;
   if (dev.type === 'ce02m3') return CE02M3_SYS_VARS;
+  if (dev.type === 'led') return LED_SYS_VARS;
   return [];
 }
 
@@ -2344,6 +2364,11 @@ function buildDeviceChannels(dev, container) {
   else if (dev.type === 'ce02m3') buildCE02M3Channels(dev, container);
   else if (dev.type === 'template') buildTemplateChannels(dev, container);
   else if (dev.type === 'carel') buildCarelChannels(dev, container);
+  else if (dev.type === 'led') {
+    const row = mqttChannelWidgetsRow();
+    row.appendChild(buildSysChannelGroup(dev, uiT('Системные'), LED_SYS_VARS, true));
+    container.appendChild(row);
+  }
 }
 
 function ensureAccordionBody(dev) {
@@ -2957,7 +2982,8 @@ function refreshScanAddAll() {
     const sel = tr && tr.querySelector('select');
     return !!(sel && sel.value);
   };
-  const newCount = view.devices.filter((d, i) => !already(d) && typed(i)).length;
+  const blocked = (d) => view.blocked.has(Number(d.addr));
+  const newCount = view.devices.filter((d, i) => !blocked(d) && !already(d) && typed(i)).length;
   if (newCount <= 0) {
     if (view.addAllBtn) view.addAllBtn.remove();
     view.addAllBtn = null;
@@ -2969,7 +2995,7 @@ function refreshScanAddAll() {
     addAllBtn.onclick = () => {
       const rows = view.tbody.querySelectorAll('tr');
       view.devices.forEach((d, i) => {
-        if (already(d)) return;
+        if (blocked(d) || already(d)) return;
         const tr = rows[i];
         if (!tr) return;
         const sel = tr.querySelector('select');
@@ -3004,16 +3030,41 @@ function beginScanResults(target) {
   table.appendChild(tbody);
   el.appendChild(table);
   _scanView = {
-    el, tbody, target, seen: new Set(), devices: [], addAllBtn: null,
+    el, tbody, target, seen: new Set(), blocked: new Set(), devices: [], addAllBtn: null,
   };
   return _scanView;
+}
+
+function scanSerialHex(serial) {
+  if (!Number.isInteger(serial) || serial < 0 || serial > 0xffffffff) return '';
+  return '0x' + serial.toString(16).toUpperCase().padStart(8, '0');
+}
+
+function showScanAddressConflicts(conflicts) {
+  const view = _scanView;
+  if (!view || !Array.isArray(conflicts)) return;
+  const lines = [];
+  for (const item of conflicts) {
+    if (!item || !Number.isInteger(item.addr) || item.addr < 1 || item.addr > 247
+        || !Array.isArray(item.serials)) continue;
+    const serials = [...new Set(item.serials.filter(
+      (sn) => Number.isInteger(sn) && sn >= 0 && sn <= 0xffffffff))];
+    if (serials.length < 2) continue;
+    view.blocked.add(item.addr);
+    lines.push(h('li', {}, String(item.addr) + ': '
+      + serials.map(scanSerialHex).join(', ')));
+  }
+  if (!lines.length) return;
+  view.el.appendChild(h('div', {'role': 'alert'},
+    h('p', {}, uiT('Конфликт адресов Modbus. Эти адреса не опрашиваются и не добавляются.')),
+    h('ul', {}, ...lines)));
 }
 
 function appendScanDevice(dev) {
   const view = _scanView;
   if (!view || !dev) return;
   const addr = Number(dev.addr);
-  if (!Number.isInteger(addr) || view.seen.has(addr)) return;
+  if (!Number.isInteger(addr) || view.seen.has(addr) || view.blocked.has(addr)) return;
   view.seen.add(addr);
   view.devices.push(dev);
   const target = view.target;
@@ -3059,16 +3110,18 @@ function appendScanDevice(dev) {
         addBtn = h('button', {'class': 'btn btn-primary btn-sm'}, uiT('+ Добавить'));
         addBtn.disabled = !typeSelect.value;
         addBtn.onclick = () => {
-          if (!typeSelect.value) return;
+          if (!typeSelect.value || view.blocked.has(addr)) return;
           addDeviceFromScan(dev, typeSelect.value, nameInput.value, port, baud, gateway ? target : null);
           addBtn.replaceWith(scanListedCheck());
           refreshScanAddAll();
         };
         return addBtn;
       })());
+  const wireSn = scanSerialHex(dev.fast_serial);
   view.tbody.appendChild(h('tr', {},
     h('td', {'class': 'mono'}, String(dev.addr)),
-    h('td', {'class': 'mqtt-scan-sig'}, scanTypeHint(dev)),
+    h('td', {'class': 'mqtt-scan-sig'}, scanTypeHint(dev)
+      + (wireSn ? ' · SN ' + wireSn : '')),
     h('td', {}, typeSelect),
     h('td', {}, nameInput),
     actionCell
@@ -3145,7 +3198,7 @@ async function postScanPhase(body, signal, onDevice, onProgress) {
     buf += dec.decode();
     if (buf.trim()) apply(buf, acc);
   }
-  if (!acc.saw) return {error: {ok: false, error: 'invalid_response'}};
+  if (!acc.done && !acc.error) return {error: {ok: false, error: 'invalid_response'}};
   return {error: acc.error, done: acc.done};
 }
 
@@ -3208,18 +3261,35 @@ async function runScan() {
   const finishBar = () => { if (alive()) setScanProgress(100, true); };
 
   try {
+    // Address-conflict information is terminal. Do not make a fast row
+    // actionable until that information has been applied.
+    const fastDevices = new Map();
     const fast = await postScanPhase(
-      Object.assign({}, base, {phase: 'fast'}), ac.signal, onDevice, onProgress);
+      Object.assign({}, base, {phase: 'fast'}), ac.signal,
+      (dev) => { if (dev) fastDevices.set(Number(dev.addr), dev); }, onProgress);
     if (!alive()) return;
     if (fast.error) {
       showError(fast.error);
       finishBar();
       return;
     }
+    const fastReport = fast.done && fast.done.fast_scan;
+    const fastStatus = fastReport && fastReport.status;
+    showScanAddressConflicts(fastReport && fastReport.address_conflicts);
+    if ((fast.done && fast.done.cancelled) || fastStatus === 'cancelled') {
+      setScanStatus(uiT('Сканирование отменено'), false);
+      return;
+    }
+    fastDevices.forEach(onDevice);
+    const fastWarning = fastStatus === 'timeout'
+      ? uiT('Быстрый поиск: нет ответа.')
+      : fastStatus === 'partial' ? uiT('Быстрый поиск завершён не полностью.') : '';
+    const finishStatus = (message) => setScanStatus(
+      fastWarning ? message + ' ' + fastWarning : message, false);
     setScanProgress(SCAN_FAST_PCT, true);
     _scanStdProgress = true;
     setScanStatus(uiT('Обычный опрос…'), true);
-    const known = _scanView ? Array.from(_scanView.seen) : [];
+    const known = _scanView ? [...new Set([..._scanView.seen, ..._scanView.blocked])] : [];
     const windows = scanAddrWindows(range);
     for (let wi = 0; wi < windows.length; wi++) {
       const win = windows[wi];
@@ -3238,6 +3308,10 @@ async function runScan() {
         finishBar();
         return;
       }
+      if (std.done && std.done.cancelled) {
+        setScanStatus(uiT('Сканирование отменено'), false);
+        return;
+      }
       if (_scanView) {
         _scanView.seen.forEach((addr) => {
           if (known.indexOf(addr) < 0) known.push(addr);
@@ -3250,18 +3324,21 @@ async function runScan() {
     finishBar();
     const n = _scanView ? _scanView.devices.length : 0;
     if (n === 0) {
-      setScanStatus(via === 'gateway'
+      if (_scanView && _scanView.blocked.size > 0) {
+        finishStatus(uiT('Нет устройств с уникальными адресами для добавления.'));
+        return;
+      }
+      finishStatus(via === 'gateway'
         ? uiT('Устройства не найдены. Проверьте IP шлюза, TCP-порт и линию RS-485.')
-        : 'Устройства не найдены. Проверьте порт, скорость и подключение.', false);
+        : 'Устройства не найдены. Проверьте порт, скорость и подключение.');
       return;
     }
     if (via === 'gateway') {
-      setScanStatus(
-        uiT('Найдено устройств через шлюз') + ': ' + n + ' (' + host + ':' + tcp + ')',
-        false);
+      finishStatus(
+        uiT('Найдено устройств через шлюз') + ': ' + n + ' (' + host + ':' + tcp + ')');
       return;
     }
-    setScanStatus('Найдено: ' + n + '. Проверьте имя и добавьте нужные.', false);
+    finishStatus('Найдено: ' + n + '. Проверьте имя и добавьте нужные.');
   } catch (e) {
     if (!alive() || (e && e.name === 'AbortError')) return;
     showError({error: String(e)});
@@ -3968,6 +4045,16 @@ async function pollMonitorDevice(deviceId) {
       ingestMonitorTopic(ev.topic, ev.value);
     }
   }
+  // The endpoint returns complete cache snapshots; cleared errors are
+  // omitted. Compare the SN error's presence even when its value is unchanged.
+  const serialTopic = topicPath(deviceId, 'serial');
+  const errorTopic = serialTopic + '/meta/error';
+  if (data.source === 'cache' && _monitorLastVal[errorTopic]
+      && (data.events || []).some((ev) => ev?.topic === serialTopic)
+      && !(data.events || []).some((ev) => ev?.topic === errorTopic && ev.value)) {
+    delete _monitorLastVal[errorTopic];
+    ingestMonitorTopic(errorTopic, '');
+  }
   _monitorPrimed = true;
 }
 
@@ -4017,10 +4104,12 @@ function flushMonitorQueue() {
   if (!el || !_monitorQueue.length) return;
   const frag = document.createDocumentFragment();
   for (const m of _monitorQueue) {
+    const staleSerial = m.topic.endsWith('/controls/serial/meta/error') && !!m.value;
     frag.appendChild(h('div', {'class': 'mqtt-monitor-line'},
       h('span', {'class': 'mqtt-monitor-ts'}, m.ts),
       h('span', {'class': 'mqtt-monitor-topic'}, m.topic),
-      h('span', {'class': 'mqtt-monitor-val'}, m.value),
+      h('span', {'class': 'mqtt-monitor-val' + (staleSerial ? ' mqtt-ch-live-err' : '')},
+        staleSerial ? uiT('Данные устарели') + ' (' + m.value + ')' : m.value),
     ));
   }
   _monitorQueue.length = 0;

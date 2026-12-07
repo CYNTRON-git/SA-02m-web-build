@@ -17,8 +17,7 @@ from .modbus_io import (
     decode_bootloader_version_registers_8,
     decode_signature_from_holding_290_payload,
     parse_regs_be_u16,
-    serial_reconcile_modbus_regs_with_wb,
-    u32_swap_halfwords,
+    resolve_web_device_serial,
     uint32_from_modbus_reg_pair_be,
 )
 from .modbus_tcp import modbus_rtu_over_tcp_transact, modbus_tcp_transact
@@ -284,6 +283,8 @@ class DeviceInfo:
     # Carel c.pCOmini: вариант платы из метки FC17 (STD_B/STD_E/STD_H) — "B"/"E"/"H", "" если неизвестен.
     carel_variant: str = ""
     signature_inferred: bool = False
+    # Evidence for the web row (legacy cached rows have no evidence field).
+    serial_state: str = ""
 
 
 def _is_scan_info_missing(s: Optional[str]) -> bool:
@@ -304,7 +305,7 @@ def device_identity_complete_for_module_config(dev: DeviceInfo) -> bool:
         dev.signature or "", dev.app_version or ""
     ):
         return True
-    if _is_scan_info_missing(dev.signature):
+    if _is_scan_info_missing(dev.signature) or dev.signature_inferred or dev.serial_state in ("pending", "unconfirmed", "conflict"):
         return False
     sn = int(dev.serial) & 0xFFFFFFFF
     if sn in (0, 0xFFFFFFFF):
@@ -359,7 +360,7 @@ def _extended_scan_ensure_bootloader_line(
 def _apply_signature_from_serial_if_missing(dev: DeviceInfo) -> DeviceInfo:
     """
     Если рег. 290 дал пустую/бинарную сигнатуру (например EEPROM 240 занят блобом 4TO6DI),
-    подставить тип по диапазону серийного (см. serial_ranges).
+    показать только однозначную подсказку по историческому диапазону. Не использовать её для выбора прошивки.
     """
     if not _is_scan_info_missing(dev.signature):
         return dev
@@ -1039,6 +1040,16 @@ def _parse_bootloader_ver(payload: Optional[bytes]) -> str:
     return decode_bootloader_version_registers_8(payload) or "—"
 
 
+def _scan_serial_evidence(dev: DeviceInfo, holding: bytes, inputs: Optional[bytes],
+                          wb_hint: Optional[int]) -> DeviceInfo:
+    """H270 is only a word pair. Normalize with independent identity evidence."""
+    legacy = _parse_serial(holding) if len(holding) == 4 else 0
+    inp = _parse_serial(inputs) if inputs is not None and len(inputs) == 4 else 0
+    bootloader = dev.app_version == "0.0.0.0" and not _is_scan_info_missing(dev.bootloader_version)
+    serial, state = resolve_web_device_serial(legacy, inp, wb_hint or 0, bootloader=bootloader)
+    return replace(dev, serial=serial, serial_state=state)
+
+
 def scan_address(
     port: str,
     address: int,
@@ -1067,18 +1078,20 @@ def scan_address(
         return replace(d, wb_scan_serial=row_key) if row_key is not None else d
 
     def _emit(d: DeviceInfo) -> None:
-        if on_partial is None:
-            return
-        out = replace(d, wb_scan_serial=row_key) if row_key is not None else d
-        if wb_serial_hint is not None:
-            w = wb_serial_hint & 0xFFFFFFFF
-            if w not in (0, 0xFFFFFFFF):
-                rs = out.serial & 0xFFFFFFFF
-                if rs in (0, 0xFFFFFFFF):
-                    out = replace(out, serial=w)
-                else:
-                    out = replace(out, serial=serial_reconcile_modbus_regs_with_wb(rs, w))
-        on_partial(out)
+        if on_partial is not None:
+            on_partial(_tag(d))
+
+    def _resolve(dev: DeviceInfo, holding: bytes, baud: int, parity: str,
+                 stopbits: int, ser_local: Optional[Any]) -> DeviceInfo:
+        inputs = None
+        native = (device_is_mp02_product_line_for_config(dev)
+                  or dev.signature.strip().casefold() == "pi-02m")
+        if native and not dev.in_bootloader and not (cancel_cb and cancel_cb()):
+            _, inputs = _read_input_regs(
+                port, address, REG_SERIAL_LO, 2, baud, parity, stopbits,
+                min(SCAN_TIMEOUT_MS, 350), tcp_ep=tcp_ep, cancel_cb=cancel_cb, ser=ser_local,
+            )
+        return _scan_serial_evidence(dev, holding, inputs, wb_serial_hint)
 
     for (baud, parity, stopbits) in speed_configs:
         if cancel_cb and cancel_cb():
@@ -1134,7 +1147,7 @@ def scan_address(
                     _emit(_tag(dev))
                     return _tag(dev)
                 serial_val = _parse_serial(pl_ser)
-                dev = replace(dev, serial=serial_val)
+                dev = replace(dev, serial=serial_val, serial_state="pending")
                 _emit(_tag(dev))
                 _, pl_ver = _read_regs(
                     port, address, REG_VERSION_MAJOR, 4,
@@ -1164,6 +1177,7 @@ def scan_address(
                     dev, port, address, baud, parity, stopbits, SCAN_TIMEOUT_MS,
                     tcp_ep=tcp_ep, cancel_cb=cancel_cb, ser=ser_local,
                 )
+                dev = _resolve(dev, pl_ser, baud, parity, stopbits, ser_local)
                 _emit(dev)
                 return _tag(_apply_signature_from_serial_if_missing(dev))
             # Приложение: сначала серийный 270–271
@@ -1184,6 +1198,7 @@ def scan_address(
                     bootloader_version="—",
                     serial=serial_val,
                     in_bootloader=False,
+                    serial_state="pending",
                 )
                 _emit(dev)
                 _, pl_ver = _read_regs(
@@ -1214,6 +1229,7 @@ def scan_address(
                     dev, port, address, baud, parity, stopbits, SCAN_TIMEOUT_MS,
                     tcp_ep=tcp_ep, cancel_cb=cancel_cb, ser=ser_local,
                 )
+                dev = _resolve(dev, pl_ser, baud, parity, stopbits, ser_local)
                 _emit(dev)
                 return _tag(_apply_signature_from_serial_if_missing(dev))
         finally:
@@ -1345,6 +1361,7 @@ def _broadcast_probe_bauds(
                 in_bootloader=True,
                 supports_fast_modbus=True,
                 wb_scan_serial=_sn_row,
+                serial_state="fast" if _sn_row not in (None, 0, 0xFFFFFFFF) else "unconfirmed",
             )
             if on_device_found:
                 on_device_found(placeholder)
@@ -1393,6 +1410,7 @@ def _broadcast_probe_bauds(
                     in_bootloader=True,
                     supports_fast_modbus=True,
                     wb_scan_serial=_sn_row,
+                    serial_state="fast",
                 )
                 _poll_identity_fast_modbus_for_dup_addr(
                     port, baud, parity, stopbits, serial_from_wb, dev_dup, v
@@ -1431,30 +1449,10 @@ def _broadcast_probe_bauds(
                 prime_wb_cycle=True,
             )
             if dev is not None:
-                # Серийный из регистров — основной источник; быстрый скан подставляем только если регистры пустые.
-                # Иначе при битых CRC/арбитраже WB не перетираем корректное значение из 270–271.
-                if serial_from_wb is not None and (serial_from_wb & 0xFFFFFFFF) not in (0, 0xFFFFFFFF):
-                    wb_sn = serial_from_wb & 0xFFFFFFFF
-                    rs_before = dev.serial & 0xFFFFFFFF
-                    if rs_before in (0, 0xFFFFFFFF):
-                        dev.serial = wb_sn
-                    else:
-                        reconciled = serial_reconcile_modbus_regs_with_wb(rs_before, wb_sn)
-                        dev.serial = reconciled
-                        if reconciled == wb_sn and rs_before != wb_sn:
-                            if u32_swap_halfwords(rs_before) == wb_sn:
-                                v(
-                                    "[%s] адрес %d: рег. 270–271 дали 0x%08X; принят канонический 0x%08X "
-                                    "(как WB-скан; типично — неверная склейка двух uint16 или порядок половин на шине)."
-                                    % (cfg, addr, rs_before, wb_sn)
-                                )
-                        elif reconciled != wb_sn and rs_before != wb_sn:
-                            v(
-                                "[%s] адрес %d: WB 0x%08X не совпал с регистрами 0x%08X (и не как перестановка половин) — оставлено из регистров."
-                                % (cfg, addr, wb_sn, rs_before)
-                            )
-                            u("[%s] адр.%d: расхождение SN скана и регистров — см. flasher_log.txt" % (cfg, addr))
-                if tcp_ep is None and serial_from_wb is not None and (
+                if dev.serial_state == "conflict":
+                    v(f"[{cfg}] адрес {addr}: SN Fast Modbus и регистров не согласованы; SN скрыт.")
+                    u(f"[{cfg}] адр.{addr}: расхождение SN")
+                if tcp_ep is None and serial_from_wb is not None and dev.serial_state != "conflict" and (
                     dev.signature_inferred or _is_scan_info_missing(dev.signature)
                     or _is_scan_info_missing(dev.bootloader_version)
                     or _is_scan_info_missing(dev.app_version)

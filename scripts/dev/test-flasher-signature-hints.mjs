@@ -92,7 +92,7 @@ const parts = [
   extractFn(src, 'tokenLooksLikeDtv'),
   extractFn(src, 'tokenLooksLikeCe'),
   extractFn(src, 'manifestDeviceForSignature'),
-  ...['targetNeedsFirmwareIdentification', 'selectedDevicesForFlash', 'selectedDeviceFamily',
+  ...['serialUnread', 'targetNeedsFirmwareIdentification', 'selectedDevicesForFlash', 'selectedDeviceFamily',
     'firmwareEntriesForFamily', 'isFirmwareEntryDownloaded', 'pickFirmwareToAutoSelect',
     'latestVersionForDevice', 'validateMultiFlashSelection'].map(n => extractFn(src, n)),
   'return { state, resolveDeviceFlashRoute, capsFromSignature, manifestDeviceForSignature, latestVersionForDevice, firmwareEntriesForFamily, pickFirmwareToAutoSelect, validateMultiFlashSelection };',

@@ -263,23 +263,6 @@ def u32_swap_halfwords(x: int) -> int:
     return ((x & 0xFFFF) << 16) | (x >> 16)
 
 
-def canonical_serial_u32_from_holding_regs_merge(raw: int) -> int:
-    """
-    После (reg271<<16)|reg270 на некоторых линиях/шлюзах получается «как struct.unpack('>I')» — перепутаны половины.
-    Признак: младшие 16 бит почти нулевые, старшие — основной блок номера → переставить половины.
-    """
-    raw &= 0xFFFFFFFF
-    if raw in (0, 0xFFFFFFFF):
-        return raw
-    lo = raw & 0xFFFF
-    hi = (raw >> 16) & 0xFFFF
-    if lo == 0 or hi == 0:
-        return raw
-    if lo < 0x1000 and hi >= 0x1000:
-        return u32_swap_halfwords(raw)
-    return raw
-
-
 def uint32_from_modbus_reg_pair_be(payload: bytes, offset: int = 0) -> int:
     """
     uint32 из двух подряд holding/input регистров в поле *данных* ответа 0x03/0x04 (без byte_count):
@@ -288,7 +271,7 @@ def uint32_from_modbus_reg_pair_be(payload: bytes, offset: int = 0) -> int:
 
     Нельзя делать struct.unpack('>I', payload[offset:offset+4]): это интерпретация как один 32-бит BE,
     что переставляет половины относительно пары регистров Modbus (даёт, например, 0xAF690005 вместо 0x0005AF69).
-    Дополнительно: canonical_serial_u32_from_holding_regs_merge — для типичной ошибки порядка половин.
+    Порядок слов задаётся картой регистров, а не величиной номера.
     """
     if payload is None or len(payload) < offset + 4:
         return 0
@@ -298,8 +281,7 @@ def uint32_from_modbus_reg_pair_be(payload: bytes, offset: int = 0) -> int:
     p3 = payload[offset + 3]
     reg0 = (p0 << 8) | p1
     reg1 = (p2 << 8) | p3
-    merged = ((reg1 & 0xFFFF) << 16) | (reg0 & 0xFFFF)
-    return canonical_serial_u32_from_holding_regs_merge(merged)
+    return (reg1 << 16) | reg0
 
 
 def serial_reconcile_modbus_regs_with_wb(reg_serial: int, wb_serial: Optional[int]) -> int:
@@ -318,6 +300,30 @@ def serial_reconcile_modbus_regs_with_wb(reg_serial: int, wb_serial: Optional[in
     if u32_swap_halfwords(rs) == wb:
         return wb
     return rs
+
+
+def resolve_web_device_serial(holding: int, inputs: int = 0, fast: int = 0, *,
+                              bootloader: bool = False) -> tuple[int, str]:
+    """Accept an exact uint32 with independently corroborated APP word order."""
+    def present(v: int) -> bool:
+        return type(v) is int and 0 < v < 0xFFFFFFFF
+
+    if bootloader:
+        # Only a fresh valid BL H270 identifies this responder; an earlier
+        # scan observation must not rescue erased/unread identity for routing.
+        if not present(holding):
+            return 0, "unconfirmed"
+        return (0, "conflict") if present(fast) and fast != holding else (holding, "bootloader")
+    options = {holding, u32_swap_halfwords(holding)} if present(holding) else set()
+    if present(inputs):
+        if inputs not in options or (present(fast) and fast != inputs):
+            return 0, "conflict"
+        return inputs, "input_match"
+    if present(fast):
+        if options and fast not in options:
+            return 0, "conflict"
+        return fast, "fast"
+    return 0, "unconfirmed"
 
 
 def regs_u32_lo_hi(regs: List[int], idx_lo: int) -> int:

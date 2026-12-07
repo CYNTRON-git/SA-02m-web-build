@@ -86,6 +86,7 @@ export const TCP_REFUSAL_TEXT = {
   serial_keys_on_tcp: uiT => uiT('У сетевого устройства не указывают COM-порт и скорость'),
   tcp_endpoint_limit: uiT => uiT('Слишком много сетевых устройств: не больше 16 разных адресов'),
   mixed_framing: uiT => uiT('На одном COM-порту нельзя совмещать Меркурий (СПОДЭС) и Modbus'),
+  duplicate_modbus_address: uiT => uiT('Один Modbus-адрес уже назначен нескольким устройствам на этой линии'),
 };
 
 /** A refused save/probe → its wording, or '' when the reply is not a TCP-entry

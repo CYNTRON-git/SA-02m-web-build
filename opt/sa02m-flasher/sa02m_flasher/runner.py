@@ -63,8 +63,10 @@ def _flash_cancel_gate(cancel_evt, on_irreversible: Optional[Callable[[], None]]
 
 def _device_to_dict(dev: scn.DeviceInfo) -> Dict[str, Any]:
     d = asdict(dev)
-    d["serial_hex"] = f"0x{int(dev.serial) & 0xFFFFFFFF:08X}"
-    d["serial_dec"] = str(int(dev.serial) & 0xFFFFFFFF)
+    shown = 0 if dev.serial_state in ("pending", "unconfirmed", "conflict") else dev.serial
+    d["serial"] = shown
+    d["serial_hex"] = scn.format_serial_hex_only(shown)
+    d["serial_dec"] = scn.format_serial_decimal(shown) if shown not in (0, 0xFFFFFFFF) else ""
     if dev.wb_scan_serial is not None:
         d["wb_scan_serial_hex"] = f"0x{int(dev.wb_scan_serial) & 0xFFFFFFFF:08X}"
     return d
@@ -1178,6 +1180,11 @@ def _run_bootloader_flash_session(
     Одна сессия: перевод из приложения (при необходимости) → один COM на скорости загрузчика
     → wait на том же ser (MR) → второй prime при duplicate+fast → FlasherProtocol → прошивка.
     """
+    if duplicate_on_line and (is_wb_firmware or not use_fast_modbus):
+        # The WB firmware path is address-only (including reset/data). Do
+        # not send a frame that could act on multiple slaves at once.
+        return ("Обновление по общему адресу заблокировано: выберите "
+                "изолированное устройство с уникальным Modbus-адресом.")
     application_identity = None
     entered: Dict[str, Any] = {}
     entered_by_us = False
@@ -1552,7 +1559,9 @@ def _resolve_flash_route_for_device(
     """
     dev_sig = str(device.get("signature") or "").strip()
     firmware_is_wb = _firmware_file_is_wb(entry)
-    if device.get("signature_inferred"):
+    if device.get("serial_state") in ("pending", "unconfirmed", "conflict"):
+        return False, "Серийный номер не подтверждён: повторите чтение устройства."
+    if device.get("signature_inferred") or mp.firmware_identity_missing(dev_sig):
         return False, "Требуется опознание семейства устройства по регистру 290."
     is_bl_fw = (entry.kind or "").lower() == "bootloader"
     err = validate_firmware_device_route(
@@ -1627,7 +1636,7 @@ def run_flash_job(job: Job, ctx: Dict[str, Any], cfg: FlasherConfig, repo: Firmw
             use_fast = _resolve_use_fast_modbus(
                 use_fast, duplicate_on_line=dup, is_wb_firmware=is_wb
             )
-            if dup and not bool(params.get("use_fast_modbus")):
+            if dup and use_fast and not bool(params.get("use_fast_modbus")):
                 log_cb(
                     "Быстрый Modbus (0xFD 0x46): включён автоматически — на линии несколько устройств с одним Modbus-адресом.",
                     "info",
@@ -1776,7 +1785,7 @@ def run_flash_batch_job(job: Job, ctx: Dict[str, Any], cfg: FlasherConfig, repo:
                     duplicate_on_line=dup,
                     is_wb_firmware=is_wb,
                 )
-                if dup and not use_fast_requested:
+                if dup and use_fast and not use_fast_requested:
                     log_cb(
                         "Быстрый Modbus (0xFD 0x46): включён автоматически — на линии несколько устройств с одним Modbus-адресом.",
                         "info",
@@ -2034,3 +2043,4 @@ def _direct_modbus_bus_write(device_path: str, device: Dict[str, Any], target_mo
         return _write_single(send, slave, device_config.REG_FAST_MODBUS, int(target_mode) & 0xFFFF, 800)
     finally:
         close_transport()
+

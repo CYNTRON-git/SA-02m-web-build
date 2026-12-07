@@ -227,6 +227,7 @@ function _renderDevicePanel(area) {
             <th>TCP</th>
             <th>Бод</th>
             <th>Статус</th>
+            <th>${uiT('Последний замеченный SN ведомого')}</th>
           </tr>
         </thead>
         <tbody>
@@ -246,6 +247,7 @@ function _renderDevicePanel(area) {
               <td class="gw-ports-muted">${on ? (cfg.tcp_port || _defaultTcpPort(p, shown)) : '—'}</td>
               <td class="gw-ports-muted">${on ? (cfg.baudrate || 9600) : '—'}</td>
               <td>${dot}</td>
+              <td>${_downstreamIdentityHtml(st)}</td>
             </tr>`;
           }).join('')}
         </tbody>
@@ -280,6 +282,9 @@ function _renderPortPanel(area, port) {
       </div>
 
       ${_ownershipScopeHtml(port)}
+      <div id="gw-downstream-${port}" class="field-hint">
+        ${uiT('Последний замеченный SN ведомого')} — ${_downstreamIdentityHtml(st)}
+      </div>
       <div class="gw-form-rows">
 
         <div class="gw-form-row">
@@ -601,6 +606,8 @@ function _refreshActivePanel() {
     const countersEl = document.getElementById(`gw-counters-${_activeSub}`);
     const st = (_status.ports || {})[_activeSub] || {};
     if (countersEl) countersEl.innerHTML = _countersHtml(st);
+    const downstreamEl = document.getElementById(`gw-downstream-${_activeSub}`);
+    if (downstreamEl) downstreamEl.innerHTML = `${uiT('Последний замеченный SN ведомого')} — ${_downstreamIdentityHtml(st)}`;
   }
 }
 
@@ -632,6 +639,26 @@ function _updateSubNavDots() {
       dot.className = 'gw-sub-dot gw-sub-dot-err';
     }
   }
+}
+
+// Scope: last CRC-checked Fast Modbus discovery response on this UART,
+// not an inventory, the controller's SN, a product type, or the TCP endpoint.
+function _downstreamIdentityHtml(st) {
+  if (_status.stale || !st.running) return '—';
+  if (st.mode === 'transparent') return uiT('Прозрачный режим: SN не извлекается');
+  const seen = st.last_downstream_identity;
+  if (!seen || !Number.isInteger(seen.serial) || seen.serial <= 0 || seen.serial >= 0xFFFFFFFF ||
+      !Number.isInteger(seen.unit) || seen.unit < 1 || seen.unit > 248 ||
+      (seen.outer_fc !== 0x46 && seen.outer_fc !== 0x60)) return '—';
+  const hex = '0x' + seen.serial.toString(16).toUpperCase().padStart(8, '0');
+  const fc = '0x' + seen.outer_fc.toString(16).toUpperCase();
+  const timestamp = Number.isFinite(seen.observed_at) && seen.observed_at > 0
+    ? new Date(seen.observed_at * 1000)
+    : null;
+  const lastSeen = timestamp && Number.isFinite(timestamp.getTime())
+    ? uiT('Последний ответ') + ': ' + timestamp.toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
+    : uiT('Время последнего ответа неизвестно');
+  return `${seen.serial} (${hex}) · Modbus ${seen.unit} · FC ${fc} · ${lastSeen}`;
 }
 
 // ── Status helpers ────────────────────────────────────────────────────────────

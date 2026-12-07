@@ -264,6 +264,10 @@ def _request_pdu_length(data: bytes) -> int:
     raise RtuFramingError(f"Unsupported or ambiguous RTU function 0x{fc:02x}; use transparent mode")
 
 
+def _is_fast_scan_request(request: bytes) -> bool:
+    return len(request) == 5 and request[0] == 0xFD and request[1] in (0x46, 0x60) and request[2] in (1, 2)
+
+
 def _rtu_request_length(data: bytes) -> int:
     if not data:
         return 0
@@ -271,13 +275,19 @@ def _rtu_request_length(data: bytes) -> int:
     if data[0] == 0xFD:
         if len(data) < 3:
             return 0
-        if data[1] != 0x46:
+        outer = data[1]
+        if outer not in (0x46, 0x60):
             raise RtuFramingError("Unsupported FastModbus function")
-        if data[2] in (1, 2, 4):
+        if data[2] in (1, 2) or (outer == 0x46 and data[2] == 4):
             return 5
         if data[2] != 8:
             raise RtuFramingError("Unsupported FastModbus command; use transparent mode")
         offset = 7
+        if outer == 0x60:
+            if len(data) <= offset:
+                return 0
+            if data[offset] not in (1, 2, 3, 4):
+                raise RtuFramingError("Legacy FastModbus permits serial-addressed reads only")
     elif data[0] > 247:
         raise RtuFramingError("Invalid RTU unit address")
     length = _request_pdu_length(data[offset:])
@@ -438,7 +448,10 @@ def _modbus_read_frame_len(data: bytes) -> int:
     return 0
 
 def _fast_modbus_frame_len(rem: bytes) -> int:
-    """Deterministic length of a Fast-Modbus (FD 46 …) frame, 0 if unknown/partial.
+    """Deterministic length of a Fast Modbus frame, 0 if unknown/partial.
+
+    Legacy outer FC 0x60 uses the same scan layout and serial-addressed reads.
+    Do not confuse it with FC 0x46 / subcommand 0x60, which is not discovery.
 
     Silence-based framing races two-burst replies (arbitration FFs, then the
     frame) under sustained load — the flasher's 601-block by-serial firmware
@@ -448,7 +461,7 @@ def _fast_modbus_frame_len(rem: bytes) -> int:
       FD 46 03 SN4 <addr>      CRC2  — scan reply (10 bytes total)
       FD 46 01/02/04           CRC2  — scan cmds / scan end (5 bytes total)
     """
-    if len(rem) < 3 or rem[0] != 0xFD or rem[1] != 0x46:
+    if len(rem) < 3 or rem[0] != 0xFD or rem[1] not in (0x46, 0x60):
         return 0
     sub = rem[2]
     if sub in (0x01, 0x02, 0x04):
@@ -461,11 +474,11 @@ def _fast_modbus_frame_len(rem: bytes) -> int:
         fc = rem[7]
         if fc & 0x80:
             inner = 2
-        elif fc in (0x03, 0x04):
+        elif fc in (0x01, 0x02, 0x03, 0x04):
             if len(rem) < 9:
                 return 0
             inner = 2 + rem[8]
-        elif fc in (0x06, 0x10):
+        elif rem[1] == 0x46 and fc in (0x06, 0x10):
             inner = 5
         else:
             return 0
@@ -508,6 +521,13 @@ def _extract_rtu_response(request: bytes, buf: bytes) -> bytes | None:
     # scan / fast-scan through the gateway therefore needs transparent or
     # rtu_over_tcp mode.
     rem = rem.lstrip(b'\xff')
+    if _is_fast_scan_request(request):
+        if len(rem) < 3 or rem[:2] != request[:2] or rem[2] not in (3, 4):
+            return None
+        length = 10 if rem[2] == 3 else 5
+        if len(rem) >= length and _check_crc(rem[:length]):
+            return rem[:length]
+        return None
     if not rem or not (1 <= rem[0] <= 247):
         # Fast-modbus FD 46 frames: frame deterministically by structure — the
         # silence heuristic truncated two-burst replies under sustained load
@@ -607,6 +627,7 @@ class SerialWorker:
             deadline = time.monotonic() + response_timeout
             buf = b""
             last_recv = time.monotonic()
+            fast_scan = _is_fast_scan_request(request)
             silence = max(0.02, char_time * 3.5)
 
             while time.monotonic() < deadline:
@@ -618,7 +639,7 @@ class SerialWorker:
                     if frame is not None:
                         time.sleep(self._gap)
                         return frame
-                elif buf and (time.monotonic() - last_recv) >= silence:
+                elif buf and not fast_scan and (time.monotonic() - last_recv) >= silence:
                     # RX went quiet — frame whatever complete response we have
                     frame = _extract_rtu_response(request, buf)
                     if frame is not None:
@@ -633,7 +654,9 @@ class SerialWorker:
             # (b'' ⇒ handler emits a clean Modbus exception 11, never a phantom)
             rem = _strip_leading_echo(request, buf).lstrip(b'\xff')
             time.sleep(self._gap)
-            return rem
+            # Arbitration can leave a long gap; never forward a partial scan
+            # identity or a foreign response as the result of this request.
+            return b'' if fast_scan else rem
 
     def write_raw(self, data: bytes):
         """Write raw bytes without awaiting a response (transparent TX)."""
@@ -659,7 +682,7 @@ class SerialWorker:
 
 class PortStats:
     __slots__ = ('bytes_tx', 'bytes_rx', 'requests', 'errors',
-                 'tcp_clients', 'started_at', 'last_error', 'refused')
+                 'tcp_clients', 'started_at', 'last_error', 'refused', 'last_downstream_identity')
 
     def __init__(self):
         self.bytes_tx    = 0
@@ -673,9 +696,30 @@ class PortStats:
         # visible in the panel and to any status.json reader, not only in the
         # journal — an allow-list nobody can see working is one nobody trusts.
         self.refused     = 0
+        self.last_downstream_identity = None
+
+    def observe_downstream_identity(self, request: bytes, response: bytes) -> None:
+        """Record one checked scan response, never a guess from holding words."""
+        if not _is_fast_scan_request(request) or not _check_crc(request):
+            return
+        frame = response.lstrip(b'\xff')
+        if len(frame) != 10 or frame[:2] != request[:2] or frame[2] != 3 or not _check_crc(frame):
+            return
+        serial_number = int.from_bytes(frame[3:7], "big")
+        unit = frame[7]
+        if serial_number in (0, 0xFFFFFFFF) or not 1 <= unit <= 248:
+            return
+        self.last_downstream_identity = {
+            "unit": unit,
+            "serial": serial_number,
+            "serial_decimal": str(serial_number),
+            "serial_hex": f"0x{serial_number:08X}",
+            "outer_fc": frame[1],
+            "observed_at": time.time(),
+        }
 
     def to_dict(self) -> dict:
-        return {
+        summary = {
             "bytes_tx":    self.bytes_tx,
             "bytes_rx":    self.bytes_rx,
             "requests":    self.requests,
@@ -685,6 +729,9 @@ class PortStats:
             "last_error":  self.last_error,
             "refused":     self.refused,
         }
+        if self.last_downstream_identity is not None:
+            summary["last_downstream_identity"] = self.last_downstream_identity.copy()
+        return summary
 
 # ── Lock file ─────────────────────────────────────────────────────────────────
 
@@ -911,6 +958,7 @@ class ModbusTcpGateway(_GatewayLifecycle):
 
             self._stats.bytes_rx += len(rtu_resp)
             self._stats.requests += 1
+            self._stats.observe_downstream_identity(rtu_req, rtu_resp)
 
             # RTU response → MBAP (strip 2-byte CRC)
             resp_unit = rtu_resp[0]
@@ -980,6 +1028,7 @@ class RtuOverTcpGateway(_GatewayLifecycle):
                 if resp:
                     self._stats.bytes_rx += len(resp)
                     self._stats.requests += 1
+                    self._stats.observe_downstream_identity(data, resp)
                     writer.write(resp)
                     await writer.drain()
         except (ConnectionResetError, asyncio.IncompleteReadError, BrokenPipeError):
