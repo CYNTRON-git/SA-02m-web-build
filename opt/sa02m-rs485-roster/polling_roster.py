@@ -15,7 +15,7 @@ from roster_files import CONFIG_LIMIT, CONFIG_PATH, ROSTER_LIMIT, fresh, read_re
 BRIDGE = Path(__file__).resolve().parents[1] / "sa02m-modbus-mqtt"
 MEMO = os.environ.get("SA02M_RS485_ROSTER_MEMO", "/run/sa02m-rs485-polling.memo")
 _BINDING = re.compile(r"[0-9a-f]{64}")
-_WORKER_SCHEMA = 2
+_WORKER_SCHEMA = 3
 
 
 def _inputs():
@@ -43,6 +43,18 @@ except (OSError, ValueError):
 
 def _aliases():
     return [os.path.realpath("/dev/COM%d" % n) for n in range(1, 6)]
+
+
+def _uart_identity():
+    # Keep warm membership on the same physical alias evidence as admission.
+    # Loading bridge_bus never imports the drivers or opens a transport.
+    import_path = sys.path[:]
+    try:
+        sys.path.insert(0, str(BRIDGE))
+        import bridge_bus
+        return bridge_bus.local_uart_identity()
+    finally:
+        sys.path[:] = import_path
 
 
 def _source_rows(data, aliases):
@@ -131,7 +143,8 @@ def configured_rows(path, memo):
     if inputs != _LOADED_INPUTS:
         raise ValueError("producer changed")
     aliases = _aliases()
-    key = [_WORKER_SCHEMA, source, inputs, aliases]
+    uart_identity = _uart_identity()
+    key = [_WORKER_SCHEMA, source, inputs, aliases, uart_identity]
     try:
         saved = json.loads(read_regular(memo, ROSTER_LIMIT, private=True)[0])
         if isinstance(saved, dict) and saved.get("key") == key and _valid_rows(saved.get("rows")):
@@ -142,7 +155,8 @@ def configured_rows(path, memo):
     if actual != source:
         raise ValueError("config changed")
     rows = _source_rows(data, aliases)
-    if regular_revision(path) != source or _inputs() != inputs or _aliases() != aliases:
+    if (regular_revision(path) != source or _inputs() != inputs
+            or _aliases() != aliases or _uart_identity() != uart_identity):
         raise ValueError("projection input changed")
     _write_memo(memo, key, rows)
     return source, rows

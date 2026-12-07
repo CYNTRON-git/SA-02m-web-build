@@ -18,11 +18,10 @@ Why the loader, not only the CGI: /etc/sa02m-modbus-mqtt.yaml is
 0660 root:www-data, so anything running as www-data can write it and bypass a
 save-time check. The root bridge is the trust boundary.
 
-PURE and stdlib-only on purpose: the CGI imports this module from its python
-heredoc as www-data, where pyserial/paho may be absent. Never import serial,
-paho, yaml or another bridge_* module here (pinned by
-tests/test_bridge_bus.py). Grammar, reason codes and limits are documented in
-docs/contracts/bridge-modbus-tcp.md.
+Transport parsing is pure and stdlib-only on purpose: the CGI imports this
+module as www-data, where pyserial/paho may be absent. Whole-list validation
+may read metadata for the board's documented UART nodes to detect a conflict;
+it never opens a transport. See docs/contracts/bridge-modbus-tcp.md.
 """
 
 from __future__ import annotations
@@ -30,6 +29,8 @@ from __future__ import annotations
 import ipaddress
 import math
 import re
+from os import stat as _stat_uart_node
+from stat import S_ISCHR
 
 TRANSPORT_RTU = "rtu"
 TRANSPORT_TCP = "tcp"
@@ -62,6 +63,26 @@ TCP_TIMEOUT_MAX_S = 5.0
 
 RTU_DEFAULT_PORT = "/dev/COM1"
 RTU_DEFAULT_BAUD = 115200
+# README's supported four- and five-port boards. Observe device identity;
+# never infer ttyS-to-COM numbering from these names or rewrite port paths.
+_LOCAL_UART_NODES = (
+    *(f"/dev/COM{i}" for i in range(1, 6)),
+    *(f"/dev/RS-485-{i}" for i in range(5)),
+    *(f"/dev/ttyS{i}" for i in (0, 3, 4, 5, 7)),
+)
+
+
+def local_uart_identity():
+    """Snapshot coordinator-style char-device IDs, solely for conflict checks."""
+    result = {}
+    for path in _LOCAL_UART_NODES:
+        try:
+            entry = _stat_uart_node(path)
+        except OSError:
+            continue
+        if S_ISCHR(entry.st_mode) and entry.st_rdev:
+            result[path] = entry.st_rdev
+    return result
 
 REASONS = (
     "transport_unknown",
@@ -368,6 +389,12 @@ def validate_devices(devices) -> list:
                         "reason": "tcp_endpoint_limit"})
             continue
         endpoints.add(bus.key)
+    serial_paths = local_uart_identity()
+    def physical_port(port):
+        # No evidence: compare exact config strings only. This is not a
+        # transport permit; PollLock still receives the original path.
+        return ("device", serial_paths[port]) if port in serial_paths else ("path", port)
+
     ports: dict = {}
     for index, cfg in enumerate(devices or []):
         if index in refused or not isinstance(cfg, dict):
@@ -376,7 +403,7 @@ def validate_devices(devices) -> list:
         if framing is None:
             continue
         port = str(cfg.get("port", RTU_DEFAULT_PORT))
-        bucket = ports.setdefault(port, {"kinds": set(), "rows": []})
+        bucket = ports.setdefault(physical_port(port), {"kinds": set(), "rows": []})
         bucket["kinds"].add(framing)
         bucket["rows"].append((index, cfg.get("id")))
     for info in ports.values():
@@ -398,7 +425,7 @@ def validate_devices(devices) -> list:
             unit = int(cfg.get("address", 1))
             if not 1 <= unit <= (255 if bus.transport == TRANSPORT_TCP else 247):
                 continue
-            route = (TRANSPORT_RTU, bus.port) if bus.transport == TRANSPORT_RTU else (
+            route = (TRANSPORT_RTU, physical_port(bus.port)) if bus.transport == TRANSPORT_RTU else (
                 bus.transport, bus.host, bus.tcp_port)
             bindings.setdefault((route, unit), []).append((index, cfg.get("id")))
         except (ValueError, TypeError, OverflowError):
