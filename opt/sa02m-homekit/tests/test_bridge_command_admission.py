@@ -3,6 +3,7 @@
 from contextlib import ExitStack
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -12,7 +13,12 @@ from sa02m_alice.config import bridge_families, bridge_roster, inventory, topics
 from sa02m_homekit import constants
 from sa02m_homekit.aid_store import AidStore
 from sa02m_homekit.engine import Engine, WriteRefused
-from sa02m_rules import capability_binding, service
+# HomeKit discovery adds its own and Alice's package roots. This one test
+# deliberately crosses the Rules boundary and must opt into the sibling.
+RULES_ROOT = str(Path(__file__).resolve().parents[2] / "sa02m-rules")
+if RULES_ROOT not in sys.path:
+    sys.path.insert(0, RULES_ROOT)
+from sa02m_rules import capability_binding, service  # noqa: E402
 
 
 CAP = "devices.capabilities.on_off"
