@@ -108,13 +108,38 @@ def _serial(port: str, baud: int, uart: OverrunUart) -> bridge_serial.ModbusSeri
 
 
 class TestFifoSafeReadRegs(unittest.TestCase):
-    def test_wb_event_burst_drains_in_fifo_safe_frames_with_arbitration(self):
+    @staticmethod
+    def _packet(slave, flag, values):
+        data = b''.join(bytes((2, 4, 1, 144, value, 0)) for value in values)
+        # 12 arbitration bytes precede the real CRC-protected DATA frame.
+        return b'\xff' * 12 + bridge_serial._append_crc(
+            bytes((slave, 0x46, 0x11, flag, len(values), len(data))) + data)
+
+    def _configured_event_manager(self, port, baud):
         import bridge_fmb
 
+        serial = bridge_serial.ModbusSerial(port, baud)
+        manager = bridge_fmb.FastModbusEventPortManager(port, baud)
+        dispatched = mock.Mock()
+        manager.register_device(12, "fixture-12", [(bridge_serial.FMB_EVT_INPUT, 400, 1)],
+                                dispatched, wire_mode="wb")
+
+        def handshake(request, *args):
+            # Enable exactly one Input Register 400, setting 1 (WB wire type 4).
+            self.assertEqual(request, bridge_serial._append_crc(bytes.fromhex("0c 46 18 05 04 01 90 01 01")))
+            return bridge_serial._append_crc(bytes.fromhex("0c 46 18 01 01"))
+
+        serial.fmb_send_recv = mock.Mock(side_effect=handshake)
+        with mock.patch.object(bridge_fmb, "_get_port", return_value=serial):
+            manager.configure_all()
+        serial.fmb_send_recv.assert_called_once()
+        self.assertTrue(manager.has_configured())
+        return serial, manager, dispatched
+
+    def test_wb_event_burst_drains_in_fifo_safe_frames_with_arbitration(self):
         for port, baud in ((FAST_TTYS, 115200), (FAST_TTYS, 19200), (USB_PORT, 115200)):
             with self.subTest(port=port, baud=baud):
-                serial = bridge_serial.ModbusSerial(port, baud)
-                manager = bridge_fmb.FastModbusEventPortManager(port, baud)
+                serial, manager, publish = self._configured_event_manager(port, baud)
                 pending = list(range(25))
                 sent = []
                 max_lengths = []
@@ -126,10 +151,10 @@ class TestFifoSafeReadRegs(unittest.TestCase):
                     del pending[:len(sent)]
                     max_lengths.append(request[4])
                     sent = pending[:request[4] // 6]
+                    if not sent:
+                        return bridge_serial._append_crc(bytes.fromhex("fd 46 12"))
                     ack ^= 1
-                    data = b''.join(bytes((2, 4, 1, 144, value, 0)) for value in sent)
-                    frame = bridge_serial._append_crc(bytes((12, 0x46, 0x11, ack, len(sent), len(data))) + data)
-                    reply = b'\xff' * 12 + frame
+                    reply = self._packet(12, ack, sent)
                     if serial.max_read_regs == 24 and len(request) + len(reply) > 64:
                         return reply[:1] + b'\0' + reply[1:63]
                     return reply
@@ -140,13 +165,38 @@ class TestFifoSafeReadRegs(unittest.TestCase):
                     had_events, events = manager._poll_once(serial)
                     self.assertTrue(had_events)
                     observed.extend(evt[3] for evt in events)
+                    for event in events:
+                        manager._dispatch(*event)
                     if len(observed) == 25:
                         break
                 self.assertEqual(observed, list(range(25)))
+                self.assertEqual(publish.call_args_list, [
+                    mock.call(bridge_serial.FMB_EVT_INPUT, 400, value) for value in range(25)])
+                # The last batch must be ACKed, not merely returned to the caller.
+                self.assertEqual(manager._poll_once(serial), (False, []))
+                self.assertTrue(manager._last_poll_answered)
+                self.assertEqual(pending, [])
                 if serial.max_read_regs == 24:
                     self.assertLessEqual(9 + 12 + 8 + max(max_lengths), 64)
                 else:
                     self.assertEqual(set(max_lengths), {128})
+
+    def test_unregistered_or_bad_crc_event_does_not_publish_or_enter_ack(self):
+        for kind in ("foreign", "bad_crc"):
+            with self.subTest(kind=kind):
+                serial, manager, publish = self._configured_event_manager(FAST_TTYS, 115200)
+                packet = self._packet(13 if kind == "foreign" else 12, 1, [55])
+                if kind == "bad_crc":
+                    packet = packet[:-1] + bytes((packet[-1] ^ 1,))
+                serial.fmb_send_recv = mock.Mock(side_effect=[
+                    packet, bridge_serial._append_crc(bytes.fromhex("fd 46 12"))])
+                self.assertEqual(manager._poll_once(serial), (False, []))
+                self.assertFalse(manager._last_poll_answered)
+                self.assertEqual(manager._poll_once(serial), (False, []))
+                self.assertTrue(manager._last_poll_answered)
+                self.assertEqual([call.args[0][5:7] for call in serial.fmb_send_recv.call_args_list],
+                                 [b"\x00\x00", b"\x00\x00"])
+                publish.assert_not_called()
 
     def test_fast_8250_line_is_capped(self):
         for baud in (57600, 115200, 230400):
