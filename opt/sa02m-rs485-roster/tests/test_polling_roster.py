@@ -107,7 +107,10 @@ def test_exact_bindings_and_instance(tmp_path):
         altered = [dict(base, **change)]
         config(path, altered)
         assert ports()["COM4"]["ours"][0]["online"] is None
-    config(path, [data["devices"][3], dict(data["devices"][3], template="changed")])
+    template = data["devices"][3]
+    # Isolate duplicate MQTT IDs from duplicate Modbus addresses: two valid
+    # stations with the same ID cannot inherit either station's cached status.
+    config(path, [template, dict(template, template="changed", address=21)])
     assert ports()["COM4"]["third_party"] == {"total":2, "online":None}
     config(path, [dict(data["devices"][3], template="changed")])
     assert ports()["COM4"]["third_party"] == {"total":1, "online":None}
@@ -124,6 +127,25 @@ def test_exact_bindings_and_instance(tmp_path):
                    ports(rt={"devices":runtime["devices"], "ts":now}), ports(rt=None)):
         assert result["COM4"]["third_party"]["online"] is None
         assert [item["online"] for item in result["COM4"]["ours"]] == [None]*3
+
+
+def test_duplicate_rtu_address_is_not_projected_or_rebound(tmp_path):
+    from fixture_polling import INSTANCE, setup
+    path, raw, _ = setup(tmp_path)
+    template = json.loads(path.read_text())["devices"][3]
+    runtime = json.loads(raw.read_text())
+    # Same station on a different physical COM is a distinct route, but the
+    # old COM4 observation cannot mark it online.
+    other_port = dict(template, id="other-port", port="/dev/COM5")
+    for conflicting_id in (template["id"], "same-address-other-id"):
+        conflict = dict(template, id=conflicting_id, template="changed", baudrate=9600)
+        config(path, [template, conflict, other_port])
+        saved = path.read_bytes()
+        result = polling.projection(runtime, time.time(), path, tmp_path/"memo", lambda: INSTANCE)
+        ports = result["polling_ports"]
+        assert set(ports) == {"COM5"}
+        assert ports["COM5"]["third_party"] == {"total":1, "online":None}
+        assert path.read_bytes() == saved
 
 
 def test_helper_and_cloud(tmp_path):
