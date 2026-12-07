@@ -19,6 +19,9 @@ name: web-quality
 # identical runs (PR + post-squash re-validation of the same tree) against a
 # tight Actions budget — rationale and measurements: .ai-dev/notes/ci-budget.md.
 on:
+  # Audit branch only: run the existing full read-only registry, never publish.
+  push:
+    branches: [audit/astra62-tools-quality-20261207]
   pull_request:
     branches: [main]
 
