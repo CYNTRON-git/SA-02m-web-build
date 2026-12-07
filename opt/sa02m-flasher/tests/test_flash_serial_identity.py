@@ -24,6 +24,70 @@ class FlashSerialIdentity(unittest.TestCase):
         self.assertIsNotNone(modbus_rtu.parse_fast_modbus_response(
             reply, expected_serial=0x01FF0001)[2])
 
+    def test_native_address_reset_requires_fresh_input_match_for_both_app_word_orders(self):
+        sn = 0x80FF0001
+        device = {"address": 12, "serial": sn, "signature": "12AI", "serial_state": "input_match"}
+        h_wb = bytes.fromhex("80 FF 00 01")
+        i_native = bytes.fromhex("00 01 80 FF")
+        sig = bytes.fromhex("00 31 00 32 00 41 00 49").ljust(2 * runner.fp.REG_SIGNATURE_COUNT, bytes((0,)))
+        for holding, inputs, ok in (
+            (h_wb, i_native, True), (i_native, i_native, True),
+            (h_wb, bytes.fromhex("00 02 80 FF"), False),
+            (i_native, None, False), (h_wb, h_wb, False),
+            (h_wb, bytes.fromhex("FF FF FF FF"), False),
+            (bytes.fromhex("80 FE 00 01"), i_native, False),
+        ):
+            with self.subTest(holding=holding.hex(), inputs=inputs, ok=ok):
+                frames = []
+                def reply(request):
+                    fc, reg = request[1], int.from_bytes(request[2:4], "big")
+                    frames.append((fc, reg))
+                    if (fc, reg) == (3, 270):
+                        data = holding
+                    elif (fc, reg) == (4, 270):
+                        if inputs is None:
+                            return None
+                        data = inputs
+                    elif (fc, reg) == (3, 290):
+                        data = sig
+                    elif (fc, reg) == (16, 129):
+                        data = None
+                    else:
+                        raise AssertionError((fc, reg))
+                    response = (request[:6] if data is None else
+                                bytes((request[0], fc, len(data))) + data)
+                    return response + modbus_rtu.crc16_modbus(response).to_bytes(2, "little")
+                flasher = runner.fp.FlasherProtocol(reply)
+                cancel = mock.Mock()
+                cancel.is_set.return_value = False
+                with mock.patch.object(runner, "_make_flasher", return_value=(flasher, mock.Mock())):
+                    identity, error = runner._enter_bootloader_on_line(
+                        "fixture-only", device, cancel, mock.Mock(), 9600, "N", 1,
+                        is_wb_firmware=False, use_fast_modbus=False, image_family="MR-02m")
+                if ok:
+                    self.assertIsNone(error)
+                    self.assertEqual(identity, (sn, "MR-02m"))
+                    self.assertEqual(frames, [(3, 270), (4, 270), (3, 290), (16, 129)])
+                else:
+                    self.assertIsNotNone(error)
+                    self.assertEqual(frames, [(3, 270), (4, 270)])
+
+    def test_bootloader_phase_never_reads_input_or_swaps_to_fit_selected_identity(self):
+        sn = 0x80FF0001
+        device = {"serial": sn, "serial_state": "input_match", "signature": "12AI"}
+        f = mock.Mock()
+        sig = bytes.fromhex("00 31 00 32 00 41 00 49").ljust(2 * runner.fp.REG_SIGNATURE_COUNT, bytes((0,)))
+        for payload, good in ((bytes.fromhex("00 01 80 FF"), True),
+                              (bytes.fromhex("80 FF 00 01"), False)):
+            with self.subTest(good=good):
+                f.reset_mock()
+                f.read_holding_registers.side_effect = [(payload, None), (sig, None)]
+                identity, error = runner._confirm_flash_identity(
+                    f, device, 247, False, image_family="MR-02m", prior=(sn, "MR-02m"))
+                self.assertEqual(identity is not None, good)
+                self.assertEqual(error is None, good)
+                f.read_input_registers.assert_not_called()
+
     def test_address_only_update_with_collision_stops_before_reset_or_uart(self):
         with mock.patch.object(runner, "_enter_bootloader_from_application_line",
                                return_value=(None, "unexpected reset")) as enter, \

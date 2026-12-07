@@ -36,6 +36,7 @@ from .module_profiles import (
 )
 from .modbus_io import (
     decode_signature_from_holding_290_payload,
+    resolve_web_device_serial,
     serial_reconcile_modbus_regs_with_wb,
     uint32_from_modbus_reg_pair_be,
 )
@@ -797,7 +798,7 @@ FlashIdentity = Tuple[int, str]
 
 def _confirm_flash_identity(
     flasher: fp.FlasherProtocol, device: Dict[str, Any], address: int, use_fast: bool,
-    *, image_family: Optional[str], prior: Optional[FlashIdentity] = None,
+    *, image_family: Optional[str], prior: Optional[FlashIdentity] = None, application: bool = False,
 ) -> Tuple[Optional[FlashIdentity], Optional[str]]:
     """Read identity on the same transport as the write. Prior is local to this reset."""
     selected_sn = int(device.get("serial") or 0) & 0xFFFFFFFF
@@ -824,6 +825,17 @@ def _confirm_flash_identity(
     if use_fast and not sn_err:
         # The 0x46 reader verified the response envelope's serial and CRC.
         actual_sn = serial_reconcile_modbus_regs_with_wb(actual_sn, selected_sn)
+    if application and not use_fast and device.get("serial_state") == "input_match":
+        # The scanned serial and word order are constraints, not evidence.
+        # Re-read canonical I270 from this same address/line before any
+        # address-only APP reset. Never infer identity by trying a word swap
+        # against a stale selected SN alone. BL continues to use its own H270.
+        input_data, input_err = flasher.read_input_registers(address, REG_SERIAL_LO, 2)
+        input_sn = (uint32_from_modbus_reg_pair_be(input_data)
+                    if not input_err and input_data and len(input_data) == 4 else 0)
+        actual_sn, proof = resolve_web_device_serial(actual_sn, input_sn)
+        if proof != "input_match" or actual_sn != selected_sn:
+            return None, "Входные и holding регистры не подтвердили выбранный серийный номер приложения."
     if selected_sn not in (0, 0xFFFFFFFF) and actual_sn != selected_sn:
         return None, "Серийный номер устройства не совпал с выбранной целью."
     if prior and prior[0] not in (0, 0xFFFFFFFF) and actual_sn != prior[0]:
@@ -927,7 +939,7 @@ def _enter_bootloader_on_line(
         verified = None
         if not is_wb_firmware:
             verified, identity_err = _confirm_flash_identity(
-                flasher, device, addr, use_fast_modbus, image_family=image_family)
+                flasher, device, addr, use_fast_modbus, image_family=image_family, application=True)
             if identity_err:
                 return None, identity_err
         if use_fast_modbus and not is_wb_firmware:

@@ -1044,6 +1044,13 @@ class FlasherProtocol:
             return None, err
         return payload, None
 
+    def read_input_registers(
+        self, slave: int, start_addr: int, count: int
+    ) -> Tuple[Optional[bytes], Optional[str]]:
+        req = modbus_rtu.build_read_input_registers(slave, start_addr, count)
+        _, payload, err = self._exchange(req)
+        return (None, err) if err else (payload, None)
+
     def write_multiple_registers(
         self,
         slave: int,
