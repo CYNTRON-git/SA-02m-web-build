@@ -243,6 +243,27 @@ class TestDtvSysFlags(_SysFlagsCases, unittest.TestCase):
     make = staticmethod(_dtv)
     dev_id = DTV_ID
 
+    def test_native_serial_is_read_only_diag_not_sensor_or_output(self):
+        p = self.make()
+        p._publish_meta()
+        self.assertEqual(_meta(p.pub)[("serial", "readonly")], "1")
+        self.assertNotIn("serial", p._sensors_present)
+        self.assertNotIn("serial", {name for name, _ in p.DTV_COILS.values()})
+        with mock.patch.object(p, "read_holding_registers") as holding:
+            r = self._run_diag(p)
+            r.assert_any_call(p.address, 270, 2)  # FC04, LOW then HIGH
+            holding.assert_not_called()
+        self.assertEqual(_published_controls(p.pub)["serial"], str(0x80ff0001))
+
+    def test_native_serial_opt_out_skips_i270_without_disabling_sensors(self):
+        p = self.make([{"key": "serial", "enabled": False}])
+        p._publish_meta()
+        self.assertNotIn(("serial", "readonly"), _meta(p.pub))
+        r = self._run_diag(p)
+        self.assertNotIn(mock.call(p.address, 270, 2), r.call_args_list)
+        self.assertNotIn("serial", _published_controls(p.pub))
+        self.assertIn("temp_hdc1080", p._sensors_present)
+
     def test_disabled_mcu_gets_no_meta_when_all_sensors_present(self):
         # Autodetect failure marks every DTV_REGS name present, 123/124 too;
         # the sensor meta loop must still leave «Системные» to the sys flags.

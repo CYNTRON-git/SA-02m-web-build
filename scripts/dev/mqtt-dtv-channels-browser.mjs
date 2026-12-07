@@ -63,8 +63,13 @@ async function fixture(browser, { lang = 'ru', theme = 'dark', width = 1600,
         } else json = { ...stored, capabilities: { dtv_channels: capability } };
       } else if (url.pathname === '/cgi-bin/mqtt_live.cgi') {
         if (liveDelay) await new Promise(resolve => setTimeout(resolve, liveDelay));
-        json = { ok: true, device: url.searchParams.get('device'), source: 'cache',
-          controls: { temp_ext: 22, temp_hdc1080: 21, buzzer: 0, leds: 1 }, errors: {} };
+        const id = url.searchParams.get('device');
+        const dev = stored.devices.find(d => d.id === id);
+        const serialEnabled = dev?.type === 'dtv' && !dev.channels?.sys?.some(c => c.key === 'serial' && c.enabled === false);
+        json = { ok: true, device: id, source: 'cache',
+          controls: { temp_ext: 22, temp_hdc1080: 21, buzzer: 0, leds: 1,
+            ...(serialEnabled ? { serial: id === explicit.id ? '2164195329' : '235596385' } : {}) },
+          errors: {} };
       } else if (url.pathname === '/cgi-bin/mqtt_set.cgi') {
         commands.push({ body: req.postData(), csrf: req.headers()['x-sa02m-csrf'] }); json = { ok: true };
       } else if (url.pathname === '/cgi-bin/services_ctrl.cgi') {
@@ -158,15 +163,27 @@ async function fixture(browser, { lang = 'ru', theme = 'dark', width = 1600,
     fail: value => { failSave = value; }, delay: value => { liveDelay = value; } };
 }
 
+function sysRow(body, key) {
+  return body.locator('.mqtt-ch-widget-sys .mqtt-ch-row').filter({
+    has: body.page().locator('.topic-preview[title$="/controls/' + key + '"]')
+  });
+}
+
 async function primary(browser, lang, theme, width, variant) {
   const f = await fixture(browser, { lang, theme, width, variant });
   const { page } = f, autoText = lang === 'en' ? 'Auto' : 'Авто';
   await f.counts(auto.id, autoText, autoText);
-  await f.counts(explicit.id, '24/30', '27');
+  await f.counts(explicit.id, '24/30', '28');
   const otherBody = await f.open(explicit.id);
+  await sysRow(otherBody, 'serial').getByText('2164195329 (0x80FF0001)', { exact: true }).waitFor();
   assert.equal(await otherBody.locator('[data-dtv-interval=poll_sensors_s]').inputValue(), '7');
   assert.equal(await otherBody.locator('[data-dtv-interval=poll_presence_s]').inputValue(), '4');
   let body = await f.open(auto.id);
+  const serialRow = sysRow(body, 'serial');
+  await serialRow.getByText('235596385 (0x0E0AEA61)', { exact: true }).waitFor();
+  assert.equal(await serialRow.locator('input[type=checkbox]').isChecked(), true);
+  assert.equal(await serialRow.locator('button').count(), 0, 'serial has no device write control');
+  assert.equal(await body.locator('[data-dtv-sensor=serial], [data-dtv-output=serial]').count(), 0);
   assert.equal(await body.locator('[data-dtv-sensor]').count(), 28);
   assert.equal(await body.locator('[data-dtv-output]').count(), 2);
   assert.equal(await body.locator('[data-dtv-output] input[type=checkbox]').count(), 0);
@@ -198,7 +215,7 @@ async function primary(browser, lang, theme, width, variant) {
   await page.evaluate(() => window.switchTab('dashboard'));
   await page.evaluate(() => window.switchTab('mqtt'));
   await f.open(explicit.id); body = await f.open(auto.id);
-  await f.counts(auto.id, autoText, autoText); await f.counts(explicit.id, '24/30', '27');
+  await f.counts(auto.id, autoText, autoText); await f.counts(explicit.id, '24/30', '28');
   await f.save(f.initial);
   assert.deepEqual(f.commands, []);
   await page.evaluate(theme => document.documentElement.setAttribute('data-theme', theme === 'dark' ? 'light' : 'dark'), theme);
@@ -211,7 +228,7 @@ async function primary(browser, lang, theme, width, variant) {
   await delayedLive;
   assert.equal(await body.locator('[data-dtv-sensor=temp_hdc1080]').isChecked(), false);
   const expected = clone(f.initial); expected.devices[0].sensors_present = keys.filter(k => k !== 'temp_hdc1080');
-  await f.counts(auto.id, '29/30', '32');
+  await f.counts(auto.id, '29/30', '33');
   await f.save(expected);
   await page.screenshot({ path: path.join(output, 'explicit-' + prefix + '.png') });
   assert.deepEqual(f.commands, []);
@@ -248,17 +265,17 @@ async function edgeCases(browser) {
       expected.devices[0].sensors_present = ['future_sensor', 'buzzer', 'leds', 'temp_hdc1080'];
       await f.save(expected);
     } else if (Array.isArray(mask) && !mask.length) {
-      await f.counts(dev.id, '30/30', '33');
+      await f.counts(dev.id, '30/30', '34');
       await body.locator('[data-dtv-sensor=temp_hdc1080]').uncheck();
       const expected = clone(f.initial); expected.devices[0].sensors_present = keys.filter(k => k !== 'temp_hdc1080');
       f.fail(true); await f.save(expected);
       await f.page.locator('#mqtt-bridge-control-status').filter({ hasText: 'fixture_unavailable' }).waitFor();
       f.fail(false); await f.save(expected);
       // Deliberate sys edits create only their own record and changed property.
-      await body.locator('.mqtt-ch-widget-sys input[type=checkbox]').first().uncheck();
+      await sysRow(body, 'uptime_s').locator('input[type=checkbox]').uncheck();
       expected.devices[0].channels = { sys: [{ key: 'uptime_s', enabled: false }] };
       await f.save(expected);
-      await body.locator('.mqtt-ch-widget-sys input[type=text]').nth(1).fill('Custom MCU');
+      await sysRow(body, 'mcu_temp').locator('input[type=text]').fill('Custom MCU');
       expected.devices[0].channels.sys.push({ key: 'mcu_temp', label: 'Custom MCU' });
       await f.save(expected);
     }
@@ -276,9 +293,16 @@ async function edgeCases(browser) {
     channels: { sys: [{ key: 'mcu_temp', enabled: false, label: 'Disabled MCU' }] } };
   const d = await fixture(browser, { devices: [disabled] });
   const disabledBody = await d.open(auto.id);
-  assert.equal(await disabledBody.locator('.mqtt-ch-widget-sys input[type=checkbox]').nth(1).isChecked(), false);
+  assert.equal(await sysRow(disabledBody, 'mcu_temp').locator('input[type=checkbox]').isChecked(), false);
   assert.equal(await disabledBody.locator('[data-dtv-interval=poll_sensors_s]').inputValue(), '0');
-  await d.counts(auto.id, '3/30', '5'); await d.save(d.initial); await d.finish();
+  await d.counts(auto.id, '3/30', '6'); await d.save(d.initial);
+  await sysRow(disabledBody, 'serial').locator('input[type=checkbox]').uncheck();
+  await d.counts(auto.id, '3/30', '5');
+  const disabledSerial = clone(d.initial);
+  disabledSerial.devices[0].channels.sys.push({ key: 'serial', enabled: false });
+  await d.save(disabledSerial);
+  assert.deepEqual(d.commands, [], 'changing serial polling never sends a bus command');
+  await d.finish();
   // A future valid key is safely rendered and retained without a JS label entry.
   const f = await fixture(browser, { capability: { ...caps, sensor_keys: [...keys, '__proto__'] } });
   const body = await f.open(auto.id);
