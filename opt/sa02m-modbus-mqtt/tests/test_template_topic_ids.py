@@ -53,18 +53,23 @@ class TemplateTopicIds(TestCase):
             directory = Path(folder)
             with patch.object(bridge_mqtt, 'LIVE_CACHE_DIR', directory), patch.object(mqtt_monitor_poll, 'CACHE_DIR', directory):
                 cache = bridge_mqtt.DeviceLiveCache
-                for key in ('room/strip', 42):
-                    cache.set_control(key, 'relay', '1')
-                    cache.flush_file(key)
-                    actual = mqtt_monitor_poll.poll(str(key))
-                    self.assertIn((f'/devices/{key}/controls/relay', '1'),
-                                  [(ev['topic'], ev['value']) for ev in actual['events']])
-                path = directory / nested
-                payload = json.loads(path.read_text(encoding='utf-8'))
-                self.assertEqual((payload['device'], payload['controls']['relay']), ('room/strip', '1'))
-                payload['device'] = 42
-                path.write_text(json.dumps(payload), encoding='utf-8')
-                self.assertEqual(mqtt_monitor_poll.poll('room/strip')['error'], 'device mismatch')
+                cache.open_read_witness()
+                try:
+                    for key in ('room/strip', 42):
+                        cache.set_online(key, True)
+                        cache.set_control(key, 'relay', '1')
+                        cache.flush_file(key)
+                        actual = mqtt_monitor_poll.poll(str(key))
+                        self.assertIn((f'/devices/{key}/controls/relay', '1'),
+                                      [(ev['topic'], ev['value']) for ev in actual['events']])
+                    path = directory / nested
+                    payload = json.loads(path.read_text(encoding='utf-8'))
+                    self.assertEqual((payload['device'], payload['controls']['relay']), ('room/strip', '1'))
+                    payload['device'] = 42
+                    path.write_text(json.dumps(payload), encoding='utf-8')
+                    self.assertFalse(mqtt_monitor_poll.poll('room/strip')['ok'])
+                finally:
+                    cache.close_read_witness()
 
     def test_admission_refuses_unsafe_ids_before_registration(self):
         base = dict(type='template', template='example', port='/dev/COM2')

@@ -1,35 +1,30 @@
 #!/usr/bin/env python3
 """JSON-снимок для монитора топиков (кэш моста, без SSE/fcgiwrap)."""
 import json
+import os
 import sys
 import time
 from pathlib import Path
 
-from bridge_meta import device_id_from_query, live_cache_filename, valid_device_id
+from bridge_meta import device_id_from_query, proven_live_cache, valid_device_id
 
-CACHE_DIR = Path("/run/sa02m-modbus-mqtt")
+CACHE_DIR = Path(os.environ.get("SA02M_MQTT_LIVE_CACHE", "/run/sa02m-modbus-mqtt"))
 _CTRL_SKIP = frozenset({"module_type", "connection"})
 
 
 def poll(device: str) -> dict:
-    try:
-        path = CACHE_DIR / live_cache_filename(device)
-    except ValueError:
+    if not valid_device_id(device):
         return {"ok": False, "error": "invalid device", "events": [], "rev": 0}
-    if not path.is_file():
-        return {"ok": False, "error": "no cache", "events": [], "rev": 0}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, ValueError) as e:
-        return {"ok": False, "error": str(e), "events": [], "rev": 0}
-    cached_id = data.get("device") if isinstance(data, dict) else None
-    if not valid_device_id(cached_id) or str(cached_id) != device:
-        return {"ok": False, "error": "device mismatch", "events": [], "rev": 0}
+    data = proven_live_cache(CACHE_DIR, device)
+    if data is None:
+        return {"ok": False, "error": "no current cache", "events": [], "rev": 0,
+                "freshness": "unconfirmed"}
 
     ts = time.strftime("%H:%M:%S")
     base = f"/devices/{device}/controls"
     events: list[dict] = []
-    for name, val in (data.get("controls") or {}).items():
+    controls = data.get("controls") if data.get("ok") is True else {}
+    for name, val in (controls or {}).items():
         if name in _CTRL_SKIP:
             continue
         events.append({
@@ -50,8 +45,9 @@ def poll(device: str) -> dict:
                 "topic": f"{base}/{name}/meta/error",
                 "value": str(val),
             })
-    rev = data.get("ts") or path.stat().st_mtime
-    return {"ok": True, "device": device, "events": events, "rev": rev, "source": "cache"}
+    return {"ok": True, "device": device, "events": events, "rev": data.get("ts"),
+            "source": "cache", "generation": data["generation"],
+            "freshness": "observed" if data.get("ok") is True else "unconfirmed"}
 
 
 def main() -> None:

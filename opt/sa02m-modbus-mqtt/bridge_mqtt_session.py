@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
 import socket
 import threading
@@ -18,6 +18,8 @@ import time
 from uuid import uuid4
 
 import paho.mqtt.client as mqtt
+
+from bridge_meta import LIVE_PROPERTY, live_receipt
 
 log = logging.getLogger("bridge.mqtt")
 _observation = ContextVar("mqtt_broker_generation", default=None)
@@ -80,6 +82,7 @@ class Out:
     retain: bool
     priority: int
     sample: tuple[str, str] | None = None
+    observation: str | None = None
 
 
 class PublicationSession:
@@ -108,6 +111,8 @@ class PublicationSession:
         self.controls = set()
         self.history = {}
         self.sample_ack_times = {}
+        self.observation_ids = {}
+        self.observation_sequence = 0
         self.guards = OrderedDict()
         self.pending = OrderedDict()
         self.sent = {}
@@ -181,7 +186,7 @@ class PublicationSession:
 
     def _stage(self, out, *, force=False):
         if self.epoch is None or self.shutdown_requested:
-            return
+            return False
         target = self.guards if out.priority == self.GUARD else self.pending
         if out.priority == self.GUARD:
             # A fault invalidates a staged clear. Registering a new channel's
@@ -190,13 +195,15 @@ class PublicationSession:
             self.pending.pop(out.topic, None)
         if (not force and out.topic not in target and out.topic not in self.guards
                 and self.sent.get(out.topic) == out):
-            return
+            return False
         previous = target.get(out.topic)
         if previous != out:
             target[out.topic] = out
+            return True
+        return False
 
-    def _reliable(self, topic, payload, priority):
-        self._stage(Out(topic, payload, True, priority))
+    def _reliable(self, topic, payload, priority, *, force=False):
+        self._stage(Out(topic, payload, True, priority), force=force)
 
     def set_static(self, topic, payload, retain=True):
         out = Out(topic, payload, retain, self.META)
@@ -271,13 +278,13 @@ class PublicationSession:
             last_ack = self.sample_ack_times.get(key)
             unchanged_due = (last_ack is not None
                              and time.monotonic() - last_ack >= self.unchanged_interval)
-            self._stage(Out(topic, value, retain, self.VALUE, key),
-                        force=force or first or unchanged_due)
+            queued = self._stage(Out(topic, value, retain, self.VALUE, key, self.epoch),
+                                 force=force or first or unchanged_due)
             # New observation following a new broker generation authorizes a
             # clear after its value's ACK. Existing explicit r/w persists until
             # the producer reports a healthy read/verified readback.
             if key not in self.errors:
-                self._reliable(topic + "/meta/error", "", self.CLEAR)
+                self._reliable(topic + "/meta/error", "", self.CLEAR, force=queued)
 
     def observe_error(self, did, name, err):
         key = str(did), name
@@ -361,6 +368,8 @@ class PublicationSession:
             self.errors.clear()
             self.sent.clear()
             self.sample_ack_times.clear()
+            self.observation_ids.clear()
+            self.observation_sequence = 0
             self.guards.clear()
             self.pending.clear()
             if self.availability:
@@ -423,7 +432,27 @@ class PublicationSession:
                         or any(next_.priority < out.priority for next_ in self.pending.values())):
                     return
                 del target[out.topic]
-            info = client.publish(out.topic, out.payload, qos=1, retain=out.retain)
+            property_value = observation_id = None
+            if out.sample is not None and out.observation == self.epoch and isinstance(out.payload, str):
+                self.observation_sequence += 1
+                observation_id = property_value = f'{self.epoch}.{self.observation_sequence:x}'
+            elif (out.priority == self.CLEAR and not out.payload
+                  and out.topic.endswith("/meta/error")):
+                value_topic = out.topic.removesuffix("/meta/error")
+                prior = self.sent.get(value_topic)
+                confirmed_id = self.observation_ids.get(value_topic)
+                # sent contains only accepted PUBACKs from this client. An old
+                # replay, unconfirmed publish or known bad control proves nothing.
+                if (prior is not None and prior.sample is not None
+                        and prior.observation == self.epoch and prior.sample not in self.errors
+                        and confirmed_id is not None and isinstance(prior.payload, str)):
+                    property_value = live_receipt(confirmed_id, prior.payload)
+            options = {}
+            if property_value:
+                properties = mqtt.Properties(mqtt.PacketTypes.PUBLISH)
+                properties.UserProperty = [(LIVE_PROPERTY, property_value)]
+                options["properties"] = properties
+            info = client.publish(out.topic, out.payload, qos=1, retain=out.retain, **options)
         if info.rc != mqtt.MQTT_ERR_SUCCESS:
             raise ConnectionError(f"local PUBLISH result {info.rc}")
         until = self._deadline()
@@ -448,9 +477,13 @@ class PublicationSession:
         with self.lock:
             self.sent[out.topic] = out
             if out.sample is not None:
+                if observation_id is not None:
+                    self.observation_ids[out.topic] = observation_id
+                else:
+                    self.observation_ids.pop(out.topic, None)
                 self.sample_ack_times[out.sample] = time.monotonic()
                 if out.retain:
-                    self.history[out.sample] = out
+                    self.history[out.sample] = replace(out, observation=None)
 
     def _apply_subscriptions(self, client):
         with self.lock:

@@ -30,6 +30,7 @@ class SimSession:
 
     def __init__(self, targets):
         self._mark, self._call = self.Mark(), threading.local()
+        self._operation_lock = threading.Lock()
         self.epoch = Epoch("simulated:" + secrets.token_hex(8), 0xACED1234, secrets.token_hex(16))
         self.active, self.count = True, 0
         self.levels = {t: 23 for t in targets}
@@ -42,6 +43,11 @@ class SimSession:
         if not self.active: raise Denied("simulated session ended")
         return self.epoch
     def attest(self): self.check()
+    def home_bus_health(self, buses):
+        self.check()
+        if type(buses) is not frozenset or not buses.issubset({b for b,_ in self.levels}):
+            raise Denied("invalid simulated bus health check")
+        return buses
     def read_discrete(self, r, n):
         if n == 1 and 1010 <= r <= 1012: return [0]
         raise Denied("bad simulated bit")

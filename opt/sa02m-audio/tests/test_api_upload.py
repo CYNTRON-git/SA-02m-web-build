@@ -95,7 +95,37 @@ class ClipMetaTest(ApiTestBase):
         with open(os.path.join(self.sb.rec(), "20261015T120000Z-0a1b2c.json"), "w") as fh:
             json.dump({"upload": "<script>", "peak_dbfs": "loud"}, fh)
         row = api.status_view()["clips"][0]
-        self.assertEqual(set(row), {"id", "medium", "size", "ts"})
+        self.assertEqual(set(row), {"id", "medium", "size", "ts", "ts_source", "metadata_state", "upload"})
+        self.assertEqual((row["metadata_state"], row["upload"]), ("unknown", "unknown"))
+        self.assertEqual(row["ts_source"], "file_mtime")
+
+    def test_partial_meta_keeps_only_measured_fields_and_clears_no_files(self):
+        rec_id = "20261015T120000Z-0a1b2c"
+        self.clip("emmc", rec_id)
+        self.store.write_meta("emmc", rec_id, {"duration_ms": 5000})
+        row = api.status_view()["clips"][0]
+        self.assertEqual(row["duration_ms"], 5000)
+        self.assertNotIn("peak_dbfs", row)
+        self.assertEqual((row["metadata_state"], row["upload"]), ("partial", "unknown"))
+        self.assertEqual(self.store.read_meta("emmc", rec_id), {"duration_ms": 5000})
+
+    def test_pending_sidecar_is_not_a_live_worker_or_a_delivery_result(self):
+        rec_id = "20261015T120000Z-0a1b2c"
+        self.clip("emmc", rec_id)
+        meta = {"duration_ms": 5000, "peak_dbfs": -9, "upload": "pending"}
+        self.assertTrue(self.store.write_meta("emmc", rec_id, meta))
+        row = api.status_view()["clips"][0]
+        self.assertEqual((row["metadata_state"], row["upload"]), ("known", "unknown"))
+        self.assertEqual(self.store.read_meta("emmc", rec_id), meta)
+
+    def test_live_last_upload_keeps_pending_only_while_daemon_status_is_fresh(self):
+        self.sb.write_conf(enabled=True)
+        self.status("idle", last_upload="pending")
+        self.assertTrue(api.status_view()["live"])
+        self.assertEqual(api.status_view()["last_upload"], "pending")
+        self.status("stopped", last_upload="pending")
+        self.assertFalse(api.status_view()["live"])
+        self.assertEqual(api.status_view()["last_upload"], "unknown")
 
 
 if __name__ == "__main__":

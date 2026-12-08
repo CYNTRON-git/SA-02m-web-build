@@ -69,7 +69,15 @@ done
 [ -n "$PY" ] || { echo "mqtt-config-transport: FAIL - no python3 with PyYAML; the endpoint needs it too"; exit 1; }
 
 T=$(mktemp -d) || exit 1
-trap 'rm -rf "$T"' EXIT
+cache_writer=
+cleanup_fixture() {
+    if [ -n "$cache_writer" ]; then
+        kill "$cache_writer" 2>/dev/null || true
+        wait "$cache_writer" 2>/dev/null || true
+    fi
+    rm -rf "$T"
+}
+trap cleanup_fixture EXIT
 # Paths python sees are in a form both shells understand (git-bash on Windows
 # hands python.exe a C:/… path); paths only bash sees stay POSIX. No-op on Linux.
 TW="$T"
@@ -415,11 +423,12 @@ else bad "nested RTU device refused or changed: $out"; fi
 cache="$TW/live-cache"
 # Git Bash needs the harness's python3 shim in PATH in place of the board path.
 sed 's|/usr/bin/python3|python3|g' www/network_config/cgi-bin/mqtt_live.cgi > "$CGIDIR/mqtt_live.cgi"
-"$PY" - "$LIBW" "$cache" <<'PY'
-import json, os, pathlib, sys
+"$PY" - "$LIBW" "$cache" <<'PY' &
+import json, os, pathlib, sys, time
 sys.path.insert(0, sys.argv[1])
 os.environ["SA02M_MQTT_LIVE_CACHE"] = sys.argv[2]
 from bridge_mqtt import DeviceLiveCache
+DeviceLiveCache.open_read_witness()
 DeviceLiveCache.set_online("room/errors", True)
 DeviceLiveCache.set_error("room/errors", "temperature", "r")
 DeviceLiveCache.flush_file("room/errors")
@@ -433,7 +442,17 @@ for reserved in ('room.events', 'room.profile'):
     # The identity guard must never accept a nested field as the owner of the file.
     (pathlib.Path(sys.argv[2]) / (reserved + ".json")).write_text(json.dumps({
         "device": "room", "ok": True, "controls": {"device": reserved, "voltage": "wrong"}}))
+(pathlib.Path(sys.argv[2]) / "fixture-ready").touch()
+while True:
+    time.sleep(1)  # Hold the production process lease during CGI requests.
 PY
+cache_writer=$!
+tries=0
+while [ ! -f "$cache/fixture-ready" ] && [ "$tries" -lt 100 ]; do
+    sleep 0.03
+    tries=$((tries+1))
+done
+[ -f "$cache/fixture-ready" ] || { bad "cache lease fixture did not start"; exit 1; }
 if "$PY" - "$LIBW" <<'PY'
 import sys
 from contextlib import redirect_stdout
@@ -443,15 +462,31 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, sys.argv[1])
 import mqtt_live_snapshot as live
 import mqtt_monitor_stream as stream
+from bridge_meta import LIVE_PROPERTY, live_receipt
 client = Mock()
 prefix = '/devices/room/strip/controls/'
-def send(filters):
-    assert filters == [(prefix + '+', 0), (prefix + '+/meta/units', 0), (prefix + '+/meta/error', 0)]
-    for topic, value in [(prefix+'voltage','223'), (prefix+'voltage/meta/units','V'),
-                         (prefix+'energy/meta/error','r'), ('/devices/room/controls/voltage','17'),
-                         (prefix+'voltage/on','0')]:
-        client.on_message(client, None, SimpleNamespace(topic=topic, payload=value.encode()))
-client.subscribe.side_effect = send
+epoch = 'a' * 32 + '.1'
+good = SimpleNamespace(is_failure=False)
+def connect(*args, **kwargs):
+    assert kwargs['clean_start'] is True
+    client.on_connect(client, None, None, good, None)
+def subscribe(filters):
+    assert [topic for topic, opts in filters] == [prefix + '+', prefix + '+/meta/units',
+            prefix + '+/meta/error', '/devices/room/strip/meta/error']
+    assert filters[0][1].retainHandling == 2
+    return (0, 7)
+def loop(**kwargs):
+    client.on_subscribe(client, None, 7, [good] * 4, None)
+    for topic, value, proof in [(prefix+'voltage','223',epoch), (prefix+'voltage/meta/units','V',None),
+                         (prefix+'energy/meta/error','r',None), ('/devices/room/controls/voltage','17',epoch),
+                         (prefix+'voltage/on','0',epoch), (prefix+'voltage/meta/error','',live_receipt(epoch,'223'))]:
+        props=SimpleNamespace(UserProperty=[(LIVE_PROPERTY, proof)] if proof else [])
+        client.on_message(client, None, SimpleNamespace(topic=topic, payload=value.encode(),
+                                                        retain=False, properties=props))
+    return 0
+client.connect.side_effect = connect
+client.subscribe.side_effect = subscribe
+client.loop.side_effect = loop
 with patch.object(live.mqtt, 'Client', return_value=client) as reader:
     data = live.snapshot_paho('room/strip', idle_s=0)
     live.snapshot_paho('room/strip', idle_s=0)
@@ -495,6 +530,22 @@ for url_id in 'room+strip' 'room%2Bstrip' 'room%00' 'room%2F..%2Fstrip' 'room%2F
         ok "live CGI refuses unsafe/ambiguous query: $url_id"
     else bad "unsafe live query: $url_id ($out)"; fi
 done
+# SIGKILL leaves a recent, structurally valid legacy-ready cache on disk.
+# Explicitly forbid the fallback from opening a socket in this CGI test.
+kill -KILL "$cache_writer"
+wait "$cache_writer" 2>/dev/null || true
+cache_writer=
+mkdir -p "$TW/no-broker"
+cat > "$TW/no-broker/sitecustomize.py" <<'PY'
+from paho.mqtt.client import Client
+def offline(*args, **kwargs):
+    raise OSError("the fixture did not start an MQTT broker")
+Client.connect = offline
+PY
+out=$(PYTHONPATH="$TW/no-broker" live 'device=room')
+if [ -f "$cache/room.json" ] && [ "$(jget "$out" "(j.get('ok'), j.get('freshness'), j.get('controls'))")" = "(False, 'unconfirmed', {})" ]; then
+    ok 'live CGI will not bypass the dead process lease for a recent literal cache'
+else bad "dead process cache was not refused: $out"; fi
 for unsafe_id in '+' '#' 'another/controls/relay'; do
     out=$(call POST "$GOOD_COOKIE" "$CSRF" "${body/fixture/$unsafe_id}")
     if [ "$(jget "$out" "j.get('reason')")" = invalid_device_id ] && [ ! -f "$APPLIED" ]; then

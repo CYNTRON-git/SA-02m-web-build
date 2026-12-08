@@ -193,8 +193,11 @@ def present_media() -> List[str]:
 
 
 def clips_view(present: List[str]) -> List[Dict[str, Any]]:
-    """Clips of the present media, newest first, each with what its sidecar
-    says (duration, peak, upload) when the sidecar passes its checks."""
+    """List intact clips; missing/unfinished sidecars never assert delivery.
+
+    The WAV is the index. Its mtime is a filesystem observation, not a
+    substitute for missing recording or remote-delivery evidence.
+    """
     store = Store(MEDIA)
     clips = []
     for name in present:
@@ -202,8 +205,18 @@ def clips_view(present: List[str]) -> List[Dict[str, Any]]:
     clips.sort(key=lambda c: (c.mtime, c.id), reverse=True)
     out = []
     for c in clips:
-        row: Dict[str, Any] = {"id": c.id, "medium": c.medium, "size": c.size, "ts": int(c.mtime)}
-        row.update(store.read_meta(c.medium, c.id))
+        row: Dict[str, Any] = {
+            "id": c.id, "medium": c.medium, "size": c.size,
+            "ts": int(c.mtime), "ts_source": "file_mtime",
+        }
+        meta = store.read_meta(c.medium, c.id)
+        metrics = sum(key in meta for key in ("duration_ms", "peak_dbfs"))
+        row.update(meta)
+        row["metadata_state"] = ("known", "partial", "unknown")[2 - metrics]
+        # Pending is a persisted intent, not evidence that a worker is still
+        # active or that the remote server did or did not receive this clip.
+        if meta.get("upload") in (None, C.UP_PENDING):
+            row["upload"] = "unknown"
         out.append(row)
     return out
 
@@ -281,6 +294,9 @@ def status_view(now: Optional[float] = None) -> Response:
     else:
         state = C.STATE_NOT_RUNNING
     present = present_media()
+    last_upload = _str(st.get("last_upload"), C.UPLOAD_STATES) or C.UP_OFF
+    if not live and last_upload == C.UP_PENDING:
+        last_upload = "unknown"
     base.update(
         state=state,
         installed=True,
@@ -298,7 +314,7 @@ def status_view(now: Optional[float] = None) -> Response:
         last_duration_ms=_int(st.get("last_duration_ms")),
         last_size=_int(st.get("last_size")),
         last_peak_dbfs=_int(st.get("last_peak_dbfs"), C.PEAK_FLOOR_DBFS),
-        last_upload=_str(st.get("last_upload"), C.UPLOAD_STATES) or C.UP_OFF,
+        last_upload=last_upload,
         rate_used=_int(st.get("rate_used")),
         rate_max=_int(st.get("rate_max"), C.RATE_MAX_STARTS),
         present=present,

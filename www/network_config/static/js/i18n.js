@@ -593,6 +593,8 @@
     'не отправлено': 'not uploaded',
     'адрес запрещён': 'address refused',
     'отправка недоступна': 'upload unavailable',
+    'исход отправки неизвестен': 'upload outcome unknown',
+    'метаданные записи неполны': 'recording metadata incomplete',
     'дБFS': 'dBFS',
     'Токен задан': 'Token is set',
     'Светомузыка': 'Light music',

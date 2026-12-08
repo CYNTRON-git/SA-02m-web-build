@@ -247,6 +247,15 @@ if [ -f "$REPO_ETC/tmpfiles.d/sa02m-alice.conf" ]; then
     fi
 fi
 _upd_daemon_reload=0
+# Same four admission drop-ins as the GitHub/offline overlay. No blanket
+# Requires= on recover: starting an app must never pull in a conflicting OTA.
+for _port_unit in sa02m-port-coordinator sa02m-flasher sa02m-modbus-mqtt sa02m-serial-gateway; do
+    _rel="$_port_unit.service.d/60-sa02m-boot-admission.conf"
+    if [ -f "$SYSTEMD_SRC/system/$_rel" ]; then
+        install -d -m 755 "/etc/systemd/system/$_port_unit.service.d" || exit 1
+        sa02m_atomic_install -m 644 "$SYSTEMD_SRC/system/$_rel" "/etc/systemd/system/$_rel" || exit 1
+    fi
+done
 for _upd_unit in sa02m-update.service sa02m-update-download.service sa02m-update-recover.service sa02m-update-verify.service sa02m-factory-reset.service; do
     if [ -f "$SYSTEMD_SRC/$_upd_unit" ]; then
         sa02m_atomic_install -m 644 "$SYSTEMD_SRC/$_upd_unit" "/etc/systemd/system/$_upd_unit"

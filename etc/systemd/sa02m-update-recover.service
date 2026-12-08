@@ -8,7 +8,10 @@ Conflicts=sa02m-update.service
 
 [Service]
 Type=oneshot
+Environment=SA02M_BOOT_WRITER_GATE=1
+ExecStartPre=/usr/bin/rm -f /run/sa02m-boot-writers.ready /run/sa02m-boot-writers.candidate
 ExecStart=/usr/local/libexec/sa02m-update-runner recover
+ExecStartPost=/usr/bin/mv -T /run/sa02m-boot-writers.candidate /run/sa02m-boot-writers.ready
 # Plan §2.5: recover timeout 300s.
 TimeoutStartSec=300
 RemainAfterExit=yes

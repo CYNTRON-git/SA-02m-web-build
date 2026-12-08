@@ -268,8 +268,13 @@ class TestMrPublisherComposition(unittest.TestCase):
             stack.enter_context(mock.patch.object(mqtt_live_snapshot, "CACHE_DIR", Path(folder)))
             for attr in ("_controls", "_units", "_errors", "_sensor_types", "_online"):
                 stack.enter_context(mock.patch.object(bridge_mqtt.DeviceLiveCache, attr, {}))
+            # The actual service acquires the cache witness and makes a
+            # tracked read before the dashboard admits a device as current.
+            bridge_mqtt.DeviceLiveCache.open_read_witness()
+            stack.callback(bridge_mqtt.DeviceLiveCache.close_read_witness)
             pub = bridge_mqtt.MQTTPublisher({})
             p, _, port = make_poller(pub=pub)
+            p.read_coils(p.address, 0, 1)
             callbacks = {}
             pub.subscribe_writeback = lambda did, name, cb: callbacks.update({name: cb})
             # Run the production per-port coalescing queue without creating its

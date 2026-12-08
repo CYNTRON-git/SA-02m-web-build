@@ -528,6 +528,8 @@ sa02m_install_web_control() {
     install -d -m 0755 -o root -g root /usr/local/lib /usr/local/sbin /usr/local/share/sa02m \
         /usr/local/libexec /opt/sa02m-mplc/systemd /opt/sa02m-port-coordinator/sa02m_ports \
         /opt/sa02m-runtime-transition /opt/sa02m-python-manager/wheelhouse /opt/sa02m-mqtt-opcua /etc/systemd/system || return 1
+    sa02m_atomic_install -m 0644 -o root -g root "$tree/opt/sa02m-mqtt-opcua/opcua_projection.py" \
+        /opt/sa02m-mqtt-opcua/opcua_projection.py || return 1
     sa02m_atomic_install -m 0644 -o root -g root "$tree/opt/sa02m-mqtt-opcua/sa02m-mqtt-opcua-managed.py" \
         /opt/sa02m-mqtt-opcua/sa02m-mqtt-opcua-managed.py || return 1
     for name in files.py units.py image_epoch.py retirement.py runtime_transition.py; do

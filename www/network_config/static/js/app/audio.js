@@ -180,6 +180,7 @@ function uploadText(st) {
     case 'failed': return uiT('не отправлено');
     case 'refused': return uiT('адрес запрещён');
     case 'unavailable': return uiT('отправка недоступна');
+    case 'unknown': return uiT('исход отправки неизвестен');
     default: return '';
   }
 }
@@ -210,6 +211,8 @@ function clipLine(c) {
     dur: (exact ? '' : '≈') + secs.toFixed(1) + ' ' + uiT('с'),
     size: (size / 1024).toFixed(0) + ' ' + uiT('КБ'),
     peak: c && typeof c.peak_dbfs === 'number' ? c.peak_dbfs + ' ' + uiT('дБFS') : '',
+    metadata: c && (c.metadata_state === 'unknown' || c.metadata_state === 'partial')
+      ? uiT('метаданные записи неполны') : '',
     upload: uploadText(c && c.upload),
   };
 }
@@ -308,7 +311,7 @@ function renderClips(d) {
     name.textContent = line.when;
     var meta = document.createElement('span');
     meta.className = 'homeconnect-app-meta';
-    meta.textContent = [line.medium, line.dur, line.size, line.peak, line.upload]
+    meta.textContent = [line.medium, line.dur, line.size, line.peak, line.metadata, line.upload]
       .filter(function (x) { return x; }).join(' · ');
     var play = document.createElement('button');
     play.type = 'button';

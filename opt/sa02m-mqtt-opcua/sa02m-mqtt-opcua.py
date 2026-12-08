@@ -642,6 +642,127 @@ class OpcuaGateway:
 
 
 # ── Entry point ────────────────────────────────────────────────────────────────
+def _gateway_class(cfg):
+    if "observation_source" not in cfg.get("opcua", {}):
+        return OpcuaGateway
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from opcua_projection import Projection
+
+    class VerifiedOpcuaGateway(Projection, OpcuaGateway):
+        def __init__(self, cfg: dict):
+            self._cfg = cfg
+            self._debug = cfg.get("debug", False)
+            ocfg = cfg.get("opcua", {})
+            mcfg = cfg.get("mqtt", {})
+
+            # Raises AccessConfigError on a malformed value — main() lets it out, so
+            # a bad access config exits non-zero instead of listening wide open.
+            self._opcua_host = _parse_bind(ocfg.get("host"))
+            self._allow = _parse_allow_from(ocfg.get("allow_from"))
+            # 4841, never 4840: CODESYS's own OPC UA server owns the IANA port
+            # 4840 (docs/contracts/kernel-conditional-services.md) — binding it
+            # crash-loops on EADDRINUSE while CODESYS runs. Kept in lock-step with
+            # /etc/sa02m-mqtt-opcua.conf and the load_config() default by the
+            # kernel-policy-contract quality gate.
+            self._opcua_port = int(ocfg.get("port", 4841))
+            self._mqtt_host = mcfg.get("host", "localhost")
+            self._mqtt_port = int(mcfg.get("port", 1883))
+            self._mqtt_keepalive = int(mcfg.get("keepalive", 60))
+
+            self._projection_log = log
+            self.init_projection(cfg, ua)
+            self._nodes: dict[tuple, object] = {}      # key → opcua Variable node
+            self._device_objs: dict[str, object] = {}  # device_id → opcua Object node
+            self._lock = threading.Lock()
+            self._stop = threading.Event()
+            self._ns_idx = 0
+
+            # OPC UA server
+            self._server, self._write_hook = _make_write_aware_server(self)
+            self._server.set_endpoint(
+                f"opc.tcp://{self._opcua_host}:{self._opcua_port}/sa02m/")
+            self._server.set_server_name("SA-02m MQTT-OPC UA Gateway")
+            self._server.set_security_policy([ua.SecurityPolicyType.NoSecurity])
+
+            # MQTT client
+            self._mqtt = self.create_read_client(mqtt, mcfg)
+            self._mqtt.on_connect = self._on_mqtt_connect
+            self._mqtt.on_message = self._on_mqtt_message
+            self._mqtt.on_disconnect = self._on_mqtt_disconnect
+
+        def _on_mqtt_connect(self, client, userdata, flags, rc, props=None):
+            self.on_connect(client, rc)
+            if rc == 0:
+                log.info("MQTT connected to %s:%d", self._mqtt_host, self._mqtt_port)
+            else:
+                log.warning("MQTT connect failed: %s", rc)
+
+        def _on_mqtt_disconnect(self, client, userdata, rc, props=None, reasoncode=None):
+            self.on_disconnect()
+            log.warning("MQTT disconnected; OPC UA observations no longer current")
+
+        def _on_mqtt_message(self, client, userdata, msg):
+            self.on_message(msg, lambda *key: _is_topic_enabled(self._cfg, *key))
+
+        def _write_from_session(self, item, activated):
+            return self.command_status(item, activated)
+
+        def _add_node(self, key):
+            self.refresh((key,))
+
+        def _write_data_value(self, node, data):
+            node.set_value(data)
+
+        def start(self) -> None:
+            # BEFORE anything listens: an allow-list that cannot be enforced must
+            # stop the daemon, not become a restriction the operator only believes in.
+            self._apply_access_control()
+
+            # Register namespace
+            uri_idx = self._server.register_namespace(OPCUA_NS)
+            self._ns_idx = uri_idx
+
+            # Start OPC UA server
+            self._server.start()
+            log.info("OPC UA server started: opc.tcp://%s:%d/sa02m/",
+                     self._opcua_host, self._opcua_port)
+            if self._allow is None and self._opcua_host in ("0.0.0.0", "::"):
+                log.warning(
+                    "OPC UA server accepts connections from ANY host on the network "
+                    "with no password (security policy NoSecurity), and writable "
+                    "nodes control the connected equipment. Narrow it with "
+                    "opcua.host / opcua.allow_from in %s", CONFIG_PATH)
+
+            # Start MQTT
+            self.connect_read_client(mqtt)
+            self._mqtt.loop_start()
+
+            # Wait for initial MQTT state to settle
+            time.sleep(3.0)
+
+            # Populate nodes from already-received controls
+            with self._lock:
+                keys = list(self._controls.keys())
+            for key in keys:
+                self._add_node(key)
+
+            log.info("SA-02m MQTT→OPC UA gateway ready (%d initial nodes)",
+                     len(self._nodes))
+
+            # Systemd watchdog + periodic node creation for new controls
+            wdog_us = int(os.environ.get("WATCHDOG_USEC", "0"))
+            wdog_interval = wdog_us / 2_000_000 if wdog_us else 0
+
+            while not self._stop.is_set():
+                if wdog_interval:
+                    sd_notify("WATCHDOG=1")
+
+                self.refresh()  # also expires evidence for already-created nodes
+                self._stop.wait(min(1.0, wdog_interval) if wdog_interval else 1.0)
+
+    return VerifiedOpcuaGateway
+
+
 def main() -> None:
     import argparse
     parser = argparse.ArgumentParser(description="SA-02m MQTT→OPC UA gateway")
@@ -690,7 +811,7 @@ def main() -> None:
     sd_notify("READY=1")
     sd_notify("WATCHDOG=1")
 
-    gw = OpcuaGateway(cfg)
+    gw = _gateway_class(cfg)(cfg)
 
     def _sig(signum, frame):
         gw.stop()

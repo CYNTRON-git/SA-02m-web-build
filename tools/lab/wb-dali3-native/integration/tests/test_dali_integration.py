@@ -256,6 +256,8 @@ class VirtualSlave(threading.Thread):
         self.ans=[0]*16
         self.p,self.level=0,55
         self.frames=[]
+        self.uptime=None
+        self.requests=[]
     def run(self):
         buf=b""
         while not self.stop.is_set():
@@ -270,13 +272,15 @@ class VirtualSlave(threading.Thread):
             req,buf=buf[:size],buf[size:]
             if d.crc16ad(req[:-2])!=req or req[0]!=self.profile.unit: continue
             fc,a,n=struct.unpack(">BHH",req[1:6])
+            self.requests.append((fc,a,n))
             if fc==16:
                 lo,hi=struct.unpack(">HH",req[7:11])
                 self.frames.append((a,lo,hi))
                 self.pending=(lo,hi); self.ans[self.p]=0; pdu=req[:6]
             elif fc==2 and a==1010: pdu=bytes([self.profile.unit,2,1,0])
             else:
-                if a in (104,200,250,270,290): vs=values(self.profile,a)
+                if a == 104 and self.uptime is not None: vs=[0,self.uptime]
+                elif a in (104,200,250,270,290): vs=values(self.profile,a)
                 elif fc==3 and a in (1800,1802,1804):vs=self.single
                 elif fc==4 and a==1050:vs=[1]
                 elif fc==3 and a==1432:vs=[self.p]
@@ -305,7 +309,10 @@ class SAOwnership(unittest.TestCase):
     def test_real_broker_rights_pty_alias_reader_and_revoke(self):
         self._exercise(False)
 
-    def _exercise(self, anonymous):
+    def test_home_snapshot_reboot_keeps_real_coordinator_lease_and_no_dali_frames(self):
+        self._exercise(True, home_health=True)
+
+    def _exercise(self, anonymous, *, home_health=False):
         from sa02m_ports.broker import Broker,serve
         from sa02m_ports import broker,locks,client
         from sa02m_ports.client import Lease,PollLock,PortError,device_key
@@ -361,10 +368,36 @@ class SAOwnership(unittest.TestCase):
                     before=len(sim.frames)
                     with self.assertRaises(DaliError):eng.set_level_guarded(1,7,110,lambda:False)
                     self.assertEqual(len(sim.frames),before)
-                    # Wrong model after a successful operation: then-LIVE backend cannot act.
-                    sim.profile=dataclasses.replace(profile,serial=0x11223344)
-                    with self.assertRaises(d.Denied): eng.set_level_guarded(1,7,111,lambda:True)
-                    self.assertEqual(len(sim.frames),before)
+                    if home_health:
+                        from dali_home_peer import HomeLighting
+                        label=profile.lights[0][0]
+                        zones=[{"light":label,"name":"Fixture","room_id":"r","default_on_percent":50}]
+                        h=HomeLighting(profile,eng,zones,live=lambda: bool(own.check()))
+                        self.assertEqual(h.qualify(label),90)
+                        self.assertTrue(h.arm(time.monotonic()+15))
+                        boot_epoch=own.check()
+                        lock_identity=own._lock_id
+                        since,len_dali=len(sim.requests),len(sim.frames)
+                        row=h({"op":"snapshot"})["zones"][0]
+                        self.assertEqual((row["quality"],row["can_control"]),("live",True))
+                        self.assertEqual(sim.requests[since:],[(4,104,2),(4,270,2),(4,1050,1),(2,1010,1),(4,104,2)])
+                        sim.uptime=0   # The WB changes power epoch; SA and PTY owner do not.
+                        since=len(sim.requests)
+                        row=h({"op":"snapshot"})["zones"][0]
+                        self.assertEqual((row["quality"],row["can_control"],row["level"]),("cached",False,90))
+                        self.assertEqual(sim.requests[since:],[(4,104,2)])
+                        self.assertEqual(len(sim.frames),len_dali)
+                        self.assertIsNone(own._mark.inode)
+                        self.assertEqual((own.check(),own._lock_id),(boot_epoch,lock_identity))
+                        with self.assertRaises(PortError): Lease(alias,"operation",path).__enter__()
+                        with self.assertRaises(PortError): PollLock(alias,path,run+"/locks").acquire()
+                        with self.assertRaises(d.Denied): eng.requalify(1,7)
+                        self.assertEqual(len(sim.frames),len_dali)
+                    else:
+                        # Wrong model after a successful operation: then-LIVE backend cannot act.
+                        sim.profile=dataclasses.replace(profile,serial=0x11223344)
+                        with self.assertRaises(d.Denied): eng.set_level_guarded(1,7,111,lambda:True)
+                        self.assertEqual(len(sim.frames),before)
                 self.assertIsNone(session.fd)
                 with self.assertRaises(d.Denied): session.check()
                 with PollLock(alias,path,run+"/locks"):pass

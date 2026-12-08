@@ -227,6 +227,12 @@ const upStates = upNames.map(n => upValues[n]).filter(Boolean);
 check(upStates.length === 6, `UPLOAD_STATES read from constants.py (${upStates.length})`);
 upStates.filter(st => st !== 'off').forEach(st => check(A.uploadText(st).length > 0, `upload state ${st} has a line`));
 check(A.uploadText('off') === '' && A.uploadText('made_up') === '', 'off / unknown upload state: no line');
+check(A.uploadText('unknown') === 'исход отправки неизвестен', 'unknown outcome has a truthful label');
+const incomplete = A.clipLine({ id: '20261015T120000Z-0a1b2c', medium: 'emmc',
+  size: 160044, metadata_state: 'unknown', upload: 'unknown' });
+check(incomplete.metadata === 'метаданные записи неполны'
+  && incomplete.upload === 'исход отправки неизвестен', 'recovered file shows incomplete metrics and unknown delivery');
+
 out = A.saveBody(form({ upload_url: ' https://192.168.1.10/up ', delete_after_upload: false }), d0);
 check(out.body && out.body.upload_url === 'https://192.168.1.10/up' && out.body.delete_after_upload === false,
   'save carries upload_url (trimmed) and delete_after_upload');

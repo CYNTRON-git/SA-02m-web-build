@@ -26,6 +26,9 @@ from sa02m_dali_engine import Epoch
 
 
 _COORDINATOR_UID = 0  # production peer, never configured from input
+# Same absolute budget for the entire Home health batch, shorter than the
+# Board client's 400 ms snapshot socket timeout. Linux scheduling is not an SLA.
+_HOME_HEALTH_BUDGET_S = .26
 
 
 class Denied(RuntimeError):
@@ -150,16 +153,25 @@ class Wire:
         self.char = (1 + 8 + int(board.parity != "N") + board.stopbits) / board.baud
         self.gap = max(.002, 3.5 * self.char)
 
-    def transfer(self, pdu, expected, before_write=None):
+    def _idle_input(self, deadline):
+        if deadline is not None and deadline - self.clock() < self.gap:
+            raise Denied("Home health budget exhausted during RTU idle check")
+        return select.select([self.fd], [], [], self.gap)[0]
+
+    def transfer(self, pdu, expected, before_write=None, *, deadline=None):
         self.check()
         unit, fc, fd = self.board.unit, pdu[0], self.fd
         outbound = crc16ad(bytes([unit]) + pdu)
         # Idle before every request. Never flush away evidence of another master
         # or a delayed response, including on the very first exchange.
-        if select.select([fd], [], [], self.gap)[0]:
+        if self._idle_input(deadline):
             raise Denied("unexpected UART input before request")
         stop = self.clock() + .6 + (len(outbound) + expected + 5) * self.char
+        if deadline is not None:
+            stop = min(stop, deadline)
         self.check()
+        if deadline is not None and self.clock() >= stop:
+            raise Denied("Home health budget exhausted before request")
         # The small RTU request is one write; a partial write is uncertain. No
         # resending of a prefix or the complete command on an ambiguous result.
         if before_write is not None:
@@ -181,26 +193,33 @@ class Wire:
                     raise Denied("foreign unit/function or local echo")
                 want = 5 if buf[1] == (fc | 0x80) else expected
         if (len(buf) != want or crc16ad(buf[:-2]) != buf
-                or select.select([fd], [], [], self.gap)[0]):
+                or self._idle_input(deadline)):
             raise Denied("bad CRC/length, trailing input or echo")
         self.check()
+        if deadline is not None and self.clock() >= deadline:
+            raise Denied("Home health reply arrived after budget")
         if buf[1] & 0x80:
             raise RegisterException(fc, buf[2])
         return bytes(buf[2:-2])
 
-    def words(self, fc, reg, n):
+    def words(self, fc, reg, n, *, deadline=None):
         if fc not in (3, 4) or not 1 <= n <= 32:
             raise Denied("invalid read")
-        data = self.transfer(struct.pack(">BHH", fc, reg, n), 5 + 2 * n)
+        data = self.transfer(struct.pack(">BHH", fc, reg, n), 5 + 2 * n, deadline=deadline)
         if data[0] != 2 * n:
             raise Denied("bad word count")
         return list(struct.unpack(f">{n}H", data[1:]))
 
-    def bit(self, reg):
-        data = self.transfer(struct.pack(">BHH", 2, reg, 1), 6)
-        if data not in (b"\x01\x00", b"\x01\x01"):
+    def bits(self, reg, n, *, deadline=None):
+        if type(n) is not int or not 1 <= n <= 3:
+            raise Denied("invalid discrete count")
+        data = self.transfer(struct.pack(">BHH", 2, reg, n), 6, deadline=deadline)
+        if len(data) != 2 or data[0] != 1 or data[1] >= 1 << n:
             raise Denied("bad FC02 count or reserved bits")
-        return [data[1]]
+        return [(data[1] >> i) & 1 for i in range(n)]
+
+    def bit(self, reg):
+        return self.bits(reg, 1)
 
     def submit(self, reg, words, before_write):
         # FC16 echo includes starting address and both registers, not the data.
@@ -257,6 +276,7 @@ def verify_identity(wire, board):
         common.intersection_update(banks)
     if not common:
         raise Denied("no single bank proved the complete model, SN, firmware, signature tuple")
+    return 4 if 4 in common else 3
 
 
 def rdev_key(fd):
@@ -309,12 +329,16 @@ class BoardSession:
         self._coordinator, self._open = coordinator, opener
         self._mark = ledger
         self._call = threading.local()
+        self._operation_lock = threading.Lock()
         self._active = False
         self._ever = False
         self._stack = None
         self.fd = None
         self.wire = None
         self._uptime = None
+        self._identity_bank = None
+        self._home_fenced = False
+        self._dali_faulted = set()
         self._targets = {(bus, addr) for _, bus, addr in board.lights}
 
     def __enter__(self):
@@ -399,23 +423,78 @@ class BoardSession:
             self.invalidate()
             raise
 
+    def _attest_uptime(self, *, deadline=None):
+        # I104..105 is seconds since startup, not by itself a generation ID.
+        before = time.monotonic()
+        opts = {} if deadline is None else {"deadline": deadline}
+        up = uint32(self.wire.words(4, 104, 2, **opts))
+        after = time.monotonic()
+        if up < 15:
+            raise Denied("gateway restarted or was just powered on")
+        if self._uptime is not None:
+            old, lo, hi = self._uptime
+            elapsed = up - old
+            if elapsed < 0 or not before - hi - 2 <= elapsed <= after - lo + 2:
+                raise Denied("gateway uptime discontinuity")
+        self._uptime = (up, before, after)
+
+    def home_operation_check(self, bus=None):
+        if self._home_fenced or bus in self._dali_faulted:
+            raise Denied("new local lease required after a Home health fault")
+
+    def home_bus_health(self, buses):
+        """One strictly read-only Modbus witness on the existing owned fd.
+
+        Called under VerifiedBackend.work. Never schedules a DALI frame or
+        creates/completes a journal receipt. An ambiguous exchange is fenced
+        until the operator explicitly starts a new session; it does not
+        silently turn the port over to a different owner. A clean power or
+        thermal fault fences only affected mapped buses.
+        """
+        self.check()
+        self.home_operation_check()
+        if (type(buses) is not frozenset or not buses
+                or any(type(bus) is not int or bus not in (1, 2, 3) for bus in buses)
+                or not buses.issubset({bus for bus, _ in self._targets})):
+            raise Denied("unmapped bus health request")
+        eligible = buses - self._dali_faulted
+        if not eligible:
+            return frozenset()
+        stop = time.monotonic() + _HOME_HEALTH_BUDGET_S
+        try:
+            if self._identity_bank not in (3, 4) or self._uptime is None:
+                raise Denied("no previous coherent gateway identity")
+            self._attest_uptime(deadline=stop)
+            sn = uint32(self.wire.words(self._identity_bank, 270, 2, deadline=stop))
+            if sn != self.b.serial:
+                raise Denied("gateway serial disagrees with local lease")
+            first = min(eligible)
+            count = max(eligible) - first + 1
+            power = self.wire.words(4, 1050 + first - 1, count, deadline=stop)
+            thermal = self.wire.bits(1010 + first - 1, count, deadline=stop)
+            self._attest_uptime(deadline=stop)
+            self.check()
+            if time.monotonic() >= stop:
+                raise Denied("Home health batch exceeded budget")
+            if (len(power) != count or len(thermal) != count
+                    or any(type(p) is not int or p not in (0, 1, 2, 3) for p in power)
+                    or any(type(t) is not int or t not in (0, 1) for t in thermal)):
+                raise Denied("malformed DALI health registers")
+            normal = frozenset(b for b in eligible if power[b-first] == 1 and thermal[b-first] == 0)
+            self._dali_faulted.update(eligible - normal)
+            return normal
+        except BaseException:
+            # Late replies are not flushed, interpreted, or retried. Keep
+            # the coordinator fence until explicit session teardown or expiry.
+            self._home_fenced = True
+            raise
+
     def attest(self):
         self.check()
+        self.home_operation_check()
         try:
-            verify_identity(self.wire, self.b)
-            # Documented I104..105 seconds since power-on (not a generation ID).
-            # Conservative startup floor, monotonic delta sanity and exact SN.
-            before = time.monotonic()
-            up = uint32(self.wire.words(4, 104, 2))
-            after = time.monotonic()
-            if up < 15:
-                raise Denied("gateway restarted or was just powered on")
-            if self._uptime is not None:
-                old, lo, hi = self._uptime
-                elapsed = up - old
-                if elapsed < 0 or not before - hi - 2 <= elapsed <= after - lo + 2:
-                    raise Denied("gateway uptime discontinuity")
-            self._uptime = (up, before, after)
+            self._identity_bank = verify_identity(self.wire, self.b)
+            self._attest_uptime()
             # Single-send is independent of the batch ring. A previous owner
             # might have queued a frame there. H1800/H1802/H1804 are contiguous
             # two-word slots (NOT +1000). Read only. No reset/zero/write.
@@ -480,6 +559,7 @@ class BoardSession:
             if not (slot in range(0, 32, 2) and (bus, lo >> 9) in self._targets and
                     ((lo & 0xFF) == 0xA0 if lo & 0x100 else (lo & 0xFF) <= 254)):
                 raise Denied("unmapped light/frame or forbidden queue register")
+            self.home_operation_check(bus)
             self.attest()
             def at_boundary():
                 gate = getattr(self._call, "gate", None)
@@ -570,7 +650,10 @@ class VerifiedBackend:
     def __init__(self, session, engine, lights):
         self.session, self.engine = session, engine
         self.allow = {(bus, address) for _, bus, address in lights}
-        self.work = threading.Lock()
+        # Even two wrappers sharing this owner cannot interleave probe frames
+        # with an operation. Standalone pure test adapters may have no lock.
+        lock = getattr(session, "_operation_lock", None)
+        self.work = lock if lock is not None else threading.Lock()
 
     def _invoke(self, fn, bus, address, args=(), gate=None):
         from sa02m_dali_engine import Busy, NotAdmitted, ReadbackMismatch, Uncertain
@@ -580,6 +663,11 @@ class VerifiedBackend:
             raise Busy("operation_in_flight")
         try:
             self.session.check()
+            # Simulated/third-party test transports may not expose Home; only
+            # the physical BoardSession can own the real port.
+            home_check = getattr(self.session, "home_operation_check", None)
+            if home_check is not None:
+                home_check(bus)
             self.session._call.until = time.monotonic() + self.engine.timeout
             self.session.attest()
             self.session._call.gate = gate or (lambda: False)
@@ -599,6 +687,15 @@ class VerifiedBackend:
         finally:
             self.session._call.gate = None
             self.session._call.until = 0
+            self.work.release()
+
+    def home_bus_health(self, buses):
+        from sa02m_dali_engine import Busy
+        if not self.work.acquire(False):
+            raise Busy("operation_in_flight")
+        try:
+            return self.session.home_bus_health(buses)
+        finally:
             self.work.release()
 
     def requalify(self, bus, address):

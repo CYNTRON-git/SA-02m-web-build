@@ -522,6 +522,142 @@ class OpcuaGateway:
             self._server.stop()
 
 
+def _gateway_class(cfg):
+    if "observation_source" not in cfg.get("opcua", {}):
+        return OpcuaGateway
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import asyncio
+    from opcua_projection import Projection
+
+    class VerifiedOpcuaGateway(Projection, OpcuaGateway):
+        def __init__(self, cfg: dict):
+            self._cfg = cfg
+            self._debug = cfg.get("debug", False)
+            ocfg = cfg.get("opcua", {})
+            mcfg = cfg.get("mqtt", {})
+
+            # Raises AccessConfigError on a malformed value — main() lets it out, so
+            # a bad access config exits non-zero instead of listening wide open.
+            self._opcua_host = _parse_bind(ocfg.get("host"))
+            self._allow = _parse_allow_from(ocfg.get("allow_from"))
+            # 4841, never 4840: CODESYS's own OPC UA server owns the IANA port
+            # 4840 (docs/contracts/kernel-conditional-services.md) — binding it
+            # crash-loops on EADDRINUSE while CODESYS runs. Kept in lock-step with
+            # /etc/sa02m-mqtt-opcua.conf and the load_config() default by the
+            # kernel-policy-contract quality gate.
+            self._opcua_port = int(ocfg.get("port", 4841))
+            self._mqtt_host = mcfg.get("host", "localhost")
+            self._mqtt_port = int(mcfg.get("port", 1883))
+            self._mqtt_keepalive = int(mcfg.get("keepalive", 60))
+
+            self._projection_log = log
+            self.init_projection(cfg, ua)
+            self._nodes: dict[tuple, object] = {}      # key → opcua Variable node
+            self._device_objs: dict[str, object] = {}  # device_id → opcua Object node
+            self._lock = threading.Lock()
+            self._stop = threading.Event()
+            self._ns_idx = 0
+
+            self._server = None
+            self._write_hook = False
+            # MQTT client
+            self._mqtt = self.create_read_client(mqtt, mcfg)
+            self._mqtt.on_connect = self._on_mqtt_connect
+            self._mqtt.on_message = self._on_mqtt_message
+            self._mqtt.on_disconnect = self._on_mqtt_disconnect
+
+        def _on_mqtt_connect(self, client, userdata, flags, rc, props=None):
+            self.on_connect(client, rc)
+            if rc == 0:
+                log.info("MQTT connected to %s:%d", self._mqtt_host, self._mqtt_port)
+            else:
+                log.warning("MQTT connect failed: %s", rc)
+
+        def _on_mqtt_disconnect(self, client, userdata, rc, props=None, reasoncode=None):
+            self.on_disconnect()
+            log.warning("MQTT disconnected; OPC UA observations no longer current")
+
+        def _on_mqtt_message(self, client, userdata, msg):
+            self.on_message(msg, lambda *key: _is_topic_enabled(self._cfg, *key))
+
+        def _write_data_value(self, node, data):
+            node.write_value(data)
+
+        def _install_write_origin(self):
+            # Bind only this gateway's sessions. The observed Value is not
+            # overwritten by a client request, even if MQTT later accepts it.
+            internal = self._server.aio_obj.iserver
+            create_session = internal.create_session
+
+            def create(*args, **kwargs):
+                session = create_session(*args, **kwargs)
+                if not session.external:
+                    return session
+                normal_write = session.write
+
+                async def write(params):
+                    results = []
+                    for item in params.NodesToWrite:
+                        code = await asyncio.to_thread(self.command_status, item, session.is_activated())
+                        if code is None:
+                            one = ua.WriteParameters()
+                            one.NodesToWrite = [item]
+                            code, = await normal_write(one)
+                        results.append(code)
+                    return results
+
+                session.write = write
+                return session
+
+            internal.create_session = create
+            self._write_hook = True
+
+        def start(self):
+            # The sync constructor releases its own ThreadLoop if initialization fails.
+            self._server = OpcuaServer(sync_wrapper_timeout=45)
+            try:
+                host = f"[{self._opcua_host}]" if ":" in self._opcua_host else self._opcua_host
+                self._server.set_endpoint(f"opc.tcp://{host}:{self._opcua_port}/sa02m/")
+                self._server.set_server_name("SA-02m MQTT-OPC UA Gateway")
+                self._server.set_security_policy([ua.SecurityPolicyType.NoSecurity])
+                self._server.set_identity_tokens([ua.AnonymousIdentityToken])
+                self._install_write_origin()
+                self._ns_idx = self._server.register_namespace(OPCUA_NS)
+                with _transport_policy(self._server.aio_obj, self._allow):
+                    try:
+                        if not self._stop.is_set():
+                            self._serve()
+                    finally:
+                        self._shutdown()
+            finally:
+                # A configuration or factory failure may precede provider.start().
+                if self._server.tloop.is_alive():
+                    self._server.stop()
+
+        def _serve(self):
+            self._server.start()
+            log.info("OPC UA endpoint listening on %s:%d", self._opcua_host, self._opcua_port)
+            if self._allow is None and self._opcua_host in ("0.0.0.0", "::"):
+                log.warning("OPC UA accepts anonymous writable connections on all interfaces")
+            self.connect_read_client(mqtt)
+            self._mqtt.loop_start()
+            self._stop.wait(3.0)
+            self._add_new_nodes()
+            log.info("SA-02m MQTT to OPC UA gateway ready (%d initial nodes)", len(self._nodes))
+            watchdog_us = int(os.environ.get("WATCHDOG_USEC", "0"))
+            interval = min(1.0, watchdog_us / 2_000_000) if watchdog_us else 1.0
+            while not self._stop.is_set():
+                if watchdog_us:
+                    sd_notify("WATCHDOG=1")
+                self._add_new_nodes()
+                self._stop.wait(interval)
+
+        def _add_new_nodes(self):
+            self.refresh()
+
+    return VerifiedOpcuaGateway
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-c", "--config", default=str(CONFIG_PATH))
@@ -535,7 +671,7 @@ def main():
     _parse_allow_from(ocfg.get("allow_from"))
     sd_notify("READY=1")
     sd_notify("WATCHDOG=1")
-    gateway = OpcuaGateway(cfg)
+    gateway = _gateway_class(cfg)(cfg)
     def request_stop(signum, frame):
         gateway._stop.set()
     signal.signal(signal.SIGINT, request_stop)

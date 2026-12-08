@@ -94,6 +94,114 @@ def live_cache_filename(device_id) -> str:
         text = '@' + hashlib.sha256(encoded).hexdigest()
     return text + '.json'
 
+# Local cache files and stock MQTT topics are compatible with previous releases.
+# Freshness is separate, never inferred from an old retained row or file mtime.
+LIVE_PROPERTY = "sa02m-observation-v1"
+_LIVE_EPOCH = re.compile(r"[0-9a-f]{32}\Z")
+_LIVE_LEASE = ".read-witness"
+
+
+def live_epoch(value) -> bool:
+    return isinstance(value, str) and _LIVE_EPOCH.fullmatch(value) is not None
+
+
+def live_observation_epoch(observation) -> str | None:
+    if isinstance(observation, str) and re.fullmatch(r"[0-9a-f]{32}\.[0-9a-f]{1,16}", observation):
+        return observation.split(".", 1)[0]
+    return None
+
+
+def live_receipt(observation: str, payload: str) -> str:
+    return f"{observation}:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
+
+
+def start_live_cache_witness(directory):
+    """Atomically advertise the UUID of an exclusive kernel-held process lease.
+
+    The calling bridge keeps the returned descriptor alive. SIGKILL releases
+    the lease instantly; the UUID file remaining behind is not an assertion.
+    Creating a new inode means a previous invocation cannot inherit a witness.
+    """
+    import fcntl
+    import stat
+    import tempfile
+    from uuid import uuid4
+
+    directory.mkdir(mode=0o755, parents=True, exist_ok=True)
+    owner = directory.lstat()
+    if not stat.S_ISDIR(owner.st_mode) or owner.st_uid != os.geteuid() or owner.st_mode & 0o022:
+        raise PermissionError("untrusted live cache directory")
+    token = uuid4().hex
+    fd, temp = tempfile.mkstemp(prefix=".next-read-witness-", dir=directory)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.fchmod(fd, 0o644)
+        if os.write(fd, token.encode("ascii")) != len(token):
+            raise OSError("short live cache witness")
+        os.replace(temp, directory / _LIVE_LEASE)
+    except BaseException:
+        os.close(fd)
+        raise
+    finally:
+        try:
+            os.unlink(temp)
+        except FileNotFoundError:
+            pass
+    return fd, token
+
+
+def proven_live_cache(directory, device, max_age_s=8.0):
+    """Read only one complete snapshot written by the currently leased owner."""
+    import fcntl
+    import math
+    import stat
+    import time
+
+    try:
+        path = directory / live_cache_filename(device)
+        owner = directory.lstat()
+        if not stat.S_ISDIR(owner.st_mode) or owner.st_mode & 0o022:
+            return None
+
+        def open_owned(path):
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner.st_uid
+                    or info.st_nlink != 1 or info.st_mode & 0o022):
+                os.close(fd)
+                raise PermissionError("untrusted live cache entry")
+            return fd
+
+        with os.fdopen(open_owned(path), encoding="utf-8") as file:
+            data = json.loads(file.read(1024 * 1024 + 1))
+        if not isinstance(data, dict):
+            return None
+        stored = data.get("device")
+        token = data.get("cache_epoch")
+        timestamp = data.get("cache_monotonic")
+        revision = data.get("link_revision")
+        if (not valid_device_id(stored) or str(stored) != str(device) or not live_epoch(token)
+                or type(revision) is not int or revision < 0
+                or type(timestamp) not in (int, float) or not math.isfinite(timestamp)
+                or not 0 <= time.monotonic() - timestamp <= max_age_s):
+            return None
+        lease = directory / _LIVE_LEASE
+        with os.fdopen(open_owned(lease), "rb") as file:
+            if file.read(33) != token.encode("ascii"):
+                return None
+            try:
+                fcntl.flock(file.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # A writer locked the same inode; don't accept a replaced lease.
+                fd_info, path_info = os.fstat(file.fileno()), lease.lstat()
+                if (fd_info.st_dev, fd_info.st_ino) == (path_info.st_dev, path_info.st_ino):
+                    data["generation"] = f"{token}.{revision:x}"
+                    return data
+        return None
+    except (ImportError, OSError, UnicodeError, ValueError, TypeError, OverflowError):
+        return None
+
+
 # Control-meta keys WB defines as JSON numbers (published as decimal strings).
 _CTRL_META_NUMERIC_KEYS = ("min", "max", "order", "precision")
 # Control-meta keys WB defines as structured JSON (published as a JSON string

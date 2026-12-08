@@ -206,6 +206,11 @@
       "mode": "0755",
       "owner": "root:root"
     },
+    "etc/sa02m-rtc-sync.sh": {
+      "dst": "/usr/local/sbin/sa02m-rtc-sync.sh",
+      "mode": "0755",
+      "owner": "root:root"
+    },
     "etc/sa02m-beeper-override.sh": {
       "dst": "/usr/local/sbin/sa02m-beeper-override.sh",
       "mode": "0755",

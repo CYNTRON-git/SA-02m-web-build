@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 
-from sa02m_dali_engine import DaliError
+from sa02m_dali_engine import Busy, DaliError
 
 PATH = "/run/sa02m-dali-home.sock"
 
@@ -27,6 +27,7 @@ class HomeLighting:
         self.rows, self.labels, self.samples, self.limits, self.results = {}, {}, {}, {}, {}
         self.armed = 0
         self.arm_token = None
+        self._health_fenced = False
         self.disarmed = threading.Event()
         self.disarmed.set()
         self.last_on = {}
@@ -81,7 +82,7 @@ class HomeLighting:
 
     def arm(self, deadline):
         with self.lock:
-            self.armed = min(deadline,self.clock()+60) if self.live() else 0
+            self.armed = min(deadline,self.clock()+60) if self.live() and not self._health_fenced else 0
             if self.armed:
                 self.arm_token = str(uuid.uuid4())
                 self.disarmed.clear()
@@ -106,15 +107,41 @@ class HomeLighting:
         return self.backend.engine.can_set_cached(bus,addr)
 
     def _snapshot(self):
-        # Keep last known value but never treat it as approval.
+        # No Modbus at startup or after all observations have aged out. A
+        # cached lamp value never causes a new DALI QUERY/FC16. Health is an
+        # independent, bounded witness for this particular snapshot only.
+        buses = frozenset(bus for ident,(bus,_,_) in self.limits.items() if self._ready(ident))
+        healthy = frozenset()
+        if buses and not self._health_fenced:
+            try:
+                healthy = self.backend.home_bus_health(buses)
+                if (type(healthy) is not frozenset or not healthy.issubset(buses)
+                        or any(type(b) is not int for b in healthy)):
+                    raise ValueError("invalid bus health witness")
+            except Busy:
+                # A concurrent operation still holds the same serializer.
+                # This response is read-only, not a revocation of its grant.
+                healthy = frozenset()
+            except (OSError, RuntimeError, DaliError, ValueError, TypeError, AttributeError):
+                healthy = frozenset()
+                self._health_fenced = True
+                self.disarm()
+                for ident in self.rows:
+                    self._stale(ident)
+            else:
+                for ident,(bus,_,_) in self.limits.items():
+                    if bus in buses - healthy:
+                        self._stale(ident)
         out = []
         for ident,row in self.rows.items():
             sample = self.samples.get(ident)
-            fresh = self._ready(ident)
-            control = bool(fresh and not self.disarmed.is_set() and self.clock() < self.armed and self._capacity(ident))
+            fresh = self.limits[ident][0] in healthy and self._ready(ident)
+            token = self._operation_epoch(ident)
+            control = bool(fresh and token and not self.disarmed.is_set()
+                           and self.clock() < self.armed and self._capacity(ident))
             out.append({**row,"level":sample[2] if sample else None,"observed_at":sample[1] if sample else None,
                         "quality":"live" if fresh else "cached" if sample else "unknown",
-                        "can_control":control,"arm_token":self._operation_epoch(ident) if control else None})
+                        "can_control":control,"arm_token":token if control else None})
         return {"zones":out}
 
     def __call__(self, request):

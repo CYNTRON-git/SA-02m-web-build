@@ -25,6 +25,8 @@ class TemplateEventCache(TestCase):
                             (mqtt_monitor_poll, 'CACHE_DIR')):
             stack.enter_context(patch.object(module, key, self.root))
         cache = bridge.DeviceLiveCache
+        cache.open_read_witness()
+        stack.callback(cache.close_read_witness)
         for key in ('_controls', '_units', '_errors', '_online', '_sensor_types', '_sensor_type_confirmations'):
             stack.enter_context(patch.dict(getattr(cache, key), clear=True))
         stack.enter_context(patch.object(mqtt_live_snapshot, 'snapshot_paho',
@@ -130,6 +132,7 @@ class TemplateEventCache(TestCase):
 
     def test_builtin_mr_input_and_template_commit_once_each_even_if_burst_is_interrupted(self):
         mr = bridge.MR02mPoller(dict(id='cache-mr', type='mr02m', address=7, module_type=1), self.pub)
+        mr.mark_ok()  # Fixture has completed a tracked classic read before FMB.
         self.manager.register_device(7, mr.device_id, mr.fmb_event_ranges(), mr.fmb_dispatch, mr, 'mr02m', 'wb')
         self.line.replies = [with_crc(bytes.fromhex('07 46 18 01 3f'))] * 2 + [with_crc(bytes.fromhex('07 46 18 01 ff'))]
         self.assertTrue(self.manager._configure_device(self.line, 7, self.manager._devices[7]))

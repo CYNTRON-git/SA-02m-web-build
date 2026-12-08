@@ -337,6 +337,7 @@ def main() -> None:
     pub = MQTTPublisher(mqtt_cfg)
     by_port, fmb_ports, _ = compose_pollers(devices_cfg, pub, reserved_ids=reserved)
     roster_devices = bridge_roster.project(p for group in by_port.values() for p in group)
+    DeviceLiveCache.open_read_witness()
     pub.connect()
     time.sleep(0.5)
     sd_notify("READY=1")
@@ -390,6 +391,7 @@ def main() -> None:
 
     # Graceful offline: tell consumers the bridge and its devices went down
     # cleanly (instead of leaving stale retained "online" data behind).
+    DeviceLiveCache.close_read_witness()
     pub.shutdown([p.device_id for p in _pollers])
     log.info("Bridge stopped")
 

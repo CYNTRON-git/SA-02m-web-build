@@ -21,7 +21,7 @@ from pathlib import Path
 
 import paho.mqtt.client as mqtt
 
-from bridge_meta import DEVICE_BASE, control_meta_blob, device_meta_blob, live_cache_filename, valid_control_id, valid_device_id
+from bridge_meta import DEVICE_BASE, control_meta_blob, device_meta_blob, live_cache_filename, start_live_cache_witness, valid_control_id, valid_device_id
 from bridge_mqtt_session import PublicationSession, publication_metadata
 
 log = logging.getLogger("bridge")
@@ -40,11 +40,32 @@ class DeviceLiveCache:
     _errors: dict[str, dict[str, str]] = {}
     _sensor_types: dict[str, dict[str, str]] = {}
     _sensor_type_confirmations: dict[str, dict[str, dict]] = {}
+    _blocked_sensor_types: dict[str, set[str]] = {}
+    _link_revision: dict[str, int] = {}
     # Absent until the device's first tracked read decides (mark_ok → True,
     # the offline transition → False): unknown is written as not ok below.
     _online: dict[str, bool | None] = {}
     _observed_at: dict[str, float] = {}
     _locations: dict[str, dict | None] = {}
+    _lease_fd = None
+    _cache_epoch = None
+
+    @classmethod
+    def open_read_witness(cls) -> None:
+        cls.close_read_witness()
+        try:
+            cls._lease_fd, cls._cache_epoch = start_live_cache_witness(LIVE_CACHE_DIR)
+        except (ImportError, OSError) as exc:
+            # Do not stop ordinary Modbus polling or WB MQTT. A reader without
+            # this evidence may only show unknown or use a witnessed wire sample.
+            log.warning("live cache witness unavailable: %s", exc)
+
+    @classmethod
+    def close_read_witness(cls) -> None:
+        with cls._lock:
+            fd, cls._lease_fd, cls._cache_epoch = cls._lease_fd, None, None
+        if fd is not None:
+            os.close(fd)
 
     @classmethod
     def set_locations(cls, locations):
@@ -79,7 +100,19 @@ class DeviceLiveCache:
     @classmethod
     def set_online(cls, device_id: str, online: bool) -> None:
         with cls._lock:
-            cls._online[device_id] = bool(online)
+            online = bool(online)
+            previous = cls._online.get(device_id)
+            if previous is not online and (previous is False or not online):
+                # Declared loss revokes observations of *all* controls on this
+                # device. Discard again on recovery: a diagnostic or queued
+                # callback during the outage does not prove a new observation.
+                cls._controls.pop(device_id, None)
+                cls._sensor_type_confirmations.pop(device_id, None)
+                cls._blocked_sensor_types.setdefault(device_id, set()).update(
+                    cls._sensor_types.get(device_id, {}))
+                if not online:
+                    cls._link_revision[device_id] = cls._link_revision.get(device_id, 0) + 1
+            cls._online[device_id] = online
             cls._observed_at[device_id] = time.time()
             cls._note_change(device_id)
 
@@ -127,7 +160,12 @@ class DeviceLiveCache:
     @classmethod
     def set_sensor_type(cls, device_id: str, ai_index: int, code: int) -> None:
         with cls._lock:
-            cls._sensor_types.setdefault(device_id, {})[f"ai_{ai_index}"] = str(code)
+            name = f"ai_{ai_index}"
+            cls._sensor_types.setdefault(device_id, {})[name] = str(code)
+            blocked = cls._blocked_sensor_types.get(device_id)
+            if cls._online.get(device_id) is True and blocked is not None and name in blocked:
+                blocked.remove(name)
+                cls._note_change(device_id)
 
     @classmethod
     def confirm_sensor_type(cls, device_id, ai_index, code, receipt):
@@ -164,12 +202,20 @@ class DeviceLiveCache:
             controls = dict(cls._controls.get(device_id, {}))
             units = dict(cls._units.get(device_id, {}))
             errors = dict(cls._errors.get(device_id, {}))
-            sensor_types = dict(cls._sensor_types.get(device_id, {}))
+            # The internal sensor map still serves the driver's decision
+            # path. It must not be used as evidence in the browser after loss.
+            blocked = cls._blocked_sensor_types.get(device_id, set())
+            sensor_types = {name: code for name, code in cls._sensor_types.get(device_id, {}).items()
+                            if name not in blocked}
+            link_revision = cls._link_revision.get(device_id, 0)
             confirmations = dict(cls._sensor_type_confirmations.get(device_id, {}))
             online = cls._online.get(device_id)
             observed_at = cls._observed_at.get(device_id)
+            cache_epoch = cls._cache_epoch
             location = cls._locations.get(str(device_id)) if observed_at is not None else None
-        if not controls and not units and not sensor_types and not errors:
+        # Persist an explicit offline/empty snapshot, not the healthy file
+        # from before the outage, even with no units or error metadata.
+        if observed_at is None and not (controls or units or sensor_types or errors):
             return
         try:
             LIVE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -186,6 +232,9 @@ class DeviceLiveCache:
                 # an FMB event included. The «Устройства» card was never
                 # fooled: it also requires non-empty controls.
                 "ok": online is True,
+                "cache_epoch": cache_epoch,
+                "link_revision": link_revision,
+                "cache_monotonic": time.monotonic(),
                 "observed_at": observed_at,
                 "device": device_id,
                 "poll_location": location,

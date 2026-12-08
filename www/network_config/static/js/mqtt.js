@@ -728,6 +728,7 @@ const CE02M3_SYS_VARS = [
 const _liveByDevice = Object.create(null);
 const _liveUnits = Object.create(null);
 const _liveUptimeAnchor = Object.create(null);
+const _liveSnapshotGeneration = Object.create(null);
 let _uptimeTickTimer = null;
 /** Output-write reconciliation: devId:ctrl → {target, prev, deadline}.
     The button renders the target OPTIMISTICALLY on click (Operator rule:
@@ -1393,14 +1394,46 @@ function refreshAiTypeSelects(dev) {
   }
 }
 
+function forgetDeviceLive(devId) {
+  delete _liveByDevice[devId];
+  delete _liveUnits[devId];
+  delete _liveUptimeAnchor[devId];
+  delete _liveSensorTypes[devId];
+  refreshLiveCellsForDevice(devId);
+  const dev = (_config.devices || []).find(d => d.id === devId);
+  if (dev) renderModuleTypeMismatch(dev);
+}
+
+function useLiveSnapshotGeneration(devId, data) {
+  if (data?.freshness === 'unconfirmed' || !data?.ok) {
+    delete _liveSnapshotGeneration[devId];
+    forgetDeviceLive(devId);
+    return false;
+  }
+  if (typeof data.generation === 'string') {
+    if (_liveSnapshotGeneration[devId] !== data.generation) forgetDeviceLive(devId);
+    _liveSnapshotGeneration[devId] = data.generation;
+  }
+  return true;
+}
+
 async function prefetchDeviceLive(devId) {
   const seq = (_aiTypeReadSeq[devId] || 0) + 1;
   _aiTypeReadSeq[devId] = seq;
   const data = await apiGet(
     `cgi-bin/mqtt_live.cgi?device=${encodeURIComponent(devId)}`).catch(() => null);
-  if (!data || !data.ok) {
+  if (_aiTypeReadSeq[devId] !== seq) return null;
+  if (!useLiveSnapshotGeneration(devId, data)) {
     aiTypeSweepPending(devId);
     return null;
+  }
+  // Every qualified response describes just the observed controls. This
+  // also covers a missed device outage in the same broker generation.
+  if (data.freshness === 'observed') {
+    delete _liveByDevice[devId];
+    delete _liveUnits[devId];
+    delete _liveSensorTypes[devId];
+    if (!Object.hasOwn(data.controls || {}, 'uptime_s')) delete _liveUptimeAnchor[devId];
   }
   if (data.sensor_types && typeof data.sensor_types === 'object') {
     _liveSensorTypes[devId] = Object.assign(Object.create(null), data.sensor_types);
@@ -4027,7 +4060,16 @@ async function pollMonitorDevice(deviceId) {
   const data = await apiGet(
     `cgi-bin/mqtt_monitor_poll.cgi?device=${encodeURIComponent(deviceId)}`).catch(() => null);
   const logEl = document.getElementById('mqtt-monitor-log');
-  if (!data || !data.ok) return;
+  const previousGeneration = _liveSnapshotGeneration[deviceId];
+  if (!useLiveSnapshotGeneration(deviceId, data)) {
+    _monitorLastVal = Object.create(null);
+    _monitorPrimed = false;
+    return;
+  }
+  if (previousGeneration !== _liveSnapshotGeneration[deviceId]) {
+    _monitorLastVal = Object.create(null);
+    _monitorPrimed = false;
+  }
   const hint = logEl?.querySelector('.mqtt-monitor-hint');
   if (hint) hint.remove();
   const batch = [];

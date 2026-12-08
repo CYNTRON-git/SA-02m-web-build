@@ -150,7 +150,14 @@ die() {
     local code=$1
     shift
     log "ERROR [$code]: $*"
-    txn_patch "stage=error" "result=failed" "error_code=$code" "error_message=$*" "finished_at=$(utc_now)" || true
+    local witness=null
+    if [ "$code" = E_SIG ] && [ "${FILE_VALIDATION_BEFORE_DEPLOY:-0}" = 1 ]; then
+        witness=$(boot_admission witness file-validator-rejected) || witness=null
+    elif [ "$code" = E_BUSY ] && [ "${PREDEPLOY_PORT_REFUSAL:-0}" = 1 ]; then
+        witness=$(boot_admission witness early-port-maintenance-refused) || witness=null
+    fi
+    txn_patch "stage=error" "result=failed" "error_code=$code" "error_message=$*" "finished_at=$(utc_now)" \
+        "predeploy_failure=$witness" || true
     cleanup_imaging_lock || true
     exit 1
 }
@@ -751,7 +758,10 @@ def map_dst(rel: str):
     # Gate: fix-eth-ota-delivery.
     if rel in ("etc/network/if-pre-up.d/sa02m-ethernet-mac", "etc/systemd/system/mplc4.service.d/sa02m-ethernet-identity.conf"):
         return "/" + rel
-    if rel in ("etc/sa02m-iface-canonical.sh", "etc/sa02m-pre-start.sh"):
+    # Match the exact path used by RTC timers and pre-start ExecStop. The
+    # installed runner builds the GitHub manifest; bootstrap an older runner
+    # with a signed offline pack or full refresh before relying on this map.
+    if rel in ("etc/sa02m-iface-canonical.sh", "etc/sa02m-pre-start.sh", "etc/sa02m-rtc-sync.sh"):
         return "/usr/local/sbin/" + Path(rel).name
     if rel == "etc/fix-eth.sh":
         return "/usr/local/bin/fix-eth.sh"
@@ -1036,6 +1046,7 @@ run_validate_and_extract() {
     fi
 
     if [ -f "$VALIDATE_PY" ] && [ "$allow_unsigned" != "1" ]; then
+        local FILE_VALIDATION_BEFORE_DEPLOY=${EARLY_APPLY_ENTRY:-0}
         PACKAGE="$pkg" STAGING="$stage_dir" \
         INSTALLED="$(read_installed_version)" UPDATER="$UPDATER_VERSION" \
         VALIDATE_PY="$VALIDATE_PY" \
@@ -2179,6 +2190,7 @@ PY
         txn_patch "stage=rolling_back" "result=pending" "port_restore_pending=true" \
             "error_code=$code" "error_message=${message:-null}"
         systemctl start --no-block sa02m-update-verify.service || return 1
+        BOOT_VERIFY_QUEUED=1
         log "rollback files restored; service restoration queued after boot"
         return 0
     fi
@@ -2946,8 +2958,9 @@ cmd_apply() {
         exit 0
     fi
 
-    local stage result
+    local stage result EARLY_APPLY_ENTRY=0 PREDEPLOY_PORT_REFUSAL=0
     stage=$(txn_get stage)
+    case "$stage" in uploaded|validating) [ "${SA02M_UPDATE_REEXEC:-0}" = 1 ] || EARLY_APPLY_ENTRY=1 ;; esac
     result=$(txn_get result)
     case "$stage" in
         idle|done|error|cancelled|rolled_back)
@@ -2964,7 +2977,11 @@ cmd_apply() {
     fi
     scrub_cred_banner_logs || true
 
-    acquire_port_maintenance || die E_BUSY "port coordinator unavailable or operation active; refresh/recover first"
+    if ! acquire_port_maintenance; then
+        # The witness is scoped to this refusal before any service stop/deploy,
+        # only for a first entry from a proven pre-deploy journal stage.
+        PREDEPLOY_PORT_REFUSAL="$EARLY_APPLY_ENTRY" die E_BUSY "port coordinator unavailable or operation active; refresh/recover first"
+    fi
     [ ! -e /var/lib/sa02m-runtime-transition/capture.json ] || die E_BUSY "runtime image capture in progress"
     honour_cancel_if_early
 
@@ -3104,17 +3121,38 @@ cmd_apply() {
     exit 0
 }
 
+# Systemd opts in only for boot; normal apply/reclaim/verify do not start a
+# conflicting boot service. PID 1 publishes the candidate only after this
+# process exits successfully. A failed or killed process cannot release writers.
+boot_admission() {
+    python3 -I -c 'import sys; sys.path.insert(0,sys.argv.pop(1)); from lib.boot_admission import main; sys.exit(main(sys.argv[1:]))' \
+        "$(dirname "$(dirname "$VALIDATE_PY")")" "$STATEDIR" "$IMAGING_LOCK" "$@"
+}
+
 cmd_recover() {
+    local strict="${SA02M_BOOT_WRITER_GATE:-0}" before BOOT_VERIFY_QUEUED=0
+    if [ "$strict" = 1 ]; then
+        # Reject untrusted path types/owners before ensure_dirs chmods them or
+        # the lockfile is opened. Re-read under lock for the actual decision.
+        boot_admission before >/dev/null
+    fi
     ensure_dirs
     migrate_legacy_state
     acquire_lock
-
+    if [ "$strict" = 1 ]; then
+        before=$(boot_admission before)
+    fi
     if ! txn_exists; then
         log "recover: no transaction — no-op"
-        exit 0
+    else
+        RUNNER_CONTEXT=boot
+        recover_transaction
     fi
-    RUNNER_CONTEXT=boot
-    recover_transaction
+    if [ "$strict" = 1 ]; then
+        local outcome
+        outcome=$(boot_admission after "$before" "${BOOT_VERIFY_QUEUED:-0}")
+        (umask 077; set -C; printf '%s\n' "$outcome" > "${SA02M_BOOT_CANDIDATE:-/run/sa02m-boot-writers.candidate}")
+    fi
     exit 0
 }
 
@@ -3176,8 +3214,13 @@ recover_transaction() {
 
     case "$stage" in
         uploaded|validating|cancelled)
+            local witness=null
+            if [ "${SA02M_BOOT_WRITER_GATE:-0}" = 1 ]; then
+                # Preserve conflicting residue; never prove safety by deleting it.
+                witness=$(boot_admission witness recovered-before-deploy) || return 1
+            fi
             wipe_incoming_staging
-            txn_patch "stage=error" "result=failed" "error_code=E_POWER" \
+            txn_patch "predeploy_failure=$witness" "stage=error" "result=failed" "error_code=E_POWER" \
                 "error_message=power loss before apply" "finished_at=$(utc_now)"
             ;;
         backing_up)
@@ -3243,6 +3286,7 @@ recover_transaction() {
         rolling_back)
             if [ "$(txn_get port_restore_pending)" = true ]; then
                 systemctl start --no-block sa02m-update-verify.service || return 1
+                BOOT_VERIFY_QUEUED=1
                 return 0
             fi
             install_imaging_lock || true
@@ -3281,6 +3325,7 @@ schedule_boot_verify() {
     local txn=$1 unit="sa02m-update-verify-${txn:0:8}"
     txn_patch "stage=verifying" "progress_pct=85" "boot_verify_pending=true"
     if _systemctl_bounded 30 start --no-block sa02m-update-verify.service; then
+        BOOT_VERIFY_QUEUED=1
         log "recover: sa02m-update-verify.service scheduled (runs after nginx/fcgiwrap)"
         return 0
     fi
@@ -3289,6 +3334,7 @@ schedule_boot_verify() {
         && timeout 30 systemd-run --unit="$unit" --collect --quiet --no-block \
             -p After=nginx.service -p After=fcgiwrap.service -p After=sa02m-devices-api.service \
             --setenv=SA02M_UPDATE_STATEDIR="$STATEDIR" "$RUNNER_BIN_DST" verify; then
+        BOOT_VERIFY_QUEUED=1
         log "recover: transient unit $unit scheduled"
         return 0
     fi
