@@ -267,6 +267,40 @@ class BrokerReconnect(unittest.TestCase):
                 return [serial & 0xFFFF, serial >> 16]
         Fixture({"id":ID}, pub)._poll_cyntron_serial()
 
+    def test_native_serial_profile_is_observed_by_late_subscriber(self):
+        # Both sets of words are fixtures. The publisher, broker and late
+        # subscriber are real; especially verify the old good value + error.
+        self.broker.start(persistence=False)
+        pub = self.producer()
+        self.contents((QUALITY, "r"), missing=(VALUE,))
+        for addr, low, sn in ((11, 0xC35A, 235586394), (12, 0xD70A, 235591434)):
+            for mode, pin, words, stale in (
+                ("legacy-low-high", sn, [low, 0x0E0A], False),
+                ("wb-high-low", sn, [low, 0x0E0A], True),
+                ("wb-high-low", sn, [0x0E0A, low], False),
+                ("wb-high-low", None, None, True),
+                ("unknown", sn, None, True),
+                ("wb-high-low", sn, [0x0E0A, low], False),
+            ):
+                with self.subTest(addr=addr, mode=mode, pin=pin, words=words):
+                    cfg = {"id": ID, "address": addr, "serial_word_order": mode}
+                    if pin is not None:
+                        cfg["expected_serial"] = pin
+                    poller = bridge.DevicePoller(cfg, pub)
+                    def fixture_read(address, reg, qty):
+                        poller.mark_ok()
+                        return words
+                    with patch.object(poller, "read_input_registers", side_effect=fixture_read) as read:
+                        poller._poll_cyntron_serial()
+                    if words is None:
+                        read.assert_not_called()
+                    else:
+                        read.assert_called_once_with(addr, 270, 2)
+                    if stale:
+                        self.contents((QUALITY, "r"), (VALUE, str(sn)))
+                    else:
+                        self.contents((VALUE, str(sn)), missing=(QUALITY, DEV_ERROR))
+
     def test_hot_then_empty_broker_preserves_meta_and_offline_history_only(self):
         self.broker.start(persistence=False)
         pub = self.producer()
