@@ -1,0 +1,43 @@
+{
+  "mqtt": {
+    "broker": "127.0.0.1",
+    "port": 28845,
+    "client_id": "cyntron-wb-bench-readonly",
+    "retain": true
+  },
+  "devices": [
+    {
+      "id": "bench-wb-mr6c-diag",
+      "type": "template",
+      "template": "wb-mr6c-diag",
+      "transport": "rtu_tcp",
+      "host": "REPLACE-WITH-PI02M-HOST",
+      "tcp_port": 4005,
+      "address": 38,
+      "poll_s": 2,
+      "fast_modbus": false
+    },
+    {
+      "id": "bench-wb-dali3-diag",
+      "type": "template",
+      "template": "wb-dali3-diag",
+      "transport": "rtu_tcp",
+      "host": "REPLACE-WITH-PI02M-HOST",
+      "tcp_port": 4005,
+      "address": 146,
+      "poll_s": 2,
+      "fast_modbus": false
+    },
+    {
+      "id": "bench-wb-led-diag",
+      "type": "template",
+      "template": "wb-led-diag",
+      "transport": "rtu_tcp",
+      "host": "REPLACE-WITH-PI02M-HOST",
+      "tcp_port": 4005,
+      "address": 169,
+      "poll_s": 2,
+      "fast_modbus": false
+    }
+  ]
+}
