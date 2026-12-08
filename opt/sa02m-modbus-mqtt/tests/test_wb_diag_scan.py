@@ -1,0 +1,136 @@
+"""Replay CRC-verified WB COM1 / PI COM5 reads; no network or UART access."""
+import json
+from pathlib import Path
+import struct
+import sys
+import unittest
+from unittest import mock
+
+DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(DIR))
+import mqtt_bus_scan as scan
+from bridge_template_channels import parse_channels
+
+CAPTURE = json.loads((Path(__file__).parent / "fixtures/wb-bench-readonly.json").read_text())
+WB = {38: ("WB-MR6C", "wb-mr6c-diag", 4265597582),
+      146: ("WB-DALI3", "wb-dali3-diag", 486846),
+      169: ("WB-LED", "wb-led-diag", 434218)}
+
+
+def frame(payload):
+    return payload + struct.pack("<H", scan.crc16(payload))
+
+
+class Wire:
+    def __init__(self, peers=()):
+        self.responses = {bytes.fromhex(k): bytes.fromhex(v) for k, v in CAPTURE.items()}
+        self.peers = iter(peers)
+        self.writes = []
+        self.buf = b""
+
+    def reset_input_buffer(self):
+        self.buf = b""
+
+    def write(self, req):
+        assert scan.valid_crc(req), req
+        self.writes.append(req)
+        addr, fc = req[:2]
+        if addr == 253:
+            assert fc in (0x46, 0x60) and req[2] in (1, 2), req
+            addr, sn = next(self.peers, (0, 0))
+            self.buf = (frame(bytes([253, fc, 3]) + struct.pack(">IB", sn, addr))
+                        if addr else frame(bytes([253, fc, 4])))
+        else:
+            assert fc in (3, 4), req
+            self.buf = self.responses.get(req, frame(bytes([addr, fc | 0x80, 2])))
+
+    def read(self, n):
+        value, self.buf = self.buf[:n], self.buf[n:]
+        return value
+
+    def close(self):
+        pass
+
+
+class BenchReplay(unittest.TestCase):
+    def gateway(self, wire, lo, hi, phase, **opt):
+        with mock.patch.object(scan, "RtuTcpLink", return_value=wire):
+            result = scan._scan_gateway("192.0.2.1", 14005, hi, addr_from=lo, phase=phase, **opt)
+        self.assertTrue(result["ok"], result)
+        return result
+
+    def check_row(self, row, fast):
+        label, stem, serial = WB[row["addr"]]
+        self.assertEqual((row["type"], row["type_name"], row["template"]), ("template", label, stem))
+        self.assertEqual(row["register_serial"], serial)
+        self.assertEqual(row.get("fast_serial"), serial if fast else None)
+
+    def test_fast_capture_both_profiles(self):
+        for profile in ("modern", "legacy"):
+            with self.subTest(profile=profile):
+                w = Wire((a, t[-1]) for a,t in WB.items())
+                result = self.gateway(w, 1, 247, "fast", fast_profile=profile)
+                self.assertEqual(result["fast_scan"]["status"], "complete")
+                self.assertEqual([r["addr"] for r in result["devices"]], list(WB))
+                for row in result["devices"]:
+                    self.check_row(row, True)
+
+    def test_standard_multislot_even_without_reg_zero(self):
+        for a in WB:
+            with self.subTest(addr=a):
+                result = self.gateway(Wire(), a-1, a, "standard")
+                self.assertEqual(len(result["devices"]), 1)
+                self.check_row(result["devices"][0], False)
+
+    def test_conflict_and_bad_identity_never_select_a_template(self):
+        for fault in ("wrong_fast", "bad_model_crc", "reserved", "noncanonical"):
+            with self.subTest(fault=fault):
+                w = Wire([(146, 486846 + (fault == "wrong_fast"))])
+                if fault == "bad_model_crc":
+                    key = scan.make_pdu(146, 3, 200, 20)
+                    w.responses[key] = w.responses[key][:-2] + b"\0\0"
+                if fault == "reserved":
+                    w.responses[scan.make_pdu(146, 4, 270, 2)] = frame(bytes.fromhex("920404ffffffff"))
+                if fault == "noncanonical":
+                    key = scan.make_pdu(146, 3, 290, 12)
+                    raw = bytearray(w.responses[key][:-2])
+                    raw[3] = 1
+                    w.responses[key] = frame(raw)
+                row, = self.gateway(w, 1, 247, "fast")["devices"]
+                self.assertEqual(row["type"], "unknown")
+                self.assertIn("identity_error", row)
+                self.assertNotIn("template", row)
+                self.assertNotIn("register_serial", row)
+
+    def test_templates_are_all_readonly(self):
+        for _, name, _ in WB.values():
+            dev = json.loads((DIR / "templates" / ("config-"+name+".json")).read_text())["device"]
+            self.assertFalse(dev.get("setup"))
+            channels = parse_channels(dev, lambda *e: self.fail(str(e)))
+            self.assertTrue(all(not ch.writable and ch.readonly for ch in channels))
+            self.assertEqual(len(channels), 16 if name=="wb-dali3-diag" else 1)
+
+    def test_dali_real_poller_republishes_captured_readbacks(self):
+        from test_template_poller import _poller, FakeSerial, bridge
+        regs, bits = {}, {}
+        for k, v in CAPTURE.items():
+            req, resp = bytes.fromhex(k), bytes.fromhex(v)
+            self.assertTrue(scan.valid_crc(req) and scan.valid_crc(resp))
+            if req[0] != 146: continue
+            reg, n = struct.unpack(">HH", req[2:6])
+            if req[1] == 4:
+                regs.update({reg+i: w for i,w in enumerate(struct.unpack(">"+"H"*n, resp[3:-2]))})
+            if req[1] == 2:
+                bits.update({reg+i: (resp[3+i//8] >> (i%8)) & 1 for i in range(n)})
+        p, pub = _poller("wb-dali3-diag", DIR / "templates", address=146)
+        self.assertFalse(p._load_error)
+        bus = FakeSerial(regs=regs, discretes=bits)
+        with mock.patch.object(p, "get_port", return_value=bus), mock.patch.object(bridge.DeviceLiveCache, "flush_file"):
+            p.poll_io()
+        obs = {c.args[1]: c.args[2] for c in pub.pub_control.call_args_list}
+        self.assertEqual(obs["serial"], "486846")
+        for i,t in enumerate(("30.8", "29.9", "30.2"),1):
+            self.assertEqual(obs[f"bus_{i}_temperature"],t)
+            for key in ("state","overheat","powered","power_supply_status"):
+                self.assertEqual(obs[f"bus_{i}_{key}"], "0")
+        self.assertFalse(bus.writes)

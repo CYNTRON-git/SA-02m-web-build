@@ -139,7 +139,7 @@ function scanShortName(scanDev, type) {
   if (type === 'dtv') return 'ДТВ-RS-485';
   if (type === 'ce02m3') return 'СЭ-02м-3';
   if (type === 'led') return 'LED';
-  if (type === 'template') return 'MTD262-MB';
+  if (type === 'template') return (scanDev.template && scanDev.type_name) || 'MTD262-MB';
   if (type === 'carel') {
     return scanDev.family === 'uaria' ? 'Carel uAria' : 'Carel c.pCOmini';
   }
@@ -3104,7 +3104,8 @@ function appendScanDevice(dev) {
   const gateway = target.via === 'gateway';
   const port = target.port;
   const baud = target.baud;
-  const typeOptions = scanTypeOptions(gateway);
+  if (dev.identity_error) view.blocked.add(addr);
+  const typeOptions = dev.identity_error ? [] : scanTypeOptions(gateway);
   const devType = scanPreselectType(dev, typeOptions);
   const typeSelect = h('select', {'class': 'mqtt-select-small'});
   if (!devType) {
@@ -3113,7 +3114,7 @@ function appendScanDevice(dev) {
     typeSelect.appendChild(ph);
   }
   for (const [val, lbl] of typeOptions) {
-    const opt = h('option', {value: val}, lbl);
+    const opt = h('option', {value: val}, val === 'template' && dev.type === 'template' ? (dev.type_name || lbl) : lbl);
     if (val === devType) opt.selected = true;
     typeSelect.appendChild(opt);
   }
@@ -3150,11 +3151,13 @@ function appendScanDevice(dev) {
         };
         return addBtn;
       })());
-  const wireSn = scanSerialHex(dev.fast_serial);
+  const sn = dev.fast_serial ?? dev.register_serial;
+  const wireSn = scanSerialHex(sn);
   view.tbody.appendChild(h('tr', {},
     h('td', {'class': 'mono'}, String(dev.addr)),
     h('td', {'class': 'mqtt-scan-sig'}, scanTypeHint(dev)
-      + (wireSn ? ' · SN ' + wireSn : '')),
+      + (wireSn ? ' · SN ' + wireSn + ' (' + sn + ')' : '')
+      + (dev.identity_error ? ' · ' + uiT('Идентификация не подтверждена') : '')),
     h('td', {}, typeSelect),
     h('td', {}, nameInput),
     actionCell
@@ -3439,6 +3442,7 @@ function addGatewayDeviceFromScan(scanDev, type, name, gateway) {
 }
 
 function addDeviceFromScan(scanDev, type, name, port, baud, gateway) {
+  if (scanDev.identity_error) return;
   if (!type) {
     showToast('Выберите тип устройства', 'warn');
     return;

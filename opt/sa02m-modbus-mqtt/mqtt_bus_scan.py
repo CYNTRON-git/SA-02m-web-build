@@ -330,7 +330,7 @@ class _ScanProgress:
         })
 
 
-def std_scan(ser, max_a, *, skip=None, on_hit=None, on_step=None, addr_from=1):
+def std_scan(ser, max_a, *, skip=None, on_hit=None, on_step=None, addr_from=1, on_miss=None):
     """Классический опрос FC03 reg0 по адресам addr_from..max_a.
 
     ``skip`` addresses are not probed (already reported). ``on_hit`` runs
@@ -360,6 +360,8 @@ def std_scan(ser, max_a, *, skip=None, on_hit=None, on_step=None, addr_from=1):
                 hit = False
             if hit and on_hit is not None:
                 on_hit(addr)
+            elif not hit and on_miss is not None and not _cancelled:
+                on_miss(addr)
         if on_step is not None:
             on_step(addr)
     return found
@@ -378,7 +380,7 @@ def _fc_reg0_present(ser, addr, func, timeout=0.06):
             and valid_crc(resp[:7]))
 
 
-def gateway_std_scan(ser, max_a, *, skip=None, on_hit=None, on_step=None, addr_from=1):
+def gateway_std_scan(ser, max_a, *, skip=None, on_hit=None, on_step=None, addr_from=1, on_miss=None):
     """Gateway presence sweep. COM `std_scan` is left as it is.
 
     The flasher's ordinary search probes holding register 0 (FC03). A module
@@ -399,6 +401,8 @@ def gateway_std_scan(ser, max_a, *, skip=None, on_hit=None, on_step=None, addr_f
                 found[addr] = None
                 if on_hit is not None:
                     on_hit(addr)
+            elif on_miss is not None and not _cancelled:
+                on_miss(addr)
         if on_step is not None:
             on_step(addr)
     return found
@@ -851,7 +855,64 @@ def _identify_fast_hit(ser, addr):
     return "mr02m", mt, MR02M_MODULE_TYPES[mt], ""
 
 
-def _scan_row(ser, addr, *, baudrate, stopbits, fast_hit=False, probe_carel=False):
+# These are explicitly identified diagnostic profiles, not generic WB
+# equipment, native CYNTRON drivers, or permission to write to the module.
+_WB_DIAG = {
+    "mr6cG": ("WBMR6C", "WB-MR6C", "wb-mr6c-diag"),
+    "dali3G15": ("WB-DALI", "WB-DALI3", "wb-dali3-diag"),
+    "ledGe": ("WB-LED", "WB-LED", "wb-led-diag"),
+}
+
+
+def _wb_string(words, count):
+    if not words or len(words) != count:
+        return None
+    data = bytearray()
+    ended = False
+    for word in words:
+        if word in (0, 0xFF, 0xFFFF):
+            ended = True
+        elif ended or type(word) is not int or not 32 <= word <= 126:
+            return None
+        else:
+            data.append(word)
+    return data.decode("ascii")
+
+
+def _wb_row(ser, addr, baudrate, stopbits, fast_serial, sig_words):
+    sig = _wb_string(sig_words, 12)
+    model, label, stem = _WB_DIAG[sig]
+    row = dict(addr=addr, type="unknown", module_type=0, type_name="unknown",
+               signature=sig, name=sig, identity_error="WB identity not corroborated", baudrate=int(baudrate),
+               stopbits=2 if int(stopbits) == 2 else 1)
+    if _wb_string(read_holding(ser, addr, 200, 20, timeout=.15), 20) != model:
+        return row
+    words = read_input(ser, addr, 270, 2, timeout=.15)
+    if not words or len(words) != 2:
+        return row
+    serial_number = words[0] << 16 | words[1]
+    if serial_number in (0, 0xffffffff) or (fast_serial is not None and serial_number != fast_serial):
+        return row
+    del row["identity_error"]
+    row.update(type="template", type_name=label, name=label, template=stem,
+               register_serial=serial_number, register_serial_source="FC04:270:high-low")
+    return row
+
+
+def _scan_row(ser, addr, *, baudrate, stopbits, fast_hit=False, probe_carel=False,
+              fast_serial=None, wb_sig_words=None):
+    # Input 0 on a foreign device is a process value, not an MR module code.
+    sig_words = wb_sig_words if wb_sig_words is not None else read_holding(ser, addr, 290, 12, timeout=.15)
+    if _wb_string(sig_words, 12) in _WB_DIAG:
+        return _wb_row(ser, addr, baudrate, stopbits, fast_serial, sig_words)
+    # Do not let a noncanonical WB-like signature fall through to native MR
+    # decoding merely because foreign input register zero happens to be 1..15.
+    shadow = (decode_signature(sig_words) or "").split(".")[0].lower()
+    if shadow and any(shadow == k.lower() for k in _WB_DIAG):
+        return dict(addr=addr, type="unknown", module_type=0, type_name="unknown",
+                    signature=shadow, name=shadow, baudrate=int(baudrate),
+                    stopbits=2 if int(stopbits) == 2 else 1,
+                    identity_error="Noncanonical WB signature")
     identified = _identify_fast_hit(ser, addr) if fast_hit else None
     if identified is None:
         dev_type, module_type, type_name, signature = detect_type(
@@ -885,13 +946,14 @@ def _scan_row(ser, addr, *, baudrate, stopbits, fast_hit=False, probe_carel=Fals
 
 def _remember_row(ser, addr, *, baudrate, stopbits, seen, devices, emit,
                   phase_name, only_template=False, fast_hit=False,
-                  probe_carel=False, fast_identity=None):
+                  probe_carel=False, fast_identity=None, wb_sig_words=None):
     """Identify ``addr`` once and publish the same row the UI table shows."""
     if addr in seen:
         return False
     row = _scan_row(
         ser, addr, baudrate=baudrate, stopbits=stopbits, fast_hit=fast_hit,
-        probe_carel=probe_carel)
+        probe_carel=probe_carel, fast_serial=fast_identity[0] if fast_identity else None,
+        wb_sig_words=wb_sig_words)
     if only_template and row.get("type") != "template":
         return False
     if fast_identity is not None:
@@ -944,14 +1006,19 @@ def _fast_then_standard(ser, max_addr, *, phase, known, baudrate, stopbits,
                 devices=devices, emit=emit, phase_name="standard",
                 probe_carel=not gateway)
 
-        if gateway:
-            gateway_std_scan(
-                ser, max_addr, skip=seen, on_hit=on_hit, on_step=on_step,
-                addr_from=addr_from)
-        else:
-            std_scan(
-                ser, max_addr, skip=seen, on_hit=on_hit, on_step=on_step,
-                addr_from=addr_from)
+        def try_wb_identity(addr):
+            # Register zero is not mandatory for WB devices. Only probe once
+            # after both gateway probes (or the base COM probe) miss, never on
+            # excluded addresses; charge the read to the same progress step.
+            words = read_holding(ser, addr, 290, 12, timeout=.08)
+            if _wb_string(words, 12) in _WB_DIAG:
+                _remember_row(ser, addr, baudrate=baudrate, stopbits=stopbits,
+                              seen=seen, devices=devices, emit=emit,
+                              phase_name="standard", wb_sig_words=words)
+
+        sweep = gateway_std_scan if gateway else std_scan
+        sweep(ser, max_addr, skip=seen, on_hit=on_hit, on_step=on_step,
+              addr_from=addr_from, on_miss=try_wb_identity)
     if phase == "fast":
         method = "fast"
     elif phase == "standard":

@@ -1,0 +1,20 @@
+{
+  "_comment": "SA diagnostic-only template: no setup, commands or DALI queue operations.",
+  "device": {
+    "name": "WB-LED (диагностика)",
+    "title": "WB-LED (диагностика)",
+    "device_type": "wb-led-diag",
+    "channels": [
+      {
+        "name": "serial",
+        "title": "Серийный номер",
+        "reg_type": "input",
+        "address": 270,
+        "type": "text",
+        "format": "u32",
+        "word_order": "big_endian",
+        "readonly": true
+      }
+    ]
+  }
+}
