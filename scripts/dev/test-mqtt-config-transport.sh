@@ -271,6 +271,24 @@ else
     bad "3 an RS-485-only save changed: reply=$out; diff: $(diff "$GOLDEN" "$APPLIED" 2>&1 | head -5)"
 fi
 
+# Native FC04 identity configuration survives the same authenticated save/load
+# as transport settings. It is not a scanner result or a Modbus write.
+profile_body='{"mqtt":{},"devices":[{"id":"native-test","type":"mr02m","port":"/dev/COM1","address":11,"serial_word_order":"wb-high-low","expected_serial":235586394}],"restart":false}'
+out=$(call POST "$GOOD_COOKIE" "$CSRF" "$profile_body")
+if [ "$(jget "$out" 'j.get("ok")')" = True ] && [ -f "$APPLIED" ]; then
+    cp "$APPLIED" "$YAML_FILE"
+    native_reload=$(call GET "$GOOD_COOKIE" "" "")
+    native_order=$(jget "$native_reload" 'j["devices"][0].get("serial_word_order")')
+    native_pin=$(jget "$native_reload" 'j["devices"][0].get("expected_serial")')
+    if [ "$native_order" = wb-high-low ] && [ "$native_pin" = 235586394 ]; then
+        ok "native serial profile + factory pin survive authenticated POST and GET"
+    else
+        bad "native serial profile lost in POST/GET: $native_order / $native_pin"
+    fi
+else
+    bad "native serial profile save refused: $out"
+fi
+
 # ── 4-5: valid TCP entries save, and survive a GET→POST round trip ─────────
 out=$(call POST "$GOOD_COOKIE" "$CSRF" "$(tcp_body "$TCP_TMPL" "$TCP_CAREL")")
 got=$(applied '[(x["id"], x.get("transport"), x.get("host"), x.get("tcp_port"), x.get("family"), "port" in x) for x in d["devices"][1:]]')
