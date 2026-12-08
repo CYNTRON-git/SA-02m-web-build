@@ -35,7 +35,10 @@ const log = {
 };
 const cell = {parentElement: {querySelector: () => null}};
 Object.assign(context, {
-  _liveByDevice: Object.create(null),
+  _liveByDevice: Object.create(null), _liveUnits: Object.create(null),
+  _liveUptimeAnchor: Object.create(null), _liveSensorTypes: Object.create(null),
+  _liveSnapshotGeneration: Object.create(null),
+  refreshLiveCellsForDevice: () => {}, renderModuleTypeMismatch: () => {},
   _monitorPaused: false, _monitorPrimed: false,
   _monitorLastVal: Object.create(null), _monitorQueue: [], _monitorFlushRaf: 0,
   isAccordionOpen: () => false, requestAnimationFrame: () => 1,
@@ -46,35 +49,49 @@ Object.assign(context, {
   },
 });
 vm.runInContext(['topicPath', 'ingestMonitorTopic', 'setLiveValue', 'updateLiveCell',
-  'pollMonitorDevice', 'queueMonitorLine', 'flushMonitorQueue'].map(def).join('\n'), context);
-const topic = '/devices/led/controls/serial';
-const event = {topic, value: '2164195329', ts: '01:02:03'};
-const err = {topic: topic + '/meta/error', value: 'r', ts: '01:02:04'};
-const snapshots = [
-  {ok: true, source: 'cache', events: [event]},
-  {ok: true, source: 'cache', events: [event, err]},
-  {ok: false, events: []},
-  {ok: true, source: 'cache', events: [event]},
-];
-context.apiGet = async () => snapshots.shift();
-(async () => {
-  await context.pollMonitorDevice('led');
-  context.updateLiveCell('led', 'serial', cell);
+  'useLiveSnapshotGeneration', 'forgetDeviceLive', 'pollMonitorDevice', 'queueMonitorLine', 'flushMonitorQueue'].map(def).join('\n'), context);
+async function assertMonitorRecovery(deviceId) {
+  const topic = `/devices/${deviceId}/controls/serial`;
+  const event = {topic, value: '2164195329', ts: '01:02:03'};
+  const err = {topic: topic + '/meta/error', value: 'r', ts: '01:02:04'};
+  const observed = (generation, ...events) => ({
+    ok: true, source: 'cache', freshness: 'observed', generation, events,
+  });
+  const snapshots = [
+    observed('g1', event), observed('g1', event, err), observed('g1', event),
+    {ok: false, events: []},
+    {ok: true, source: 'cache', freshness: 'unconfirmed', events: [event]},
+    observed('g2', event),
+  ];
+  context.apiGet = async () => snapshots.shift();
+  await context.pollMonitorDevice(deviceId);
+  context.updateLiveCell(deviceId, 'serial', cell);
   assert.equal(cell.textContent, '2164195329 (0x80FF0001)');
-  await context.pollMonitorDevice('led');
-  context.updateLiveCell('led', 'serial', cell);
+  await context.pollMonitorDevice(deviceId);
+  context.updateLiveCell(deviceId, 'serial', cell);
   assert.equal(cell.textContent, '⚠');
   assert.match(cell.className, /mqtt-ch-live-err/);
-  assert.equal(context._liveByDevice.led.serial.value, '2164195329');
+  assert.equal(context._liveByDevice[deviceId].serial.value, '2164195329');
   context.flushMonitorQueue();
   assert.match(log.children.at(-1).children.at(-1).children[0], /Данные устарели/);
-  await context.pollMonitorDevice('led');
-  context.updateLiveCell('led', 'serial', cell);
-  assert.equal(cell.textContent, '⚠');
-  await context.pollMonitorDevice('led');
-  context.updateLiveCell('led', 'serial', cell);
+  // The same observed generation can clear /meta/error without changing the SN.
+  await context.pollMonitorDevice(deviceId);
+  context.updateLiveCell(deviceId, 'serial', cell);
+  assert.equal(cell.textContent, '2164195329 (0x80FF0001)');
+  for (const reason of ['failed request', 'unconfirmed retained data']) {
+    await context.pollMonitorDevice(deviceId);
+    context.updateLiveCell(deviceId, 'serial', cell);
+    assert.equal(cell.textContent, '—', reason);
+    assert.equal(context._liveByDevice[deviceId], undefined, reason);
+  }
+  await context.pollMonitorDevice(deviceId);
+  context.updateLiveCell(deviceId, 'serial', cell);
   assert.equal(cell.textContent, '2164195329 (0x80FF0001)');
   assert.match(cell.className, /mqtt-ch-live-ok/);
+  assert.equal(snapshots.length, 0);
+}
+(async () => {
+  for (const id of ['led', 'dtv']) await assertMonitorRecovery(id);
   console.log('MQTT monitor stale / same-SN recovery passed');
 })().catch(err => { console.error(err); process.exitCode = 1; });
 
