@@ -14,6 +14,63 @@
         "format": "u32",
         "word_order": "big_endian",
         "readonly": true
+      },
+      {
+        "name": "input_1",
+        "title": "Вход 1",
+        "reg_type": "discrete",
+        "address": 0,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "input_2",
+        "title": "Вход 2",
+        "reg_type": "discrete",
+        "address": 1,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "input_3",
+        "title": "Вход 3",
+        "reg_type": "discrete",
+        "address": 2,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "input_4",
+        "title": "Вход 4",
+        "reg_type": "discrete",
+        "address": 3,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "input_5",
+        "title": "Вход 5",
+        "reg_type": "discrete",
+        "address": 4,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "input_6",
+        "title": "Вход 6",
+        "reg_type": "discrete",
+        "address": 5,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "input_1_counter",
+        "title": "Счётчик входа 1",
+        "reg_type": "input",
+        "address": 32,
+        "type": "value",
+        "readonly": true,
+        "format": "u16"
       }
     ]
   }

@@ -108,29 +108,65 @@ class BenchReplay(unittest.TestCase):
             self.assertFalse(dev.get("setup"))
             channels = parse_channels(dev, lambda *e: self.fail(str(e)))
             self.assertTrue(all(not ch.writable and ch.readonly for ch in channels))
-            self.assertEqual(len(channels), 16 if name=="wb-dali3-diag" else 1)
+            self.assertEqual(len(channels), 16 if name=="wb-dali3-diag" else 8)
 
-    def test_dali_real_poller_republishes_captured_readbacks(self):
+    def _poll_device(self, addr):
         from test_template_poller import _poller, FakeSerial, bridge
         regs, bits = {}, {}
         for k, v in CAPTURE.items():
             req, resp = bytes.fromhex(k), bytes.fromhex(v)
             self.assertTrue(scan.valid_crc(req) and scan.valid_crc(resp))
-            if req[0] != 146: continue
+            if req[0] != addr:
+                continue
             reg, n = struct.unpack(">HH", req[2:6])
             if req[1] == 4:
                 regs.update({reg+i: w for i,w in enumerate(struct.unpack(">"+"H"*n, resp[3:-2]))})
             if req[1] == 2:
                 bits.update({reg+i: (resp[3+i//8] >> (i%8)) & 1 for i in range(n)})
-        p, pub = _poller("wb-dali3-diag", DIR / "templates", address=146)
+
+        class CapturedBus(FakeSerial):
+            def read_input_registers(self, slave, start, n):
+                assert slave == addr
+                return [regs[start+i] for i in range(n)]
+
+            def read_discrete_inputs(self, slave, start, n):
+                assert slave == addr
+                return [bits[start+i] for i in range(n)]
+
+            def read_holding_registers(self, *args):
+                raise AssertionError("unexpected holding read")
+
+            def read_coils(self, *args):
+                raise AssertionError("unexpected coil read")
+
+        p, pub = _poller(WB[addr][1], DIR / "templates", address=addr)
         self.assertFalse(p._load_error)
-        bus = FakeSerial(regs=regs, discretes=bits)
+        bus = CapturedBus()
         with mock.patch.object(p, "get_port", return_value=bus), mock.patch.object(bridge.DeviceLiveCache, "flush_file"):
             p.poll_io()
-        obs = {c.args[1]: c.args[2] for c in pub.pub_control.call_args_list}
+        self.assertFalse(bus.writes)
+        return {c.args[1]: c.args[2] for c in pub.pub_control.call_args_list}
+
+    def test_dali_real_poller_republishes_captured_readbacks(self):
+        obs = self._poll_device(146)
+        self.assertEqual(len(obs), 16)
         self.assertEqual(obs["serial"], "486846")
         for i,t in enumerate(("30.8", "29.9", "30.2"),1):
             self.assertEqual(obs[f"bus_{i}_temperature"],t)
             for key in ("state","overheat","powered","power_supply_status"):
                 self.assertEqual(obs[f"bus_{i}_{key}"], "0")
-        self.assertFalse(bus.writes)
+
+    def test_mr6c_and_led_real_poller_republishes_captured_readbacks(self):
+        for addr, count in ((38, 6), (169, 4)):
+            with self.subTest(addr=addr):
+                obs = self._poll_device(addr)
+                self.assertEqual(len(obs), 8)
+                self.assertEqual(obs["serial"], str(WB[addr][-1]))
+                for i in range(1, count+1):
+                    self.assertEqual(obs[f"input_{i}"], "0")
+                if addr == 38:
+                    self.assertEqual(obs["input_1_counter"], "0")
+                else:
+                    self.assertEqual(obs["board_temperature"], "29")
+                    self.assertEqual(obs["allowed_power"], "100")
+                    self.assertEqual(obs["overcurrent"], "0")

@@ -1392,6 +1392,7 @@
     'Быстрый поиск: нет ответа.': 'Fast scan: no response.',
     'Быстрый поиск завершён не полностью.': 'Fast scan did not complete.',
     'Сканирование отменено': 'Scan cancelled',
+    'Идентификация не подтверждена': 'Device identity not confirmed',
     'Конфликт адресов Modbus. Эти адреса не опрашиваются и не добавляются.': 'Modbus address conflict. These addresses are not polled or added.',
     'Нет устройств с уникальными адресами для добавления.': 'No devices with unique addresses to add.',
     'Один Modbus-адрес уже назначен нескольким устройствам на этой линии': 'The same Modbus address is assigned to multiple devices on this line',

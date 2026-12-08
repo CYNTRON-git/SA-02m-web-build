@@ -176,6 +176,23 @@ console.log('7. a gateway row offers only what the bridge accepts over rtu_tcp')
   check(vals(none).length === 6, 'no capabilities at all: the full list');
 }
 
+console.log('8. WB model, template, unsigned identity and unresolved conflicts');
+{
+  const w = { addr: 38, type: 'template', template: 'wb-mr6c-diag', type_name: 'WB-MR6C',
+    signature: 'mr6cG', register_serial: 4265597582 };
+  const b = { ...w, addr: 40, type: 'unknown', type_name: 'unknown', identity_error: 'conflict' };
+  const { rows, addAll, sb } = scanTable([w, b]);
+  check(rows[0].querySelector('input').value === 'WB-MR6C', 'positive WB row uses the WB model as its name');
+  check(rows[0].querySelector('select').options.some(o => o.value === 'template' && o.textContent === 'WB-MR6C'), 'template label is the detected WB model rather than MTD');
+  check(rows[0].textContent.includes('0xFE3FDA8E (4265597582)'), 'standard scan renders unsigned serial in hex and decimal');
+  check(rows[1].querySelector('button').disabled === true && rows[1].querySelector('select').options.length === 1,
+        'failed corroboration cannot be added or retyped by this scan');
+  addAll().dispatch('click');
+  const ds = JSON.parse(sb.run('JSON.stringify(_config.devices)'));
+  check(ds.length === 1 && ds[0].template === 'wb-mr6c-diag' && !ds[0].fast_modbus,
+        'Add all admits only the corroborated diagnostic template; no event request');
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`);
-if (checks < 27) { console.log('FAIL: fewer than 27 checks ran — the harness stopped measuring'); process.exit(1); }
+if (checks < 35) { console.log('FAIL: fewer than 27 checks ran — the harness stopped measuring'); process.exit(1); }
 process.exit(failures === 0 ? 0 : 1);
