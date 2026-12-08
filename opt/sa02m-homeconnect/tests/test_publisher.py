@@ -69,15 +69,22 @@ class PublisherTest(unittest.TestCase):
         self.assertEqual(len(self.rec.sent), n + count)
         self.assertIn(("/devices/hc-x/controls/running", "1", True), self.rec.sent[n:])
 
-    def test_clear_device_empties_every_topic(self) -> None:
+    def test_clear_device_holds_the_same_id_until_cleanup_finishes(self) -> None:
         self.pub.announce("hc-x", "A", "Oven")
         self.pub.set_control("hc-x", "door_open", "1")
         self.pub.set_error("hc-x", True)
         self.pub.clear_device("hc-x")
-        for topic in all_topics("hc-x"):
-            self.assertEqual(self.rec.retained.get(topic), "", topic)
+        self.pub.announce("hc-x", "B", "Oven")
+        self.pub.set_control("hc-x", "door_open", "0")
+        self.pub.set_error("hc-x", False)
+        self.assertEqual(self.rec.retained["/devices/hc-x/meta/name"], "A")
         self.assertEqual(self.pub.published_controls("hc-x"), [])
         self.assertEqual(self.pub.republish_all(), 0)
+        self.assertEqual(self.pub.republish_values(), 0)
+        self.pub.finish_clear("hc-x")
+        self.assertEqual(self.rec.retained["/devices/hc-x/meta/name"], "B")
+        self.assertEqual(self.rec.retained["/devices/hc-x/controls/door_open"], "0")
+        self.assertIn("door_open", self.pub.published_controls("hc-x"))
 
     def test_republish_values_sends_only_live_control_values(self) -> None:
         # The value heartbeat: control VALUES of live appliances only — never a
@@ -108,6 +115,7 @@ class FakePaho:
     def __init__(self) -> None:
         self.subscribed = []
         self.published = []
+        self.acked = False
 
     def reconnect_delay_set(self, **kw):
         pass
@@ -129,7 +137,7 @@ class FakePaho:
 
     def publish(self, topic, payload, qos=0, retain=False):
         self.published.append((topic, payload, qos, retain))
-        return type("Info", (), {"rc": 0})()
+        return type("Info", (), {"rc": 0, "is_published": lambda _info: self.acked})()
 
 
 class MqttLinkTest(unittest.TestCase):
@@ -145,6 +153,31 @@ class MqttLinkTest(unittest.TestCase):
         self.assertEqual(paho.subscribed, [])  # READ-ONLY: nothing subscribed
         with self.assertRaises(ValueError):
             link.publish("/devices/hc-x/controls/running/on", "1", False)
+
+
+    def test_cleanup_tracks_qos1_broker_receipts_and_client_epoch(self) -> None:
+        clients = []
+
+        def new_client():
+            clients.append(FakePaho())
+            return clients[-1]
+
+        link = MqttLink(client_factory=new_client)
+        link.start()
+        old = clients[-1]
+        link.reset_for_cleanup()
+        new = clients[-1]
+        self.assertIsNot(new, old)
+        old.on_disconnect(old, None, 0)
+        self.assertTrue(link.connected)
+        topics = all_topics("hc-x")
+        sent = link.publish_deletions(topics)
+        self.assertIsNotNone(sent)
+        self.assertFalse(sent())
+        self.assertEqual(len(old.published), 0)
+        self.assertEqual(new.published, [(t, "", 1, True) for t in topics])
+        new.acked = True
+        self.assertTrue(sent())
 
 
 if __name__ == "__main__":

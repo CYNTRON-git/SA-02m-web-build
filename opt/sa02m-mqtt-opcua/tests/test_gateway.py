@@ -29,6 +29,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -195,6 +196,67 @@ class TestWriteBack(unittest.TestCase):
         self.assertFalse(g._nodes[("d1", "ro")].writable,
                          "a readonly control got a WRITABLE OPC UA node")
         self.assertTrue(g._nodes[("d1", "rw")].writable)
+
+    def _prepared(self):
+        g = make_gateway()
+        ctrl = "/devices/d1/controls/switch"
+        for suffix, val in (("/meta/type", "switch"), ("/meta/readonly", "0"), ("", "0")):
+            g._on_mqtt_message(None, None, _Msg(ctrl + suffix, val))
+        var = g._nodes[("d1", "switch")]
+        session = g._server.iserver.session_cls(g._server.iserver)
+        session.state = "activated"
+        return g, ctrl, var, session
+
+    def _write(self, session, var, value):
+        val = types.SimpleNamespace(Value=gw.ua.Variant(value), StatusCode=None)
+        item = types.SimpleNamespace(NodeId=var.nodeid, AttributeId=gw.ua.AttributeIds.Value,
+                                     IndexRange="", Value=val)
+        return session.write(types.SimpleNamespace(NodesToWrite=[item]))[0]
+
+    def test_internal_projection_never_emits_a_command(self):
+        g, ctrl, var, _session = self._prepared()
+        g._on_mqtt_message(None, None, _Msg(ctrl, "1"))
+        self._write(g._server.iserver.isession, var, False)
+        self.assertEqual(g._mqtt.published, [])
+
+    def test_external_write_does_not_change_measured_value(self):
+        g, ctrl, var, session = self._prepared()
+        self.assertTrue(self._write(session, var, True).is_good())
+        self.assertTrue(self._write(session, var, True).is_good())  # same requested value
+        self.assertEqual(g._mqtt.published, [(ctrl + "/on", "1", 1, False)])
+        self.assertIs(var.get_value(), False)
+        g._on_mqtt_message(None, None, _Msg(ctrl, "1"))
+        self.assertIs(var.get_value(), True)
+
+    def test_write_with_failed_transport_does_not_report_success(self):
+        g, _ctrl, var, session = self._prepared()
+        g._mqtt.online = False
+        self.assertEqual(self._write(session, var, True).value, "BadNoCommunication")
+        self.assertEqual(g._mqtt.published, [])
+        g._mqtt.online = True
+        g._mqtt.publish_rc = 4
+        self.assertFalse(self._write(session, var, True).is_good())
+        self.assertIs(var.get_value(), False)
+
+    def test_bad_type_or_revoked_readonly_or_inactive_session_is_rejected(self):
+        g, ctrl, var, session = self._prepared()
+        self.assertEqual(self._write(session, var, "1").value, "BadTypeMismatch")
+        session.state = "created"
+        self.assertEqual(self._write(session, var, True).value, "BadSessionNotActivated")
+        session.state = "activated"
+        g._on_mqtt_message(None, None, _Msg(ctrl + "/meta/readonly", "1"))
+        self.assertEqual(self._write(session, var, True).value, "BadNotWritable")
+        self.assertEqual(g._mqtt.published, [])
+
+    def test_missing_write_hook_fails_readonly(self):
+        seam = sys.modules["opcua.server.internal_server"]
+        with mock.patch.object(seam, "InternalServer", side_effect=TypeError("unsupported seam")):
+            g = make_gateway()
+        self.assertFalse(g._write_hook)
+        for path, data in (("/meta/readonly", "0"), ("", "1")):
+            g._on_mqtt_message(None, None, _Msg("/devices/d1/controls/switch" + path, data))
+        self.assertFalse(g._nodes[("d1", "switch")].writable)
+        self.assertEqual(g._mqtt.published, [])
 
     def test_value_update_reaches_the_node_with_the_right_type(self):
         g = make_gateway()

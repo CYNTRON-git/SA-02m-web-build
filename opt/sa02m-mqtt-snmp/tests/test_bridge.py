@@ -31,6 +31,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from stubs import load_bridge, TimeTicksStub  # noqa: E402
@@ -260,6 +262,37 @@ class TestPollLoop(unittest.TestCase):
                 if t == "/devices/sw1/controls/t/meta/error"]
         self.assertEqual(errs[-1], "", "a good read did not clear the error flag")
 
+    def test_same_value_recovery_clears_error_even_with_heartbeat_disabled(self):
+        c, d = self._device(max_unchanged=-1)
+        value = (None, None, [(None, _Val("21"))])
+        readings = iter([value, ("timeout", None, []), value, value])
+        d._snmp_get = lambda _oid: next(readings)
+        for _ in range(4):
+            d.poll()
+        topic = "/devices/sw1/controls/t"
+        self.assertEqual(
+            [(t, p) for t, p, *_ in c._client.published if t in (topic, topic + "/meta/error")],
+            [(topic + "/meta/error", ""), (topic, "21"), (topic + "/meta/error", "r"),
+             (topic + "/meta/error", ""), (topic, "21")],
+        )
+
+    def test_unaccepted_same_value_recovery_is_reoffered(self):
+        c, d = self._device(max_unchanged=-1)
+        value = (None, None, [(None, _Val("21"))])
+        readings = iter([value, ("timeout", None, []), value, value])
+        d._snmp_get = lambda _oid: next(readings)
+        d.poll()
+        d.poll()
+        with mock.patch.object(c._client, "publish", return_value=SimpleNamespace(rc=4)) as refused:
+            d.poll()
+        refused.assert_called_once_with("/devices/sw1/controls/t/meta/error", "", qos=1, retain=True)
+        self.assertIn("t", d._read_failed)
+        d.poll()
+        self.assertNotIn("t", d._read_failed)
+        self.assertEqual(c._client.published[-2:],
+                         [("/devices/sw1/controls/t/meta/error", "", 1, True),
+                          ("/devices/sw1/controls/t", "21", 1, False)])
+
     def test_an_snmp_error_indication_is_treated_as_a_failure(self):
         # The var_binds are deliberately NON-empty: an agent that answers with
         # an error indication can still carry a payload, and dropping the
@@ -307,6 +340,24 @@ class TestDeviceIdentityAndInterval(unittest.TestCase):
     def test_snmp_version_selects_the_message_processing_model(self):
         self.assertEqual(make_device({"address": "a", "snmp_version": "2c"})._mp_model, 1)
         self.assertEqual(make_device({"address": "a", "snmp_version": "1"})._mp_model, 0)
+
+
+    def test_unsupported_or_invalid_version_never_constructs_an_engine(self):
+        for version in ("3", 3, "bogus", None, True):
+            with self.subTest(version=version), mock.patch.object(br, "SnmpEngine") as engine:
+                with self.assertRaisesRegex(br.UnsupportedSNMPVersion, "1 or 2c"):
+                    make_device({"address": "fixture.invalid", "snmp_version": version})
+                engine.assert_not_called()
+
+    def test_daemon_exits_before_io_when_enabled_device_requests_v3(self):
+        cfg = {"devices": [{"address": "fixture.invalid", "snmp_version": "3"}]}
+        with mock.patch.object(br, "load_config", return_value=cfg), \
+             mock.patch.object(br.MQTTClient, "connect") as connect, \
+             mock.patch.object(sys, "argv", ["fixture"]):
+            with self.assertRaises(SystemExit) as ctx:
+                br.main()
+        self.assertEqual(ctx.exception.code, 6)
+        connect.assert_not_called()
 
 
 class TestConfig(unittest.TestCase):

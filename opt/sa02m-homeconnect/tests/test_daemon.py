@@ -53,6 +53,8 @@ class FakeLink:
         self.retained: Dict[str, str] = {}
         self.log: List[Any] = []
         self.connected = True
+        self.cleanup_ack = True
+        self.cleanup_resets = 0
         self._cb: Callable[[], Any] = lambda: None
 
     def set_on_connected(self, cb: Callable[[], Any]) -> None:
@@ -63,6 +65,18 @@ class FakeLink:
 
     def stop(self) -> None:
         pass
+
+    def reset_for_cleanup(self) -> None:
+        self.cleanup_resets += 1
+        if self.connected:
+            self._cb()
+
+    def publish_deletions(self, topics):
+        if not self.connected:
+            return None
+        for topic in topics:
+            self.publish(topic, "", True)
+        return lambda: self.cleanup_ack
 
     def publish(self, topic: str, payload: str, retain: bool) -> bool:
         assert not topic.endswith("/on"), topic
@@ -316,6 +330,42 @@ class DaemonTest(unittest.TestCase):
         with open(os.path.join(self.var, C.APPLIANCES_NAME)) as fh:
             self.assertEqual(json.load(fh)["appliances"], [])
         self.stop(d2)
+
+    def test_offline_cleanup_survives_restart_and_orders_relinked_values(self) -> None:
+        d = self.daemon()
+        d.mqtt = d._make_mqtt()
+        d.apps[HA_A] = M.Appliance(HA_A, DEV_A)
+        d.publisher.announce(DEV_A, "Old", "Oven")
+        self.assertEqual(self.topic(DEV_A, "meta/name"), "Old")
+
+        self.link.connected = False
+        d._drop_all_appliances()
+        d._cleanup_tick()
+        with open(d.appliances_path) as f:
+            saved = json.load(f)
+        self.assertEqual(saved["appliances"], [])
+        self.assertEqual(saved["pending_cleanup"], [DEV_A])
+        self.assertEqual(self.topic(DEV_A, "meta/name"), "Old")
+
+        d2 = self.daemon()
+        d2.mqtt = d2._make_mqtt()
+        d2._load_known()
+        d2.apps[HA_A] = M.Appliance(HA_A, DEV_A)
+        d2.publisher.announce(DEV_A, "New", "Oven")
+        self.assertEqual(d2.publisher.republish_all(), 0)
+        self.link.connected = True
+        self.link.cleanup_ack = False
+        d2._cleanup_tick()
+        self.assertEqual(self.topic(DEV_A, "meta/name"), "")
+        self.assertIn(DEV_A, d2._pending_cleanup)
+        self.assertEqual(d2.publisher.republish_all(), 0)
+        self.link.cleanup_ack = True
+        d2._cleanup_tick()
+        self.assertEqual(self.topic(DEV_A, "meta/name"), "New")
+        with open(d2.appliances_path) as f:
+            saved = json.load(f)
+        self.assertEqual(saved["pending_cleanup"], [])
+        self.assertEqual(saved["appliances"], [{"ha_id": HA_A, "device_id": DEV_A}])
 
     def test_disable_while_running_clears_and_exits(self) -> None:
         self.write_conf()

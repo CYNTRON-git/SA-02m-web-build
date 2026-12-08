@@ -72,6 +72,10 @@ def _import_led():
 
 
 lm, lc = _import_led()
+try:
+    from sa02m_led import audio_sidechannel as audio_peer
+except ImportError:
+    audio_peer = None  # partial/older LED package: ordinary LED remains available
 
 DEFAULT_POLL_S = 2.0
 # The marquee window is 64 registers (a ~133-byte reply). It is volatile on the
@@ -94,17 +98,11 @@ _LEGAL_BLOCK_WRITES = {
 _TRUE_WORDS = ("1", "true", "on", "yes")
 _FALSE_WORDS = ("0", "false", "off", "no")
 
-# The light-music stream sinks (docs/contracts/led-mb2ws.md §4 «Поток
-# светомузыки»): writable, and deliberately NOT in sa02m_led.controls — that
-# table is what Alice offers and what every write echoes. A stream write lands
-# on the bus and nothing else: no echo, no forced publish, no live-cache flush,
-# no /meta (they hold no state a reader could use).
+# Service operations bypass MQTT; only the audio UID may queue them on the
+# opt-in Unix peer. FxAux readback remains readonly for ordinary subscribers.
 STREAM_CONTROLS = ("music_level", "music_color")
-# FxAux 455: read back on the slow poll, and written back raw through
-# `fx_aux/on` when the daemon restores the strip at stop. Its meta stays
-# readonly — the write is that restore path, not a control for the panel or
-# Alice.
 FX_AUX_CONTROL = "fx_aux"
+_AUDIO_COMMANDS = frozenset(STREAM_CONTROLS + (FX_AUX_CONTROL, "session_begin"))
 _FX_AUX_WORD_RE = re.compile(r"^[0-9]{1,5}\Z")
 # `music_level` payload: the percent field FX 43 / FX 75 read from the low byte.
 MUSIC_LEVEL_MAX = 100
@@ -112,8 +110,8 @@ MUSIC_LEVEL_MAX = 100
 
 class LedPoller(DevicePoller):
     """Poll an LED strip and publish the controls named in sa02m_led.controls,
-    plus the light-music side channel (STREAM_CONTROLS in, FX_AUX_CONTROL read
-    back and written back raw)."""
+    plus the optionally provisioned private audio peer. The fx_aux state
+    stays read-only on the broker."""
 
     def __init__(self, cfg: dict, pub: MQTTPublisher):
         super().__init__(cfg, pub)
@@ -141,6 +139,9 @@ class LedPoller(DevicePoller):
         self._fx_writes = 0      # bumped by every FX write of ours
         self._fx_aux = None
         self._aux_writes = 0     # bumped by every 455 write of ours (stream or raw)
+        self._audio_receiver = None
+        self._audio_epoch = 0
+        self._audio_effect = None
 
     # --- setup ----------------------------------------------------------------
 
@@ -174,9 +175,63 @@ class LedPoller(DevicePoller):
                 self.device_id, cname, self._make_writeback_cb(cname))
         self.pub.pub_control_meta(self.device_id, FX_AUX_CONTROL, "type", "value")
         self.pub.pub_control_meta(self.device_id, FX_AUX_CONTROL, "readonly", "1")
-        for cname in STREAM_CONTROLS + (FX_AUX_CONTROL,):
-            self.pub.subscribe_writeback(
-                self.device_id, cname, self._make_writeback_cb(cname))
+        if self._audio_receiver is None and audio_peer is not None:
+            self._audio_receiver = audio_peer.open_receiver(
+                self.device_id, self._audio_ready, self._queue_audio,
+            )
+
+    def stop(self) -> None:
+        super().stop()
+        if self._audio_receiver is not None:
+            self._audio_receiver.close()
+            self._audio_receiver = None
+
+    def _audio_ready(self) -> bool:
+        with self._live_lock:
+            return bool(self._online is True and self._fx_id is not None
+                        and self._fx_aux is not None and not self._stop.is_set())
+
+    def _queue_audio(self, name: str, payload: str, deadline: float) -> bool:
+        if audio_peer is None or not self._audio_ready() or not audio_peer.payload_ok(name, payload):
+            return False
+        with self._live_lock:
+            if name in (audio_peer.BEGIN, FX_AUX_CONTROL):
+                # Supersede any frames still queued for the preceding plan.
+                self._audio_epoch += 1
+                self._audio_effect = None
+            epoch = self._audio_epoch
+
+        def apply() -> None:
+            if not self._audio_ready() or time.monotonic() >= deadline:
+                return
+            with self._live_lock:
+                if epoch != self._audio_epoch:
+                    return
+                active, fx_id = self._audio_effect, self._fx_id
+            if name == audio_peer.BEGIN:
+                power, effect = payload.split(":")
+                try:
+                    if power == "1":
+                        self._wb_power("1")
+                    self._wb_effect(effect)
+                except (ValueError, OSError) as exc:
+                    self.log.warning("private audio start was not verified: %s", exc)
+                    return
+                with self._live_lock:
+                    if epoch == self._audio_epoch:
+                        self._audio_effect = int(effect)
+                return
+            if name in STREAM_CONTROLS:
+                # The start plan and frame execute in the same port queue.
+                # A dropped/expired start or another change of effect must
+                # not let this frame write the previous effect's layout.
+                legal = (0,) if name == "music_color" else (43, 75)
+                if active not in legal or fx_id != active:
+                    return
+            self._writeback(name, payload)
+
+        self._wb_submit(name, apply)
+        return True
 
     def fmb_firmware_version(self):
         # A configured address may now hold a different device. Read identity
@@ -294,6 +349,9 @@ class LedPoller(DevicePoller):
         aux_writes = self._aux_writes   # one attribute load: atomic, no lock needed
         aux = self._read_optional("holding", lm.MB2WS_FX_AUX, 1)
         if aux is None:
+            with self._live_lock:
+                if self._aux_writes == aux_writes:
+                    self._fx_aux = None
             self.pub.pub_error(self.device_id, FX_AUX_CONTROL, "r")
             return
         word = int(aux[0]) & 0xFFFF
@@ -544,6 +602,11 @@ class LedPoller(DevicePoller):
 
     def _make_writeback_cb(self, name: str):
         def cb(client, userdata, msg):
+            # MQTT 3.1.1 cannot authenticate the original publisher here, and
+            # retain is not a safety boundary for live delivery. Keep this
+            # check even if a future registration mistakenly reaches here.
+            if name in _AUDIO_COMMANDS or name not in lc.writable_names():
+                return
             if msg.retain:
                 # A retained /on must not replay a stop (or a colour) at broker
                 # restart — the strip's state is the device's, not the broker's.

@@ -79,6 +79,9 @@ class TemplateEventReadback(unittest.TestCase):
 
     def test_write_during_confirmation_suppresses_stale_reply_and_retries(self):
         def overlap_write(*_):
+            # The next read is the writer's fresh physical readback, not a
+            # replay of this synthetic stale response.
+            self.bank.read_holding_registers.side_effect = None
             self.change(8)
             return [3]
 
@@ -90,7 +93,7 @@ class TemplateEventReadback(unittest.TestCase):
         self.bank.regs[4] = 9
         self.p.fmb_dispatch(FMB_EVT_HOLDING, 4, 9)
         self.slice()
-        self.assertEqual(self.bank.read_holding_registers.call_count, 1)
+        self.assertEqual(self.bank.read_holding_registers.call_count, 2)
         # Advance the shared monotonic clock past the writeback grace. No new
         # DATA must be needed to recover the real external change.
         with patch('time.monotonic', return_value=time.monotonic() + 2):
@@ -125,7 +128,11 @@ class TemplateEventReadback(unittest.TestCase):
             published.append(value)
 
         self.pub.pub_control.side_effect = observe
-        self.bank.write_register = Mock(side_effect=lambda *_: write_finished_on_bus.set())
+        base_write = self.bank.write_register
+        def finish_write(*args):
+            base_write(*args)
+            write_finished_on_bus.set()
+        self.bank.write_register = Mock(side_effect=finish_write)
         self.p.fmb_dispatch(FMB_EVT_HOLDING, 4, 3)
         read = threading.Thread(target=self.slice)
         write = threading.Thread(target=self.change, args=(8,))

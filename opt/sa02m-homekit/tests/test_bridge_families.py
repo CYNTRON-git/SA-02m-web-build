@@ -112,6 +112,40 @@ class FamilyIndexTests(unittest.TestCase):
         self.source.write_text("devices: [{id: kitchen, type: led, address: 1}, {id: kitchen, type: template, address: 2}]")
         self.assertEqual(families.load_families(self.paths, topics._load_yaml), ({"kitchen": True}, False))
 
+    def test_conflicting_led_never_grants_ownership_but_keeps_id_protected(self):
+        from sa02m_alice.config import bridge_roster
+        self.source.write_text("devices: [{id: repeat, type: template, address: 1}, "
+                               "{id: repeat, type: led, address: 2}, "
+                               "{id: healthy, type: template, address: 3}]")
+        doc = topics._load_yaml(self.source)
+        prepared, refused = bridge_roster.bridge_admission(doc["devices"])
+        self.assertEqual(prepared, [("template", "healthy")])
+        self.assertEqual({r["id"] for r in refused}, {"repeat"})
+        families.write_index(self.source, self.index)
+        current, missing = families.load_families(self.paths, topics._load_yaml)
+        self.assertEqual((current, missing), ({"repeat": True, "healthy": False}, False))
+        prior_index = json.loads(self.index.read_text())
+        prior_index["revision"][0] = 5
+        prior_index["led"]["repeat"] = False
+        self.index.write_text(json.dumps(prior_index))
+        with patch.object(os, "access", return_value=False):
+            self.assertEqual(families.load_families(self.paths, topics._load_yaml), (None, True))
+        self.assertEqual(families.load_families(self.paths, topics._load_yaml),
+                         ({"repeat": True, "healthy": False}, False))
+
+    def test_address_collision_does_not_unprotect_duplicate_advertised_led(self):
+        from sa02m_alice.config import bridge_roster
+        self.source.write_text("devices: [{id: repeat, type: template, address: 1}, "
+                               "{id: repeat, type: led, address: 1}, "
+                               "{id: healthy, type: template, address: 3}]")
+        doc = topics._load_yaml(self.source)
+        prepared, refused = bridge_roster.bridge_admission(doc["devices"])
+        self.assertEqual(prepared, [("template", "healthy")])
+        self.assertEqual({r["reason"] for r in refused}, {"duplicate_modbus_address"})
+        current = families.admitted_families(doc)
+        result = bridge_roster.merge_families({"repeat": False}, current)
+        self.assertEqual(result, {"repeat": True, "healthy": False})
+
     def test_producer_replacement_invalidates_index_even_when_yaml_is_unchanged(self):
         producer = self.root / "bridge.py"
         producer.write_text("old producer")

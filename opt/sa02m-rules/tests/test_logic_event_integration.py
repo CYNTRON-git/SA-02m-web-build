@@ -27,6 +27,7 @@ class LogicEventIntegration(unittest.TestCase):
         with open(self.devices, "w", encoding="utf-8") as stream:
             json.dump({"devices": [actor, prop("pir", "motion"), prop("window", "open"), prop("temp", "temperature", "float")]}, stream)
         self.client = Mock()
+        self.client.publish.return_value = 0
         with patch.object(service, "ALICE_DEVICES", self.devices):
             self.app = service.RulesApp(self.client, os.path.join(tmp.name, "rules.json"))
         self.clock = [10000.0]

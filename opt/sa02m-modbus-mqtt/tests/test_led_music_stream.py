@@ -2,15 +2,8 @@
 """LedPoller light-music side channel (1.0.7.10) — docs/contracts/led-mb2ws.md
 §4 «Поток светомузыки».
 
-Three topics the light-music daemon writes and nothing else offers:
-
-  * `music_level/on` — loudness 0..100 into the low byte of FxAux 455, packed
-    by the map for the RUNNING effect's layout over the last 455 the device
-    held;
-  * `music_color/on` — `#RRGGBB` into holding 434, the same RGB565 encoder as
-    `color`;
-  * `fx_aux/on` — the exact 455 word back at session stop (the raw restore),
-    plus the readonly `fx_aux` value the slow poll reads back.
+Three operations available via the opt-in Unix audio peer, not MQTT:
+music_level, music_color, and fx_aux (which stays readable on the broker).
 
 A stream write is ONE FC06 and no echo, no forced publish, no live-cache flush:
 up to 10 of them a second land on a line shared with Carel and MR-02m.
@@ -75,7 +68,7 @@ def _fx_aux_publishes(pub):
 
 
 class TestStreamSinksStayOffTheControlTable(unittest.TestCase):
-    """The stream sinks are subscribed but are not controls a reader can use."""
+    """The private commands are not writable public LED controls."""
 
     def test_the_stream_names_and_fx_aux_are_not_in_the_inventory(self):
         """`sa02m_led.controls` is what Alice offers and every write echoes."""
@@ -83,11 +76,12 @@ class TestStreamSinksStayOffTheControlTable(unittest.TestCase):
         for name in bridge_led.STREAM_CONTROLS + (bridge_led.FX_AUX_CONTROL,):
             self.assertNotIn(name, names)
 
-    def test_setup_subscribes_the_stream_and_the_raw_restore(self):
+    def test_setup_subscribes_only_the_ordinary_led_controls(self):
         p, pub, _s = _poller()
         p.setup()
         subscribed = {c.args[1] for c in pub.subscribe_writeback.call_args_list}
-        self.assertTrue({"music_level", "music_color", "fx_aux"} <= subscribed)
+        self.assertEqual(set(lc.writable_names()), subscribed)
+        self.assertFalse({"music_level", "music_color", "fx_aux"} & subscribed)
         self.assertEqual(set(bridge_led.STREAM_CONTROLS),
                          {"music_level", "music_color"})
 
@@ -103,15 +97,14 @@ class TestStreamSinksStayOffTheControlTable(unittest.TestCase):
         units = {c.args[1] for c in pub.pub_control_units.call_args_list}
         self.assertFalse(units & set(bridge_led.STREAM_CONTROLS))
 
-    def test_a_stream_frame_is_queued_under_its_own_name(self):
-        """The port's writeback worker coalesces by (device, control): a frame
-        that outpaces the line is replaced by the newer one, never queued."""
+    def test_live_and_retained_messages_cannot_queue_private_commands(self):
         p, _pub, _s = _poller()
-        for name in bridge_led.STREAM_CONTROLS:
+        for name in bridge_led.audio_peer.CONTROL_NAMES:
             cb = p._make_writeback_cb(name)
             with mock.patch.object(p, "_wb_submit") as submit:
                 cb(None, None, types.SimpleNamespace(retain=False, payload=b"40"))
-            self.assertEqual([c.args[0] for c in submit.call_args_list], [name])
+                cb(None, None, types.SimpleNamespace(retain=True, payload=b"40"))
+            submit.assert_not_called()
 
     def test_a_retained_stream_frame_submits_no_job(self):
         p, _pub, _s = _poller()

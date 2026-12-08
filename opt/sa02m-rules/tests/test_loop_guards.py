@@ -26,6 +26,7 @@ from sa02m_rules import service as rules_service  # noqa: E402
 class _Client:
     def publish(self, *_a, **_k):
         pass
+        return 0
 
     def subscribe(self, *_a, **_k):
         pass

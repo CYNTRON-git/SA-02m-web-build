@@ -38,7 +38,7 @@ from .oauth import (
     DeviceAuthorization, InvalidResponse, NotLinked, OAuthClient, RefreshThrottled,
     TokenRevoked,
 )
-from .publisher import Publisher
+from .publisher import Publisher, all_topics
 from .sse import STREAM_DOWN, STREAM_EVENT, STREAM_UNLINKED, STREAM_UP, EventStream, SseEvent
 from .status import StatusWriter
 from .token_store import TokenStore
@@ -157,6 +157,11 @@ class Daemon:
         self.session: Optional[Session] = None
         self.events: "queue.Queue[Any]" = queue.Queue(maxsize=2000)
         self.apps: Dict[str, Appliance] = {}
+        self._pending_cleanup: set[str] = set()
+        self._cleanup_device: Optional[str] = None
+        self._cleanup_receipt: Optional[Callable[[], bool]] = None
+        self._cleanup_deadline = 0.0
+        self._cleanup_retry_at = 0.0
         self.link: Optional[DeviceAuthorization] = None
         self.handled_link_request = 0
         self.link_outcome = ""  # "" | expired | denied | rejected
@@ -194,6 +199,18 @@ class Daemon:
         except (UnsafeFile, OSError, ValueError, UnicodeDecodeError) as exc:
             log.error("appliances file not trusted (%s) — ignored", exc)
             return
+        pending = data.get("pending_cleanup") if isinstance(data, dict) else None
+        for dev in pending if isinstance(pending, list) else []:
+            if not isinstance(dev, str) or not dev.startswith(C.DEVICE_PREFIX):
+                continue
+            try:
+                if dev == mapping.device_id(dev[len(C.DEVICE_PREFIX):]):
+                    self._pending_cleanup.add(dev)
+            except ValueError:
+                continue
+        if self.publisher is not None:
+            for dev in self._pending_cleanup:
+                self.publisher.clear_device(dev)
         items = data.get("appliances") if isinstance(data, dict) else None
         for item in items if isinstance(items, list) else []:
             if not isinstance(item, dict):
@@ -205,13 +222,71 @@ class Daemon:
             except ValueError:
                 continue
 
-    def _save_known(self) -> None:
+    def _save_known(self) -> bool:
         body = {"appliances": [{"ha_id": a.ha_id, "device_id": a.dev_id}
-                               for a in sorted(self.apps.values(), key=lambda a: a.dev_id)]}
+                               for a in sorted(self.apps.values(), key=lambda a: a.dev_id)],
+                "pending_cleanup": sorted(self._pending_cleanup)}
         try:
             atomic_write(self.appliances_path, json.dumps(body) + "\n", mode=0o600)
         except OSError as exc:
             log.error("appliances file not writable: %s", exc)
+            return False
+        return True
+
+    def _queue_cleanup(self, dev: str) -> None:
+        self.publisher.clear_device(dev)
+        self._pending_cleanup.add(dev)
+
+    def _cleanup_tick(self) -> None:
+        """One durable deletion batch, never overlap it with a successor."""
+        if not self._pending_cleanup:
+            return
+        now = self.mono()
+        if now < self._cleanup_retry_at:
+            return
+
+        def retry():
+            self._cleanup_device = None
+            self._cleanup_receipt = None
+            self._cleanup_retry_at = now + 1.0
+
+        try:
+            if self._cleanup_device is None:
+                if not self._save_known():
+                    retry()
+                    return
+                self.mqtt.reset_for_cleanup()
+                self._cleanup_device = min(self._pending_cleanup)
+                self._cleanup_deadline = now + 15.0
+            dev = self._cleanup_device
+            if now >= self._cleanup_deadline:
+                retry()
+                return
+            if self._cleanup_receipt is None:
+                if not self.mqtt.connected:
+                    return
+                self._cleanup_receipt = self.mqtt.publish_deletions(all_topics(dev))
+                if self._cleanup_receipt is None:
+                    retry()
+                    return
+            if self._cleanup_receipt():
+                self._pending_cleanup.remove(dev)
+                if not self._save_known():
+                    self._pending_cleanup.add(dev)
+                    return
+                self._cleanup_device = None
+                self._cleanup_receipt = None
+                self.publisher.finish_clear(dev)
+        except (OSError, RuntimeError, ValueError) as exc:
+            log.warning("MQTT retained cleanup pending: %s", exc)
+            retry()
+
+    def _drain_cleanup(self, seconds: float) -> None:
+        deadline = time.monotonic() + seconds
+        while self._pending_cleanup and time.monotonic() < deadline:
+            self._cleanup_tick()
+            if self._pending_cleanup:
+                time.sleep(0.05)
 
     def _write_inventory(self, force: bool = False) -> None:
         now = self.mono()
@@ -232,7 +307,7 @@ class Daemon:
 
     def _drop_all_appliances(self) -> None:
         for app in list(self.apps.values()):
-            self.publisher.clear_device(app.dev_id)
+            self._queue_cleanup(app.dev_id)
         self.apps.clear()
         self.read_queue = []
         self._save_known()
@@ -384,7 +459,7 @@ class Daemon:
             self.inventory_dirty = True
         elif ev.type == "DEPAIRED":
             log.info("appliance %s depaired — its topics are removed", app.dev_id)
-            self.publisher.clear_device(app.dev_id)
+            self._queue_cleanup(app.dev_id)
             del self.apps[app.ha_id]
             self.read_queue = [h for h in self.read_queue if h != app.ha_id]
             self._save_known()
@@ -445,7 +520,7 @@ class Daemon:
         for ha, app in list(self.apps.items()):
             if ha not in seen:
                 log.info("appliance %s no longer in the account — its topics are removed", app.dev_id)
-                self.publisher.clear_device(app.dev_id)
+                self._queue_cleanup(app.dev_id)
         self.apps = seen
         self.read_queue = [h for h in self.read_queue if h in seen]
         self._save_known()
@@ -631,6 +706,7 @@ class Daemon:
     def _tick(self) -> Tuple[str, str, int]:
         """Advance everything once; returns (state, reason, rate_limited_until)."""
         self._drain_events()
+        self._cleanup_tick()
         if not self.conf.effective_client_id:
             if self.session is not None:
                 self._reset_session()
@@ -744,6 +820,8 @@ class Daemon:
             self._mqtt_factory = MqttLink
         link = self._mqtt_factory()
         self.publisher = Publisher(link.publish)
+        for dev in self._pending_cleanup:
+            self.publisher.clear_device(dev)
         link.set_on_connected(self.publisher.republish_all)
         return link
 
@@ -751,18 +829,12 @@ class Daemon:
         """Disabled at start, but appliances from an earlier run are still
         retained on the broker: remove them (bounded wait for the broker)."""
         self._load_known()
-        if not self.apps or self._check_dependencies():
+        if (not self.apps and not self._pending_cleanup) or self._check_dependencies():
             return
         self.mqtt = self._make_mqtt()
         self.mqtt.start()
-        deadline = self.mono() + 5.0
-        while not self.mqtt.connected and self.mono() < deadline and not self.stop.is_set():
-            self.stop.wait(0.1)
-        if self.mqtt.connected:
-            self._drop_all_appliances()
-            self.stop.wait(0.5)  # let paho flush the empty retained payloads
-        else:
-            log.warning("broker not reachable — retained Home Connect topics left in place")
+        self._drop_all_appliances()
+        self._drain_cleanup(5.0)
         self.mqtt.stop()
 
     def _write_conf_unreadable(self, host: str) -> None:
@@ -829,6 +901,7 @@ class Daemon:
                 self._mark_all_failing()
             else:
                 self._drop_all_appliances()
+                self._drain_cleanup(3.0)
         if self.mqtt is not None:
             time.sleep(0.3)  # let paho flush the last retained publishes
             try:

@@ -81,6 +81,7 @@ class FakeMqtt:
         self.on_message = on_message
         self.topics = set(topics)
         self.started = self.stopped = False
+        self.connected = True
         self.published: List[Any] = []
 
     def start(self) -> None:
@@ -92,7 +93,10 @@ class FakeMqtt:
     def set_topics(self, topics: Any) -> None:
         self.topics = set(topics)
 
-    def publish_command(self, topic: str, payload: str) -> bool:
+    def command_epoch(self):
+        return 1 if self.connected else None
+
+    def publish_command(self, topic: str, payload: str, *, epoch=None) -> bool:
         self.published.append((topic, payload))
         return True
 

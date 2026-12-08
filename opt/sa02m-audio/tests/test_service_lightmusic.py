@@ -38,7 +38,7 @@ from .fakes import Sandbox
 TARGET = "led-COM3-13"
 PREFIX = "/devices/%s/controls/" % TARGET
 STRIP = {"power": "0", "effect": "12", "speed": "128", "color": "#102030", "fx_aux": "513",
-         "brightness": "200", "scene_source": "manual"}
+         "brightness": "200", "scene_source": "2"}
 FRAME = C.STREAM_BLOCK  # 1600 bytes = 50 ms of the 16 kHz stream
 
 
@@ -56,12 +56,21 @@ def plain_write(path, data, *, mode=0o640, durable=True):
         fh.write(data.encode("utf-8") if isinstance(data, str) else data)
 
 
+def saved_led_journal(snapshot=STRIP, phase="snapshot_only"):
+    return {"target": TARGET, "snapshot": snapshot, "switched": True,
+            "journal_version": 1, "recovery_phase": phase}
+
+
 class FakeLink:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.retained = {}
         self.puts = []
         self.commands = []
+        self.public = []
+        self.private = []
+        self.private_enabled = True
+        self.private_ready = True
         self.extra = ()
 
     def put(self, topic, payload, force=False):
@@ -72,7 +81,38 @@ class FakeLink:
     def publish_command(self, topic, payload):
         with self.lock:
             self.commands.append((topic, payload))
+            self.public.append((topic, payload))
         return True
+
+    def private_led_configured(self, target):
+        return self.private_enabled
+
+    def private_led_ready(self, target):
+        return self.private_enabled and self.private_ready
+
+    def begin_private_led(self, target, effect, power_on):
+        if not self.private_led_ready(target):
+            return False
+        with self.lock:
+            self.private.append(("session_begin", "%d:%d" % (power_on, effect)))
+            if power_on:
+                self.commands.append(("/devices/%s/controls/power/on" % target, "1"))
+            self.commands.append(("/devices/%s/controls/effect/on" % target, str(effect)))
+        return True
+
+    def publish_private_led(self, target, control, payload):
+        if not self.private_led_ready(target):
+            return False
+        self.assert_private_control(control)
+        with self.lock:
+            self.private.append((control, payload))
+            self.commands.append(("/devices/%s/controls/%s/on" % (target, control), payload))
+        return True
+
+    @staticmethod
+    def assert_private_control(control):
+        if control not in mqttio.PRIVATE_LED_CONTROLS:
+            raise AssertionError("ordinary control on the test-only private channel")
 
     def set_extra_topics(self, topics):
         self.extra = tuple(topics)
@@ -314,7 +354,7 @@ class SwitchTest(LightMusicDaemonBase):
         writes = self.link.strip_writes()
         self.assertEqual(writes[-len(STRIP):], [
             ("power", "0"), ("effect", "12"), ("fx_aux", "513"), ("speed", "128"),
-            ("color", "#102030"), ("brightness", "200"), ("scene_source", "manual")])
+            ("color", "#102030"), ("brightness", "200"), ("scene_source", "2")])
 
 
 class StripAvailabilityTest(LightMusicDaemonBase):
@@ -352,7 +392,10 @@ class StripAvailabilityTest(LightMusicDaemonBase):
         self.deliver("/devices/%s/meta/error" % TARGET, "r", retain=True)
         self.report_controls()
         self.assertEqual(self.d.lm_state, C.LM_STRIP_OFFLINE)
-        self.deliver("/devices/%s/meta/error" % TARGET, "")  # the bridge's clear, live
+        self.deliver("/devices/%s/meta/error" % TARGET, "")
+        self.assertEqual(self.d.lm_state, C.LM_STRIP_OFFLINE)
+        for control, value in STRIP.items():
+            self.deliver(PREFIX + control, value)
         self.assertEqual(self.d.lm_state, C.LM_RUNNING)
 
     def test_no_state_at_all_is_not_online(self):
@@ -381,6 +424,59 @@ class StripAvailabilityTest(LightMusicDaemonBase):
         self.assertFalse(self.d._led_online(TARGET))
         self.assertEqual(self.d.lm_state, C.LM_STRIP_OFFLINE)
 
+    def test_valid_history_is_revoked_by_tombstone_or_malformed_required_value(self):
+        for name, bad in (("fx_aux", ""), ("brightness", "256"), ("power", "on"),
+                          ("effect", "82"), ("scene_source", "mode"), ("scene_source", "3")):
+            with self.subTest(name=name, bad=bad):
+                self.report_controls()
+                self.deliver(PREFIX + name, bad)
+                self.assertFalse(self.d._snapshot_ready(TARGET))
+                self.report_controls({name: STRIP[name]})  # stale replay
+                self.assertFalse(self.d._snapshot_ready(TARGET))
+                self.deliver(PREFIX + name, STRIP[name])
+                self.assertTrue(self.d._snapshot_ready(TARGET))
+
+    def test_required_control_r_or_stale_blocks_start_and_clear_needs_fresh_value(self):
+        self.report_controls()
+        for quality in ("r", "p", "stale", "rw"):
+            with self.subTest(quality=quality):
+                self.deliver(PREFIX + "fx_aux/meta/error", quality, retain=True)
+                self.assertFalse(self.d._snapshot_ready(TARGET))
+                self.deliver(PREFIX + "fx_aux", STRIP["fx_aux"], retain=True)
+                self.deliver(PREFIX + "fx_aux/meta/error", "")
+                self.assertFalse(self.d._snapshot_ready(TARGET))
+                self.deliver(PREFIX + "fx_aux", STRIP["fx_aux"])
+                self.assertTrue(self.d._snapshot_ready(TARGET))
+        self.deliver(PREFIX + "fx_aux/meta/error", "r")
+        self.deliver(mqttio.LIGHT_TOPIC, "1")
+        self.assertEqual(self.link.commands, [])
+        self.assertEqual(self.streams, [])
+        # Actual bridge publishes the recovered value first, then clears the error.
+        self.deliver(PREFIX + "fx_aux", "10")
+        self.assertIsNone(self.d.lm_session)
+        self.deliver(PREFIX + "fx_aux/meta/error", "")
+        self.assertEqual(self.d.lm_session["snapshot"]["fx_aux"], "10")
+
+    def test_optional_stale_value_is_not_snapshotted(self):
+        self.report_controls()
+        self.deliver(PREFIX + "color/meta/error", "r", retain=True)
+        self.deliver(PREFIX + "color", STRIP["color"], retain=True)
+        self.deliver(mqttio.LIGHT_TOPIC, "1")
+        self.assertEqual(self.d.lm_state, C.LM_RUNNING)
+        self.assertNotIn("color", self.d.lm_session["snapshot"])
+
+    def test_running_sink_quiesces_on_required_error_without_restore_writes(self):
+        stream = self.start_light_music()
+        for i in range(5):
+            stream.push(tone_block(i))
+        before = self.link.strip_writes()
+        self.deliver(PREFIX + "fx_aux/meta/error", "r")
+        self.assertEqual(self.d.lm_state, C.LM_STRIP_OFFLINE)
+        self.assertIsNone(self.d.sink)
+        self.assertTrue(stream.stopped)
+        self.assertEqual(self.link.strip_writes(), before)
+        self.assertIsNotNone(self.d.lm_session)  # preserve restore journal for recovery
+
     def test_meta_error_is_subscribed_before_the_controls(self):
         """mosquitto hands a new subscription's retained messages over in the
         order the subscriptions were made, so a retained `r` reaches the
@@ -390,23 +486,27 @@ class StripAvailabilityTest(LightMusicDaemonBase):
         self.assertLess(topics.index(prefix + "meta/error"), topics.index(prefix + "controls/+"))
         self.assertLess(topics.index(prefix + "meta/error"),
                         topics.index(prefix + "controls/+/meta/error"))
+        self.assertLess(topics.index(prefix + "controls/+/meta/error"),
+                        topics.index(prefix + "controls/+"))
 
     def write_crash_session(self):
         plain_write(self.d.light_session_file,
-                    json.dumps({"target": TARGET, "snapshot": STRIP, "switched": True}))
+                    json.dumps(saved_led_journal()))
         self.d._load_session()
 
-    def test_crash_session_restored_to_a_late_subscribed_strip(self):
+    def test_first_crash_recovery_attempt_to_a_late_subscribed_strip(self):
         self.write_crash_session()
         self.d.light_update()
         self.assertEqual(self.link.commands, [])  # nothing known yet: wait
         self.assertTrue(os.path.exists(self.d.light_session_file))
         self.report_controls({k: "0" if k == "power" else v for k, v in STRIP.items()})
         writes = self.link.strip_writes()
-        self.assertEqual(writes[-1], ("scene_source", "manual"))
+        self.assertEqual(writes[-1], ("scene_source", "2"))
         self.assertIn(("effect", "12"), writes)
-        self.assertIsNone(self.d.lm_session)
-        self.assertFalse(os.path.exists(self.d.light_session_file))
+        self.assertEqual(self.d.lm_session["recovery_phase"], "inspection_required")
+        self.assertTrue(os.path.exists(self.d.light_session_file))
+        self.d.light_update()
+        self.assertEqual(self.link.strip_writes(), writes)
 
     def test_crash_session_not_restored_to_an_offline_strip(self):
         self.write_crash_session()
@@ -486,9 +586,12 @@ class AlreadyOnStripTest(LightMusicDaemonBase):
         """A crash session's snapshot can be stale: with the strip's current
         state not reported as playing, the power path is taken."""
         plain_write(self.d.light_session_file,
-                    json.dumps({"target": TARGET, "snapshot": self.ON, "switched": True}))
+                    json.dumps(saved_led_journal(self.ON)))
         self.d._load_session()
         self.deliver(mqttio.LIGHT_TOPIC, "1")
+        self.assertEqual(self.d.lm_state, C.LM_STRIP_OFFLINE)
+        for key, value in dict(self.ON, power="0").items():
+            self.deliver(PREFIX + key, value)
         self.assertEqual(self.d.lm_state, C.LM_RUNNING)
         stream = self.streams[-1]
         for i in range(5):
@@ -577,7 +680,7 @@ class SharedStreamRecordingTest(LightMusicDaemonBase):
         self.assertIs(d.stream, stream)
         self.assertEqual(stream.subs, [clip])
         restored = self.link.strip_writes()
-        self.assertEqual(restored[-1], ("scene_source", "manual"))
+        self.assertEqual(restored[-1], ("scene_source", "2"))
         for i in range(15, 60):
             stream.push(tone_block(i))
         self.assertEqual(self.link.strip_writes(), restored, "a stream write after the restore")
@@ -634,6 +737,158 @@ class RealStreamFanOutTest(unittest.TestCase):
         self.assertEqual((result.outcome, result.data_bytes), (cap.OUT_OK, C.BYTES_PER_S))
         with wave.open(part.path, "rb") as w:
             self.assertEqual(w.getnframes(), C.SAMPLE_RATE)
+
+
+class TestPrivateLedAdmittance(LightMusicDaemonBase):
+    def test_disabled_transport_no_public_write_no_stream_no_switch_subscription(self):
+        self.link.private_enabled = False
+        self.strip_reports()
+        self.deliver(mqttio.LIGHT_TOPIC, "1")
+        self.assertEqual(self.streams, [])
+        self.assertEqual(self.link.public, [])
+        self.assertEqual(self.link.private, [])
+        self.assertFalse(self.d.lm_wanted)
+        self.assertNotIn(mqttio.LIGHT_TOPIC, self.d._light_topics())
+
+    def test_missing_peer_with_existing_crash_session_causes_no_partial_restore(self):
+        self.link.private_ready = False
+        self.strip_reports()
+        self.d.lm_session = {"target": TARGET, "snapshot": STRIP, "switched": True}
+        self.d._end_session()
+        self.assertIsNotNone(self.d.lm_session)
+        self.assertEqual(self.link.public, [])
+        self.assertEqual(self.link.private, [])
+
+    def test_missing_peer_with_live_led_state_does_not_open_microphone(self):
+        self.link.private_ready = False
+        self.strip_reports()
+        self.deliver(mqttio.LIGHT_TOPIC, "1")
+        self.assertEqual(self.streams, [])
+        self.assertEqual(self.link.commands, [])
+        self.assertEqual(self.d.lm_state, C.LM_STRIP_OFFLINE)
+
+
+class TestAudioMqttLinkNoPrivateFallback(unittest.TestCase):
+    def test_reserved_names_refused_even_when_public_broker_is_connected(self):
+        from .fakes import FakePaho
+        fake = FakePaho()
+        with mock.patch.dict(os.environ, {"SA02M_LED_AUDIO_TRANSPORT": ""}):
+            link = mqttio.Link(queue.Queue(), client_factory=lambda: fake)
+        link.start()
+        self.assertTrue(link.connected)
+        for name in (*mqttio.PRIVATE_LED_CONTROLS, "session_begin"):
+            self.assertFalse(link.publish_command(PREFIX + name + "/on", "1"))
+        self.assertFalse(link.publish_private_led(TARGET, "fx_aux", "1"))
+        self.assertTrue(link.publish_command(PREFIX + "power/on", "1"))
+        self.assertEqual(fake.snapshot(), [(PREFIX + "power/on", "1", False)])
+        link.stop()
+
+
+class TestRecoveryFence(LightMusicDaemonBase):
+    def journal(self):
+        with open(self.d.light_session_file, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def start_active(self):
+        stream = self.start_light_music()
+        for i in range(5):
+            stream.push(tone_block(i))
+        return len(self.link.strip_writes())
+
+    def test_each_send_sees_recovery_fence_on_disk_and_ack_is_not_readback(self):
+        from sa02m_audio.fsutil import atomic_write as disk_write
+        before = self.start_active()
+        real_write = self.d._led_write
+        checks = []
+
+        def observe_disk(target, control, payload):
+            record = self.journal()
+            self.assertEqual(record["recovery_phase"], "inspection_required")
+            self.assertEqual(record["snapshot"], STRIP)
+            self.assertIsInstance(record["recovery_attempt_at"], int)
+            checks.append(control)
+            return real_write(target, control, payload)
+
+        with mock.patch.object(service, "atomic_write", disk_write), \
+                mock.patch.object(self.d, "_led_write", side_effect=observe_disk):
+            self.deliver(mqttio.LIGHT_TOPIC, "0")
+        writes = self.link.strip_writes()
+        self.assertEqual(checks, [name for name, val in writes[before:]])
+        self.assertTrue(checks)
+        # Exact live-looking MQTT values are still not independent readback.
+        for key, value in STRIP.items():
+            self.deliver(PREFIX + key, value, retain=False)
+        self.deliver(mqttio.LIGHT_TOPIC, "1")
+        self.d.light_update()
+        self.assertEqual(self.link.strip_writes(), writes)
+        self.assertFalse(self.d.lm_wanted)
+        self.assertIsNone(self.d.sink)
+        self.assertEqual(self.journal()["recovery_phase"], "inspection_required")
+        self.assertTrue(any("readback" in note for note in self.d._conf_warnings()))
+
+    def test_partial_send_or_restart_never_replays_even_after_online(self):
+        self.start_active()
+        prior = len(self.link.strip_writes())
+        real_write = self.d._led_write
+        attempted = []
+
+        def lose_second_receipt(target, control, payload):
+            attempted.append(control)
+            done = real_write(target, control, payload)
+            return done and len(attempted) != 2
+
+        with mock.patch.object(self.d, "_led_write", side_effect=lose_second_receipt):
+            self.deliver(mqttio.LIGHT_TOPIC, "0")
+        self.assertEqual(attempted, ["power", "effect"])
+        after = self.link.strip_writes()
+        self.assertEqual(len(after), prior + 2)
+        self.d.lm_session = None  # discard memory; load the exact bytes as on reboot
+        self.d._load_session()
+        self.strip_reports()
+        self.d.light_update()
+        self.d._end_session()
+        self.assertEqual(self.link.strip_writes(), after)
+        self.assertEqual(self.journal()["recovery_phase"], "inspection_required")
+
+    def test_directory_fsync_failure_prevents_any_recovery_send(self):
+        prior = self.start_active()
+        # plain_write in this fixture isolates the mandatory second fsync
+        # (directory durability) from atomic_write's normal internal syncs.
+        with mock.patch.object(service.os, "fsync", side_effect=OSError("test fsync")):
+            self.deliver(mqttio.LIGHT_TOPIC, "0")
+        self.assertEqual(len(self.link.strip_writes()), prior)
+        self.assertTrue(self.d._recovery_held())
+        self.d.light_update()
+        self.assertEqual(len(self.link.strip_writes()), prior)
+
+    def test_older_and_invalid_unversioned_journals_are_not_replayed_or_deleted(self):
+        for body in (
+            json.dumps({"target": TARGET, "snapshot": STRIP, "switched": True}),
+            json.dumps(saved_led_journal(phase="unknown-phase")),
+            "{incomplete",
+        ):
+            with self.subTest(body=body[:55]):
+                self.d.lm_session = None
+                self.d._lm_recovery_problem = False
+                plain_write(self.d.light_session_file, body)
+                self.d._load_session()
+                self.strip_reports()
+                self.deliver(mqttio.LIGHT_TOPIC, "1")
+                self.assertEqual(self.link.strip_writes(), [])
+                self.assertIsNone(self.d.sink)
+                with open(self.d.light_session_file, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), body)
+
+    def test_preflight_down_is_not_an_attempt_until_the_peer_is_available(self):
+        prior = self.start_active()
+        self.link.private_ready = False
+        self.deliver(mqttio.LIGHT_TOPIC, "0")
+        self.assertEqual(self.journal()["recovery_phase"], "snapshot_only")
+        self.assertEqual(len(self.link.strip_writes()), prior)
+        self.link.private_ready = True
+        self.d.light_update()
+        self.assertEqual(self.journal()["recovery_phase"], "inspection_required")
+        self.assertGreater(len(self.link.strip_writes()), prior)
 
 
 if __name__ == "__main__":

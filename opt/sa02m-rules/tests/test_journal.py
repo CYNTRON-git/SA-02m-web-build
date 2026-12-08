@@ -91,6 +91,7 @@ class FakeClient:
 
     def publish(self, topic, payload, qos=0, retain=False):
         self.published.append((topic, payload, retain))
+        return 0
 
 
 class DocumentWriteTests(unittest.TestCase):
@@ -407,12 +408,11 @@ class ShutdownTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in _read(self.journal)["runs"]], ["s1"])
 
     def test_main_flushes_on_sigterm(self):
-        store.save({"scenarios": [_block(trigger=[{"kind": "boot"}])],
+        from .test_availability import _Client
+        store.save({"scenarios": [_block(trigger=[{"kind": "boot"}],
+                                         action=[{"kind": "notify", "text": "fixture"}])],
                     "library": "", "vars": {}}, self.path)
-        client = types.SimpleNamespace(
-            connect=lambda *_a, **_k: None, loop_start=lambda: None,
-            loop_stop=lambda: None, subscribe=lambda *_a, **_k: None,
-            publish=lambda *_a, **_k: None)
+        client = _Client()
         fake_mqtt = types.ModuleType("paho.mqtt.client")
         fake_mqtt.Client = lambda *_a, **_k: client
         fake_paho = types.ModuleType("paho")

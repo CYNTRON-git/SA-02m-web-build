@@ -76,13 +76,18 @@ class Publisher:
         self._lock = threading.Lock()
         self._retained: Dict[str, str] = {}
         self._control_meta_done: set = set()
+        self._held: set[str] = set()
+
+    def _held_topic(self, topic: str) -> bool:
+        return topic.split("/", 3)[2] in self._held
 
     def _put(self, topic: str, payload: str) -> None:
         with self._lock:
             if self._retained.get(topic) == payload:
                 return
             self._retained[topic] = payload
-        self._publish(topic, payload, True)
+            if not self._held_topic(topic):
+                self._publish(topic, payload, True)
 
     def announce(self, dev_id: str, title: str, appliance_type: str) -> None:
         base = device_topic(dev_id)
@@ -120,28 +125,38 @@ class Publisher:
             return self._retained.get(device_topic(dev_id) + "/meta/error")
 
     def clear_device(self, dev_id: str) -> None:
-        """Remove every retained topic of `dev_id` from the broker (empty
-        retained payload), cached or not — the depair / unlink cleanup."""
+        """Forget old data and hold any new generation until MQTT cleanup."""
+        prefix = device_topic(dev_id) + "/"
         with self._lock:
+            self._held.add(dev_id)
             for topic in list(self._retained):
-                if topic.startswith(device_topic(dev_id) + "/"):
+                if topic.startswith(prefix):
                     del self._retained[topic]
             self._control_meta_done = {k for k in self._control_meta_done if k[0] != dev_id}
-        for topic in all_topics(dev_id):
-            self._publish(topic, "", True)
+
+    def finish_clear(self, dev_id: str) -> None:
+        """Deletion PUBACKs arrived; a relinked device may advertise again."""
+        prefix = device_topic(dev_id) + "/"
+        with self._lock:
+            self._held.discard(dev_id)
+            for topic, payload in sorted(self._retained.items()):
+                if topic.startswith(prefix):
+                    self._publish(topic, payload, True)
 
     def published_controls(self, dev_id: str) -> List[str]:
         with self._lock:
+            if dev_id in self._held:
+                return []
             prefix = device_topic(dev_id) + "/controls/"
             return sorted({t[len(prefix):] for t in self._retained
                            if t.startswith(prefix) and "/" not in t[len(prefix):]})
 
     def republish_all(self) -> int:
         with self._lock:
-            items = sorted(self._retained.items())
-        for topic, payload in items:
-            self._publish(topic, payload, True)
-        return len(items)
+            items = [(t, v) for t, v in sorted(self._retained.items()) if not self._held_topic(t)]
+            for topic, payload in items:
+                self._publish(topic, payload, True)
+            return len(items)
 
     def republish_values(self) -> int:
         """Re-send the cached control VALUES of every appliance whose
@@ -155,11 +170,11 @@ class Publisher:
                 if not topic.startswith("/devices/"):
                     continue
                 dev_id, sep, rest = topic[len("/devices/"):].partition("/controls/")
-                if not sep or "/" in rest or "/" in dev_id:
+                if not sep or "/" in rest or "/" in dev_id or dev_id in self._held:
                     continue
                 if self._retained.get(device_topic(dev_id) + "/meta/error") != "":
                     continue
                 items.append((topic, payload))
-        for topic, payload in items:
-            self._publish(topic, payload, True)
-        return len(items)
+            for topic, payload in items:
+                self._publish(topic, payload, True)
+            return len(items)

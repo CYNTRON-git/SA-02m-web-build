@@ -14,12 +14,11 @@ one self-authored example ships under ``templates/`` documenting the schema.
 Supported v1 subset (contract: docs/contracts/template-device.md):
   * reg_type: coil, discrete, input, holding
   * format:   u16, s16, u32, s32, float  (32-bit honours word_order)
-  * fields:   address, scale, offset, word_order, units, type (WB control type),
-              readonly, enabled, and device.setup holding
-              writes.
-  * writable: a holding/coil channel with readonly:false (writeback subscribed).
-  * min/max: not read by the bridge (accepted and ignored; the flasher's
-              MTD settings window reads them).
+  * fields:   address, scale, offset, word_order, units, type, id, quality marker,
+              range/enum and rounding; explicit holding/coil setup scalars.
+  * writable: explicit readonly:false and a supported separate write bank/address
+              with the same scalar shape as its readback. Unsupported write
+              options keep the channel read-only instead of guessing a target.
 
 Anything outside that subset is SKIPPED LOUDLY (one WARN per channel, dropped
 from the poll set) — the bridge never invents a value it cannot honestly decode:
@@ -70,15 +69,17 @@ from bridge_serial import (FMB_EVT_COIL, FMB_EVT_DISCRETE, FMB_EVT_HOLDING, FMB_
                            ScanHold, WRITEBACK_POLL_GRACE_S)
 from bridge_template_channels import (
     TemplateChannel, TemplateParseError, _BIT_REG_TYPES, event_candidates, parse_channels,
-    resolve_template_path as _resolve_template_path,
+    parse_setup, resolve_template_path as _resolve_template_path,
 )
 
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 import math
 import struct
 import threading
 
 from bridge_device import DevicePoller
 from bridge_mqtt import DeviceLiveCache, MQTTPublisher, _ctrl_precision
+from bridge_mqtt_session import observed_method
 
 _EVENT_TYPES = {"coil": FMB_EVT_COIL, "discrete": FMB_EVT_DISCRETE,
                 "holding": FMB_EVT_HOLDING, "input": FMB_EVT_INPUT}
@@ -171,7 +172,9 @@ class TemplatePoller(DevicePoller):
         self._t_poll = -math.inf  # The first pass is due even just after boot.
         self._template_name = str(cfg.get("template", "")).strip()
         self._device_name = ""
-        self._setup_writes: list[tuple[int, int]] = []
+        self._setup_writes: list[tuple[str, int, int]] = []
+        self._setup_cursor = 0
+        self._setup_safe = True
         self._channels: list[TemplateChannel] = []
         self._event_channels: dict[tuple[int, int], TemplateChannel] = {}
         # Owned by the port scheduler. One pending read per writable channel,
@@ -310,25 +313,14 @@ class TemplatePoller(DevicePoller):
         return out[0], out[1], out[2]
 
     def _parse_setup(self, setup) -> None:
-        """Collect template `device.setup` holding-register init writes.
-
-        Only int address + int value pairs from the template file itself are
-        kept (trusted at build); a bitfield/expression setup entry is skipped.
-        """
-        if not isinstance(setup, list):
-            return
-        for entry in setup:
-            if not isinstance(entry, dict):
-                continue
-            addr_raw = entry.get("address")
-            val_raw = entry.get("value")
-            if isinstance(addr_raw, str) and ":" in addr_raw:
-                self._skip(entry.get("title", "setup"), "bitfield setup address")
-                continue
-            try:
-                self._setup_writes.append((int(addr_raw), int(val_raw)))
-            except (OverflowError, TypeError, ValueError):
-                self._skip(entry.get("title", "setup"), "non-integer setup entry")
+        """Validate the entire setup sequence before permitting any writes."""
+        try:
+            self._setup_writes = parse_setup(setup)
+        except ValueError as exc:
+            self._setup_writes = []
+            self._setup_safe = False
+            self.log.warning("template %s: initialization and interactive writes disabled: %s",
+                             self._template_name, exc)
 
     # --- decode --------------------------------------------------------------
 
@@ -342,6 +334,14 @@ class TemplatePoller(DevicePoller):
         return raw * ch.scale + ch.offset
 
     def _format_value(self, ch: TemplateChannel, value: float) -> str:
+        if ch.round_to is not None:
+            # Keep even a very small explicit WB rounding step comparable
+            # without a float overflow or division by an underflowed value.
+            with localcontext() as ctx:
+                ctx.prec = 680  # finite IEEE-754 operands span < 640 decimal orders
+                step = Decimal(str(ch.round_to))
+                result = (Decimal(str(value)) / step).to_integral_value(rounding=ROUND_HALF_UP) * step
+                return format(result, "f")
         # Integer format, no scale/offset → keep it an integer string (matches
         # the CE int32 precedent). Otherwise round to the WB units precision.
         if (ch.fmt in ("u16", "s16", "u32", "s32")
@@ -359,19 +359,32 @@ class TemplatePoller(DevicePoller):
         name = self.cfg.get("name") or self._device_name or self.device_id
         self.publish_device_meta(name, driver="template")
 
-        # Template setup holding writes (addresses come from the trusted file).
-        for addr, val in self._setup_writes:
+        # A ScanHold occurs before opening/transmitting. Retry that pending
+        # entry only, not already finished initialization. An ambiguous I/O
+        # result stops the sequence and leaves the template monitor-only.
+        while self._setup_safe and self._setup_cursor < len(self._setup_writes):
+            bank, addr, val = self._setup_writes[self._setup_cursor]
             try:
-                self.write_register(self.address, addr, val)
+                self._write_wire(bank, addr, val)
+            except ScanHold:
+                raise
             except Exception as e:
-                self.log.warning("template setup write reg=%d: %s", addr, e)
+                self._setup_safe = False
+                self.log.warning("template setup %s:%d: %s; interactive writes disabled", bank, addr, e)
+                break
+            self._setup_cursor += 1
 
         for ch in self._channels:
             self.pub.pub_control_meta(self.device_id, ch.name, "type", ch.wb_type)
             self.pub.pub_control_meta(
-                self.device_id, ch.name, "readonly", "0" if ch.writable else "1")
+                self.device_id, ch.name, "readonly", "0" if self._setup_safe and ch.writable else "1")
+            if ch.title != ch.name:
+                self.pub.pub_control_meta(self.device_id, ch.name, "title", ch.title)
             if ch.units:
                 self.pub.pub_control_units(self.device_id, ch.name, ch.units)
+            for key, value in (("min", ch.min_value), ("max", ch.max_value), ("precision", ch.round_to)):
+                if value is not None:
+                    self.pub.pub_control_meta(self.device_id, ch.name, key, str(value))
         self._setup_writeback()
 
     def poll_io(self) -> None:
@@ -592,11 +605,11 @@ class TemplatePoller(DevicePoller):
     def _publish_value(self, ch: TemplateChannel, words: list, t_read: float) -> None:
         if self._event_channels and self._classic_ok_count == 1:
             self._first_answer = ch
-        raw = words[0] & 0xFFFF
-        if ch.words == 2:
-            second = words[1] & 0xFFFF
-            high, low = (second, raw) if ch.word_order == "little_endian" else (raw, second)
-            raw = (high << 16) | low
+        try:
+            raw = self._raw_words(ch, words)
+        except ValueError:
+            self.pub.pub_error(self.device_id, ch.name, "r")
+            return
         # A write worker may finish between the guard check and the publish.
         # Serialize publication with its echo; never hold this lock on Modbus I/O.
         with self._write_echo_lock:
@@ -610,19 +623,46 @@ class TemplatePoller(DevicePoller):
                     # grace expires even if the device sends no further event.
                     self._event_readbacks[ch] = write[1] + WRITEBACK_POLL_GRACE_S
 
+    @staticmethod
+    def _raw_words(ch: TemplateChannel, words: list) -> int:
+        if not isinstance(words, (list, tuple)) or len(words) != ch.words:
+            raise ValueError("missing or partial register value")
+        if ch.reg_type in _BIT_REG_TYPES:
+            if type(words[0]) not in (int, bool) or words[0] not in (0, 1):
+                raise ValueError("invalid bit sample")
+            return int(words[0])
+        if any(type(word) is not int or not 0 <= word <= 0xFFFF for word in words):
+            raise ValueError("invalid register sample")
+        if ch.words == 1:
+            return words[0]
+        high, low = reversed(words) if ch.word_order == "little_endian" else words
+        return (high << 16) | low
+
+    def _observed_value(self, ch, raw):
+        if raw == ch.error_value:
+            raise ValueError("device returned error_value")
+        if ch.logical and ch.on_value is not None:
+            if raw == ch.on_value:
+                return "1"
+            if raw == ch.off_value:
+                return "0"
+            raise ValueError("invalid logical readback")
+        value = self._decode_scalar(ch, raw)
+        if not math.isfinite(value):
+            raise ValueError("nonfinite reading")
+        return self._format_value(ch, value)
+
     def _publish_scalar(self, ch: TemplateChannel, raw: int, t_read: float) -> None:
         # WB event payloads already represent the complete little-endian scalar.
         # Word order only applies while assembling an FC03/04 register sequence.
-        if ch.reg_type in _BIT_REG_TYPES:
-            self._wb_publish_poll(ch.name, str(raw & 1), t_read)
-        else:
-            value = self._decode_scalar(ch, raw)
-            if not math.isfinite(value):
-                self.pub.pub_error(self.device_id, ch.name, "r")
-                return
-            self._wb_publish_poll(
-                ch.name, self._format_value(ch, value), t_read)
-        self.pub.pub_error(self.device_id, ch.name, "")
+        try:
+            value = self._observed_value(ch, raw)
+        except ValueError:
+            self.pub.pub_error(self.device_id, ch.name, "r")
+            return
+        if not ch.stateless:
+            self._wb_publish_poll(ch.name, value, t_read)
+            self.pub.pub_error(self.device_id, ch.name, "")
 
     def _flag_stale(self, channels) -> None:
         for ch in channels:
@@ -658,27 +698,22 @@ class TemplatePoller(DevicePoller):
             super()._wb_done(name, value)
 
     def _setup_writeback(self) -> None:
+        if not self._setup_safe:
+            return
         for ch in self._channels:
-            if ch.readonly or ch.reg_type not in ("holding", "coil"):
-                continue
-            # v1 writeback is 16-bit only. A 32-bit holding channel is read as
-            # two words but a single-register write would touch only the low
-            # word (address+1 left stale) and echo the intended value — a silent
-            # mis-write. Mirror the read-side loud-skip: drop it from writeback
-            # (it stays read-only in effect) rather than write a value we cannot
-            # honestly apply. Multi-register writes need hardware verification.
-            if ch.words > 1:
-                self.log.warning(
-                    "template %s: writable channel %r is %s (32-bit) — writeback "
-                    "not registered, read-only in v1 (16-bit writeback only)",
-                    self._template_name, ch.name, ch.fmt)
+            if not ch.writable:
+                if not ch.readonly and ch.words > 1:
+                    self.log.warning("template %s: 32-bit channel %r is read only",
+                                     self._template_name, ch.name)
                 continue
             self.pub.subscribe_writeback(
                 self.device_id, ch.name, self._make_writeback_cb(ch))
 
     def _make_writeback_cb(self, ch: TemplateChannel):
         def cb(client, userdata, msg):
-            if msg.retain:   # a retained /on is not replayed on restart (A4)
+            if msg.retain or len(msg.payload) > 128:
+                # This v1 scalar contract does not need a large or retained
+                # command. MQTT 3.1.1 cannot expose a live publisher's RETAIN.
                 return
             try:
                 payload = msg.payload.decode().strip()
@@ -687,31 +722,81 @@ class TemplatePoller(DevicePoller):
             self._wb_submit(ch.name, lambda: self._writeback(ch, payload))
         return cb
 
+    def _write_wire(self, bank, address, raw):
+        if bank == "coil":
+            self.get_port().write_coil(self.address, address, bool(raw))
+        elif bank == "holding":
+            self.write_register(self.address, address, raw)
+        else:
+            raise ValueError("no authorized bank for write")
+
+    @staticmethod
+    def _check_limits(ch, value, *, packed=False):
+        if not math.isfinite(value):
+            raise ValueError("nonfinite command")
+        for bound, outside in ((ch.min_value, lambda x, y: x < y),
+                               (ch.max_value, lambda x, y: x > y)):
+            if bound is not None and outside(value, bound):
+                # Only wire round-off (e.g. 3 * 0.1) can use tolerance.
+                if not packed or not math.isclose(value, bound, rel_tol=1e-12):
+                    raise ValueError(f"value outside template range {ch.min_value}..{ch.max_value}")
+        if ch.enum_values is not None and value not in ch.enum_values:
+            if not packed or not any(math.isclose(value, option, rel_tol=1e-12) for option in ch.enum_values):
+                raise ValueError("value is not in the template enum")
+
+    def _encode_write(self, ch, payload):
+        if not self._setup_safe or not ch.writable:
+            raise ValueError("channel is read only")
+        if ch.logical:
+            if payload not in (("1",) if ch.wb_type == "pushbutton" else ("0", "1")):
+                raise ValueError("expected canonical MQTT logical value")
+            self._check_limits(ch, int(payload))
+            raw = ch.on_value if payload == "1" else ch.off_value
+        else:
+            value = float(payload)
+            self._check_limits(ch, value)
+            raw = round((value - ch.offset) / ch.scale)
+            lo, hi = _WRITE_RANGE_BY_FORMAT[ch.fmt]
+            if not lo <= raw <= hi:
+                raise ValueError(f"value {payload} (raw {raw}) outside {ch.fmt} range {lo}..{hi}")
+            self._check_limits(ch, raw * ch.scale + ch.offset, packed=True)
+            raw &= 0xFFFF
+        if raw == ch.error_value:
+            raise ValueError("command encodes to the device's error_value")
+        return raw
+
     @DeviceLiveCache.flush_changes()
+    @observed_method
     def _writeback(self, ch: TemplateChannel, payload: str) -> None:
         if self._wb_offline_skip(ch.name):
             return
         try:
-            if ch.reg_type == "coil":
-                on = payload not in ("0", "false", "False", "")
-                self._wb_write_retry(
-                    lambda: self.get_port().write_coil(self.address, ch.address, on))
-                self._wb_done(ch.name, "1" if on else "0")
+            raw = self._encode_write(ch, payload)
+            ack_error = None
+            try:
+                # A missing ACK does not prove that the write was not applied.
+                # Never blindly repeat generic template writes (incl. pulses).
+                self._write_wire(ch.write_reg_type, ch.write_address, raw)
+            except ScanHold:
+                raise
+            except Exception as exc:
+                if ch.stateless:
+                    raise
+                ack_error = exc
+            if ch.stateless:
+                self.pub.pub_error(self.device_id, ch.name, "")
+                return
+            actual_raw = self._raw_words(ch, self._read_channel(ch))
+            actual = self._observed_value(ch, actual_raw)
+            if ack_error is None and actual_raw == raw:
+                self._wb_done(ch.name, actual)
             else:
-                # Holding register: invert scale/offset back to a raw u16 word.
-                value = float(payload)
-                raw = int(round((value - ch.offset) / ch.scale))
-                lo, hi = _WRITE_RANGE_BY_FORMAT.get(ch.fmt, (1, 0))  # unknown → refuse
-                if not lo <= raw <= hi:
-                    # Same refusal path as a non-numeric payload: no bus
-                    # write, WARN, error "w", no echo.
-                    raise ValueError(
-                        f"value {payload} (raw {raw}) outside {ch.fmt} range "
-                        f"{lo}..{hi} — write refused")
-                raw &= 0xFFFF
-                self._wb_write_retry(
-                    lambda: self.write_register(self.address, ch.address, raw))
-                self._wb_done(ch.name, self._format_value(ch, value))
+                with self._write_echo_lock:
+                    self._wb_recent[ch.name] = (actual, self._monotonic())
+                    self.pub.pub_control(self.device_id, ch.name, actual, force=True)
+                    self.pub.pub_error(self.device_id, ch.name, "w")
+                self.log.warning("template %s %s: writeback not confirmed by ACK and matching readback",
+                                 self.device_id, ch.name)
         except Exception as e:
             self.log.warning("template writeback %s %s: %s",
                              self.device_id, ch.name, e)

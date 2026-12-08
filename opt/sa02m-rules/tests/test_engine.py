@@ -252,6 +252,7 @@ class ServiceBootTests(unittest.TestCase):
 
             def publish(self, topic, payload, qos=0, retain=False):
                 self.published.append((topic, payload, retain))
+                return 0
 
         client = FakeClient()
         app = rules_service.RulesApp(client, path)
@@ -282,6 +283,7 @@ class ServiceSerialisationTests(unittest.TestCase):
 
             def publish(self, topic, payload, qos=0, retain=False):
                 self.published.append((topic, payload))
+                return 0
 
         self.client = FakeClient()
         self.app = rules_service.RulesApp(self.client, self.path)
@@ -401,6 +403,7 @@ class SceneCommandIntakeTests(unittest.TestCase):
 
         def publish(self, topic, payload, qos=1, retain=False):
             self.published.append((topic, payload, retain))
+            return 0
 
         def subscribe(self, topic, qos=0):
             self.subscribed.append(topic)

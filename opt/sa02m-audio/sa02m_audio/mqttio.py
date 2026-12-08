@@ -16,10 +16,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import queue
 import re
+import sys
 import threading
 from collections import namedtuple
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from . import constants as C
@@ -136,6 +139,25 @@ def _default_client_factory() -> Any:
         return mqtt.Client(client_id="")
 
 
+PRIVATE_LED_CONTROLS = frozenset(C.LIGHT_MUSIC_STREAM_CONTROL.values()) | {C.FX_AUX_CONTROL}
+
+
+def _aux_transport() -> Any:
+    # Production packages share /opt/sa02m-led; repository tests use sibling
+    # packages. Never add a config-supplied import directory.
+    if os.environ.get("SA02M_LED_AUDIO_TRANSPORT") != "unix-peer-v1":
+        return None
+    for root in (Path("/opt/sa02m-led"), Path(__file__).resolve().parents[2] / "sa02m-led"):
+        if (root / "sa02m_led" / "audio_sidechannel.py").is_file() and str(root) not in sys.path:
+            sys.path.append(str(root))
+    try:
+        from sa02m_led import audio_sidechannel
+    except ImportError:
+        log.error("configured private LED transport is unavailable; no MQTT fallback")
+        return None
+    return audio_sidechannel
+
+
 class Link:
     """The broker connection: subscribe the command topics, enqueue what
     arrives, publish retained state."""
@@ -150,6 +172,7 @@ class Link:
         self._lock = threading.Lock()
         self._retained: Dict[str, str] = {}
         self._extra: tuple = ()
+        self._private_led = _aux_transport()
         self.dropped = 0
         self._client = (client_factory or _default_client_factory)()
         self._client.will_set(META_ERROR_TOPIC, "r", qos=C.MQTT_QOS, retain=True)
@@ -222,9 +245,27 @@ class Link:
         if not _ABS_COMMAND_RE.match(topic):
             log.warning("command topic refused: %s", topic[:80])
             return False
+        if topic.rsplit("/", 2)[1] in PRIVATE_LED_CONTROLS | {"session_begin"}:
+            return False  # private LED operations never fall back to MQTT
         if not self._connected.is_set():
             return False
         return self._send(topic, str(payload), False)
+
+    def private_led_configured(self, target: str) -> bool:
+        return bool(self._private_led and self._private_led.configured(target))
+
+    def private_led_ready(self, target: str) -> bool:
+        return bool(self._connected.is_set() and self._private_led
+                    and self._private_led.ready(target))
+
+    def begin_private_led(self, target: str, effect: int, power_on: bool) -> bool:
+        return bool(self._connected.is_set() and self._private_led and self._private_led.submit(
+            target, self._private_led.BEGIN, "%d:%d" % (power_on, effect),
+        ))
+
+    def publish_private_led(self, target: str, control: str, payload: str) -> bool:
+        return bool(self._connected.is_set() and control in PRIVATE_LED_CONTROLS
+                    and self._private_led and self._private_led.submit(target, control, payload))
 
     def set_extra_topics(self, topics) -> None:
         """Subscriptions beyond the command topics (light music: its switch

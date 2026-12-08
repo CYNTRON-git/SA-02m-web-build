@@ -9,7 +9,7 @@ Type=simple
 WorkingDirectory=/opt/sa02m-audio
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
-Environment=PYTHONPATH=/opt/sa02m-audio
+Environment=PYTHONPATH=/opt/sa02m-audio:/opt/sa02m-led
 # Stdlib + apt python3-paho-mqtt only (no venv, no pip): OTA carries all of it.
 ExecStart=/usr/bin/python3 -m sa02m_audio
 # enabled=false, an unreadable conf or paho missing -> the daemon writes its

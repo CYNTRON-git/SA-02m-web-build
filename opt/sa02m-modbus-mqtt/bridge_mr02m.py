@@ -21,6 +21,7 @@ from pathlib import Path
 from bridge_device import DevicePoller
 from bridge_bus import TRANSPORT_RTU_TCP
 from bridge_mqtt import DeviceLiveCache, MQTTPublisher, _make_title
+from bridge_mqtt_session import observed_method
 from bridge_serial import (
     FMB_EVT_COIL, FMB_EVT_HOLDING, FMB_EVT_INPUT,
     MODBUS_INTER_FRAME_DELAY_S, MODBUS_POST_AI_BLOCK_GAP_S,
@@ -1173,6 +1174,7 @@ class MR02mPoller(DevicePoller):
     def _writeback_ao(self, ch: int, v: int) -> None:
         self._writeback_output("ao", ch, v)
 
+    @observed_method
     def _writeback_output(self, kind: str, ch: int, target: int) -> None:
         name = f"{kind}_{ch}"
         with self._output_state_lock:

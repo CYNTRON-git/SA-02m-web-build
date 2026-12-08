@@ -655,6 +655,7 @@ class MotionLightBlock(unittest.TestCase):
         h.e.on_state("pir", "motion", 0)
         h.e.on_state("pir", "motion", 1)
         self.assertIn(("lamp", "on_off", 1), h.pubs)
+        h.e.on_state("lamp", "on_off", 1)  # observed ON before a physical hand-off
         h.e.on_state("lamp", "on_off", 0)  # switched off by hand: blocked, not lit
         self.assertIs(h.e._logic["ml"]._lit, False)
         h.pubs.clear()

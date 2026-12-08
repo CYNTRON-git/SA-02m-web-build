@@ -141,11 +141,13 @@ class TestCompose(_Isolated):
         rows = [kitchen, {"id":"hdlc", "type":"spodes"}]
         self.assertTrue(self._compose(rows)[2])
         self.assertIsNone(roster.admitted_families({"devices":rows}))
-        # Competing topic labels are distinct from an address conflict.
+        # Competing producers for one exact topic are refused even when their
+        # physical addresses are different. Whitespace is a distinct ID.
         rows = [kitchen, dict(kitchen, type="led", address=2),
                 dict(kitchen, id=" kitchen ", address=3)]
-        self.assertEqual(self._compose(rows)[2], [])
-        self.assertEqual(roster.admitted_families({"devices":rows}), {"kitchen":True," kitchen ":False})
+        self.assertEqual([r["reason"] for r in self._compose(rows)[2]],
+                         ["duplicate_mqtt_device_id"] * 2)
+        self.assertEqual(roster.admitted_families({"devices":rows}), {"kitchen":None," kitchen ":False})
 
     def test_family_evidence_matches_real_preparation_with_rejected_neighbours(self):
         from importlib.util import module_from_spec, spec_from_file_location

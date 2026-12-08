@@ -135,7 +135,12 @@ def control_meta_blob(meta: dict) -> dict:
         elif key in _CTRL_META_NUMERIC_KEYS:
             blob[key] = num_or_str(val)
         elif key in _CTRL_META_STRUCTURED_KEYS:
-            blob[key] = obj_or_str(val)
+            parsed = obj_or_str(val)
+            if key == "title" and isinstance(parsed, str):
+                # Legacy /meta/title can remain a plain string; WB's JSON
+                # object expects translated labels just like device /meta.
+                parsed = {"en": parsed, "ru": parsed}
+            blob[key] = parsed
         else:
             blob[key] = val
     return blob

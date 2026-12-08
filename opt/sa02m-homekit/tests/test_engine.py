@@ -233,7 +233,10 @@ class WriteTests(EngineCase):
         self.updates()
         self.engine.write("relay", self._on_binding("relay"), True)
         self.assertEqual(self.published, [(DO + "/on", "1")])
-        # derived OutletInUse follows at once
+        # Only the actual report, not a local publish, changes this cache.
+        self.assertEqual(self.engine.registry.get_cached(DO), "0")
+        self.assertNotIn("relay", self.updates())
+        self.engine.note_mqtt(DO, "1", False)
         self.assertEqual(self.updates()["relay"][0], [(0, "On", True), (0, "OutletInUse", True)])
 
     def test_read_only_item_never_publishes(self):
@@ -256,6 +259,16 @@ class WriteTests(EngineCase):
         with self.assertRaises(WriteRefused), self.assertLogs("sa02m_homekit.engine", "WARNING"):
             self.engine.write("relay", self._on_binding("relay"), True)
         self.assertIn("relay", self.updates())
+
+    def test_refused_subscriptions_do_not_even_plan_or_mutate_a_write(self):
+        from unittest.mock import patch
+        self.engine.note_mqtt(DO, "0", False)
+        self.engine._mqtt_ready = lambda: False
+        with patch.object(self.engine.registry, "apply_actions_tracked", side_effect=AssertionError), \
+             self.assertRaises(WriteRefused), self.assertLogs("sa02m_homekit.engine", "WARNING"):
+            self.engine.write("relay", self._on_binding("relay"), True)
+        self.assertEqual(self.engine.registry.get_cached(DO), "0")
+        self.assertEqual(self.published, [])
 
     def test_unknown_device_refuses(self):
         with self.assertRaises(WriteRefused), self.assertLogs("sa02m_homekit.engine", "WARNING"):

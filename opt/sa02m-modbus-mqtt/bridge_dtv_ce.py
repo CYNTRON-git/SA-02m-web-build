@@ -571,7 +571,9 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
         except ScanHold:
             raise
         except Exception:
-            pass
+            self.pub.pub_error(self.device_id, "uptime_s", "r")
+        else:
+            self.pub.pub_error(self.device_id, "uptime_s", "")
 
     def _poll_diag(self) -> None:
         if self._sys_enabled("serial"):
@@ -583,13 +585,17 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
             try:
                 r = self.read_input_registers(self.address, reg, 1)
                 raw = r[0]
+                # Keep the existing wire decoding. The quality below belongs
+                # to this channel regardless of a healthy sibling read.
                 if raw >= 0x8000:
                     raw -= 0x10000
                 self.pub.pub_control(self.device_id, ch_name, str(round(raw * scale, 2)))
             except ScanHold:
                 raise
             except Exception:
-                pass
+                self.pub.pub_error(self.device_id, ch_name, "r")
+            else:
+                self.pub.pub_error(self.device_id, ch_name, "")
 
     def _poll_ext_temp_mode(self) -> None:
         # Holding reg 6 = external-temp type selector (code 0..7, EEPROM): 0=Off,
@@ -601,12 +607,17 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
         # and hide it on Off. A read failure keeps the last value (mirrors _poll_diag).
         try:
             r = self.read_holding_registers(self.address, 6, 1)
-            self._note_ext_temp_mode(int(r[0]) & 0xFFFF)
-            self.pub.pub_control(self.device_id, "ext_temp_mode", str(int(r[0]) & 0xFFFF))
+            mode = r[0]
+            if type(mode) is not int or not 0 <= mode <= 7:
+                raise ValueError("invalid external temperature sensor type")
+            self._note_ext_temp_mode(mode)
+            self.pub.pub_control(self.device_id, "ext_temp_mode", str(mode))
         except ScanHold:
             raise
         except Exception:
-            pass
+            self.pub.pub_error(self.device_id, "ext_temp_mode", "r")
+        else:
+            self.pub.pub_error(self.device_id, "ext_temp_mode", "")
 
     def _writeback_coil(self, coil: int, name: str, on: bool) -> None:
         if self._wb_offline_skip(name):

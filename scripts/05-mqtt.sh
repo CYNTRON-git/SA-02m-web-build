@@ -152,9 +152,9 @@ install -d -m 0755 -o root -g root "$BRIDGE_DIR"
 # scripts/dev/test-installer-order.sh (docs/bugs/bench-136-reset.md, D5 B).
 # Carel: imported by bridge_carel.py and mqtt_bus_scan.py; LED: by bridge_led.py;
 # SPODES: by bridge_spodes.py. The flasher does not install this package.
-sa02m_install_carel_pkg "$BASE_DIR"
-sa02m_install_led_pkg "$BASE_DIR"
-sa02m_install_spodes_pkg "$BASE_DIR"
+sa02m_install_carel_pkg "$BASE_DIR" --required || exit 1
+sa02m_install_led_pkg "$BASE_DIR" --required audio_sidechannel.py || exit 1
+sa02m_install_spodes_pkg "$BASE_DIR" --required || exit 1
 
 # Копируем Python-скрипты
 # Generated device-library table (scripts/14-cyntron-devices.sh copy of
@@ -173,7 +173,7 @@ fi
 # one that switches the composition. Keep this ordered list in sync with
 # tests/test_entry_surface.py EXPECTED_MODULES and scripts/update-www-only.sh.
 for f in bridge_meta.py bridge_uart.py bridge_serial.py bridge_bus.py bridge_probe.py bridge_tcp.py bridge_rtu_tcp.py bridge_scan_lease.py \
-         bridge_mqtt.py bridge_fmb.py bridge_mr02m_map.py \
+         bridge_mqtt_session.py bridge_mqtt.py bridge_fmb.py bridge_mr02m_map.py \
          bridge_device.py bridge_mr02m.py bridge_dtv_catalog.py bridge_dtv_ce.py bridge_template_channels.py bridge_template.py \
          bridge_carel.py bridge_led.py bridge_spodes.py bridge_admission.py bridge_roster.py; do
     sa02m_atomic_install -m 0755 -o root -g root "$OPT_DIR/$f" "$BRIDGE_DIR/$f" || exit 1

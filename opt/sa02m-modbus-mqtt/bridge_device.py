@@ -39,6 +39,7 @@ from bridge_fmb import (
     FMB_BALANCING_THRESHOLD_S, FMB_MAX_POLL_TIME_S,
 )
 from bridge_mqtt import DeviceLiveCache, MQTTPublisher
+from bridge_mqtt_session import guard_queued_command, observed_method, publication_observation
 
 
 def stopbits_of(value) -> int:
@@ -55,6 +56,7 @@ def stopbits_of(value) -> int:
 
 # ── Base device poller ─────────────────────────────────────────────────────────
 class DevicePoller:
+    @observed_method
     def _poll_cyntron_serial(self) -> None:
         """Native MR/DTV/CE profile: FC04, 270 low word then 271 high word.
 
@@ -160,7 +162,7 @@ class DevicePoller:
 
     def _wb_submit(self, name: str, job) -> None:
         bridge_serial.WritebackWorker.for_port(self.bus.key).submit(
-            (self.device_id, name), job)
+            (self.device_id, name), guard_queued_command(job))
 
     def _wb_offline_skip(self, name: str) -> bool:
         """A3: устройство offline (meta/error=r) — не долбить шину записями."""
@@ -242,6 +244,8 @@ class DevicePoller:
                 self.log.info("device back online")
             self._online = True
             self.pub.device_online(self.device_id, True)
+        elif isinstance(self.pub, MQTTPublisher):
+            self.pub.refresh_observed_device(self.device_id)
 
     def mark_fail(self) -> None:
         """A read failed — count it and (once past threshold) go offline + back off."""
@@ -458,7 +462,8 @@ class PortCycleScheduler:
                 continue
             try:
                 before = time.monotonic()
-                p.poll_io()
+                with publication_observation(getattr(p, "pub", None)):
+                    p.poll_io()
                 if time.monotonic() - before >= 0.005:
                     did_bus = True
             except bridge_serial.ScanHold:
@@ -481,7 +486,8 @@ class PortCycleScheduler:
             if p.in_backoff():
                 continue
             try:
-                p.poll_slow_if_due(t0)
+                with publication_observation(getattr(p, "pub", None)):
+                    p.poll_slow_if_due(t0)
             except bridge_serial.ScanHold:
                 raise
             except Exception as e:
@@ -503,7 +509,7 @@ class PortCycleScheduler:
                     break
                 try:
                     if not p.in_backoff():
-                        with DeviceLiveCache.flush_changes():
+                        with DeviceLiveCache.flush_changes(), publication_observation(getattr(p, "pub", None)):
                             p.poll_io()
                 except bridge_serial.ScanHold:
                     break
@@ -588,7 +594,9 @@ class PortCycleScheduler:
                 t0 = time.monotonic()
                 try:
                     self._fmb.reconfigure_pending()
-                    burst_silent = self._fmb.event_burst()
+                    publisher = getattr(self._pollers[0], "pub", None) if self._pollers else None
+                    with publication_observation(publisher):
+                        burst_silent = self._fmb.event_burst()
                 except bridge_serial.ScanHold:
                     self._stop.wait(0.05)
                     continue
@@ -694,7 +702,8 @@ class HdlcPortScheduler:
                 if p.in_backoff():
                     continue
                 try:
-                    p.poll_io()
+                    with publication_observation(getattr(p, "pub", None)):
+                        p.poll_io()
                 except bridge_serial.ScanHold:
                     interrupted = True
                     break
@@ -706,7 +715,8 @@ class HdlcPortScheduler:
                     interrupted = True
                     break
                 try:
-                    p.poll_slow_if_due(now)
+                    with publication_observation(getattr(p, "pub", None)):
+                        p.poll_slow_if_due(now)
                 except bridge_serial.ScanHold:
                     interrupted = True
                     break

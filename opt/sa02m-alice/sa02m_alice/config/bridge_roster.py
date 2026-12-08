@@ -12,6 +12,7 @@ import sys
 
 
 MAX_BYTES = 1048576  # The MQTT config helper's input limit.
+FAMILY_GUARD_REVISION = 6  # Also copied into the independent Rules package.
 
 
 class AmbiguousDocument(dict):
@@ -226,6 +227,24 @@ def admitted_families(doc):
             unidentified = True
         else:
             rejected.add(str(name))
+    # Duplicate announcements are not safe negative evidence, independent
+    # of whether endpoint collision or MQTT-ID admission rejected the rows
+    # first. Keep exact LED-sensitive topics protected even when a previous
+    # cached classification called this ID non-LED. This does not grant
+    # registration or any write admission.
+    advertised, possible_led = {}, set()
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("id")) not in (str,int):
+            continue
+        name = str(row["id"])
+        if not name.strip():
+            continue
+        advertised[name] = advertised.get(name, 0) + 1
+        if isinstance(row.get("type"), str) and row["type"].lower() == "led":
+            possible_led.add(name)
+    for name in rejected & possible_led:
+        if advertised.get(name, 0) > 1:
+            result[name] = True
     for kind, device_id in prepared:
         name = str(device_id)
         if type(device_id) not in (str, int) or not name.strip():

@@ -53,7 +53,13 @@ def _bridge_families(bridge_roster):
 
 
 def write_blocker():
-    if led_readonly_source is not None and hasattr(getattr(inventory, "bridge_families", None), "merge_families"):
+    # A legacy Alice package can expose the same functions while using a
+    # weaker conflict classifier and older retained index. Do not let its
+    # presence shadow the versioned roster installed for Rules.
+    expected_family_guard = 6
+    shared = getattr(inventory, "bridge_families", None)
+    if (led_readonly_source is not None
+            and getattr(shared, "FAMILY_GUARD_REVISION", None) == expected_family_guard):
         readonly = led_readonly_source(follow_changes=True)
         if hasattr(readonly, "refresh"):
             def reason(topic):
@@ -75,6 +81,7 @@ def write_blocker():
     families = {}
     previous = None
     reader = _roster_reader()
+    known_classifier = getattr(reader, "FAMILY_GUARD_REVISION", None) == expected_family_guard
 
     def refresh():
         nonlocal families, previous
@@ -92,6 +99,10 @@ def write_blocker():
         control = control.removesuffix("/on")
         if not device or not control or "/" in control:
             return ""
+        # If neither installed copy understands conflicts, do not infer
+        # permission for known protected LED fields from old family state.
+        if not known_classifier and control in known and control not in writable:
+            return "read_only"
         refresh()
         if device in families:
             led = families[device]

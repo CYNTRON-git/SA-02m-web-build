@@ -46,7 +46,7 @@ class TemplateSchemaValues(TestCase):
             actual = {c.args[1]: c.args[2] for c in publisher.pub_control.call_args_list}
             self.assertEqual(actual, {'good': '6.0', 'constant': '2.0'})
 
-    def test_overflow_in_setup_entry_does_not_disable_polling_or_neighbor_setup(self):
+    def test_overflow_in_setup_entry_disables_whole_setup_but_not_polling(self):
         device = {'channels': [{'name': 'ok', 'address': 10, 'reg_type': 'input'}],
                   'setup': [{'address': 11, 'value': json.loads('1e999')}, {'address': 12, 'value': 3}]}
         with tempfile.TemporaryDirectory() as directory:
@@ -54,13 +54,13 @@ class TemplateSchemaValues(TestCase):
             _write_template(root, 'setup', device)
             with self.assertLogs(level='WARNING') as messages:
                 poller, publisher = _poller('setup', root)
-            self.assertTrue(any('non-integer setup' in msg for msg in messages.output))
+            self.assertTrue(any('non-integer wire value' in msg for msg in messages.output))
             self.assertEqual(poller._load_error, '')
             serial = FakeSerial({10: 20})
             with patch.object(poller, 'get_port', return_value=serial), patch.object(bridge.DeviceLiveCache, 'flush_file'):
                 poller.setup()
                 poller.poll_io()
-            self.assertEqual(serial.writes, [('reg', 12, 3)])
+            self.assertEqual(serial.writes, [])
             publisher.pub_control.assert_called_once_with(poller.device_id, 'ok', '20')
 
     def test_nonfinite_ieee_sample_or_scaled_result_does_not_become_healthy_mqtt(self):

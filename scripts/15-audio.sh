@@ -76,6 +76,10 @@ esac
 
 # ── Package tree (BEFORE the conf seed: the seed is rendered by it) ────────
 install -d -m 0755 -o root -g root "$INSTALL_DIR"
+# The optional authenticated LED audio channel shares one implementation
+# with the bridge. Install it even on a standalone Audio refresh, but never
+# enable the optional transport or change credentials here.
+sa02m_install_led_pkg "$BASE_DIR" --required audio_sidechannel.py || exit 1
 log INFO "Копирую $OPT_SRC → $INSTALL_DIR"
 rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' --exclude 'tests' \
     "$OPT_SRC/" "$INSTALL_DIR/"

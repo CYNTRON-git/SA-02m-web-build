@@ -19,6 +19,7 @@ from .adapter import BoardAdapter
 from .bridge import SOCKET_PATH
 from .contract import identifier
 from .dispatcher import Dispatcher
+from .dali_zones import Zones
 from .ledger import Ledger
 from .publisher import publish_once
 from .server import Server
@@ -37,7 +38,8 @@ def run():
         raise RuntimeError("stable controller identity required")
     registry = DeviceRegistry(profile=C.PROFILE_CLOUD)
     ledger = Ledger(state / "receipts.sqlite3")
-    dispatcher = Dispatcher(cid, registry, publish_once, ledger, BoardAdapter(registry))
+    dispatcher = Dispatcher(cid, registry, publish_once, ledger, BoardAdapter(registry),
+                            dali_zones=Zones())
     grace = RetainedGrace()
     stop = threading.Event()
     watcher = DevicesWatcher(C.DEVICES_CONF)

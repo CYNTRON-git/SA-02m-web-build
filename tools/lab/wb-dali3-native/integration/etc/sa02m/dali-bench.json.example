@@ -1,0 +1,18 @@
+{
+  "enabled": false,
+  "allow_level": false,
+  "board": {
+    "port": "/dev/COM2",
+    "unit": 1,
+    "baud": 9600,
+    "parity": "N",
+    "stopbits": 2,
+    "model": "WB-DALI",
+    "serial": 0,
+    "firmware": "READ_FROM_LABEL_AND_BANK",
+    "signature": "READ_FROM_MODULE",
+    "lights": [{"id": "test_lamp", "bus": 1, "address": 0}],
+    "lease_seconds": 120
+  },
+  "mqtt": {"driver_password": ""}
+}

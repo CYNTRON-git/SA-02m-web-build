@@ -148,6 +148,7 @@ class Daemon:
         self._rebuild_at: Optional[float] = None
         self._next_addr = 0.0
         self._pairing_event = threading.Event()
+        self._last_mqtt_ready = False
 
     # ── status ───────────────────────────────────────────────────────────
     def _write_standby(self, state: str, message: str = "", enabled: bool = False,
@@ -167,6 +168,8 @@ class Daemon:
         else:
             reason = self._identity_reason
         message = self._message or self._doc_message
+        if not message and runner is not None and not self._mqtt_ready():
+            message = "MQTT subscriptions are not ready"
         engine = self.engine
         self.status.write_status(
             self._state,
@@ -327,18 +330,26 @@ class Daemon:
         plus the engine's press-counter topics (row M16)."""
         return sorted(set(self.engine.registry.subscribe_topics()) | set(self.engine.extra_topics()))
 
+    def _mqtt_ready(self) -> bool:
+        return bool(self.mqtt is not None and self.mqtt.connected)
+
     def _flush(self) -> None:
+        ready = self._mqtt_ready()
+        if ready != self._last_mqtt_ready:
+            self._last_mqtt_ready = ready
+            self.engine.resend_all()
+            self.refresh_status()
         updates = self.engine.take_updates()
-        # Drained even with no listener: a press nobody could see is not
-        # replayed minutes later when the driver comes back.
+        # A press nobody could see is not replayed after ready changes.
         events = self.engine.take_events()
         runner = self.runner
         if runner is None or not runner.running:
             return
         for device_id, values, available in updates:
-            runner.push(device_id, values, available)
-        for device_id, index, char, value in events:
-            runner.push_event(device_id, index, char, value)
+            runner.push(device_id, values if ready else [], ready and available)
+        if ready and self._mqtt_ready():
+            for device_id, index, char, value in events:
+                runner.push_event(device_id, index, char, value)
 
     # ── lifecycle ────────────────────────────────────────────────────────
     def _resolve_defaults(self) -> None:
@@ -440,7 +451,8 @@ class Daemon:
         registry = self._registry_factory(doc, profile=C.CATALOGUE_PROFILE)
         scene_state = self._scene_state
         self.engine = Engine(registry, AidStore(), self._publish,
-                             scene_state=lambda: scene_state(self._doc))
+                             scene_state=lambda: scene_state(self._doc), mqtt_ready=self._mqtt_ready,
+                             command_epoch=self._command_epoch)
         self.engine.rebuild(document_loaded=ok)
         self._write_projection()
         self.mqtt = self._mqtt_factory(self.engine.note_mqtt, self._topics())
@@ -451,8 +463,11 @@ class Daemon:
             self._shutdown()
         return EXIT_OK
 
-    def _publish(self, topic: str, payload: str) -> bool:
-        return bool(self.mqtt is not None and self.mqtt.publish_command(topic, payload))
+    def _command_epoch(self) -> Optional[int]:
+        return self.mqtt.command_epoch() if self.mqtt is not None else None
+
+    def _publish(self, topic: str, payload: str, *, epoch: Optional[int] = None) -> bool:
+        return bool(self.mqtt is not None and self.mqtt.publish_command(topic, payload, epoch=epoch))
 
     def _loop(self) -> None:
         now = self._clock()

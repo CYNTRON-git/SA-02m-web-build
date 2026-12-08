@@ -609,59 +609,51 @@ sa02m_install_mqtt_web_deps() {
 # the fan control and keeps running); the other two are hard - there the
 # package IS the register map.
 # Contract: docs/contracts/carel-ahu.md §2. Gate: carel-shared-home (cases 1-4).
-sa02m_install_carel_pkg() {
-    local repo_root=$1
-    if [ -z "$repo_root" ]; then
-        log WARN "sa02m_install_carel_pkg вызван без корня репозитория — пропуск"
+# Copy an additive Python package, or report failure before its new
+# consumer is installed. A caller's "||" disables Bash errexit inside a
+# function, so every install/atomic copy is checked explicitly.
+sa02m_install_shared_py_pkg() {
+    local display="$1" src="$2" dst="$3" policy="${4:-}" required_file="${5:-}"
+    if [ ! -d "$src" ] || [ ! -f "$src/__init__.py" ]; then
+        if [ "$policy" = --required ]; then
+            log ERR "Обязательный пакет $display не найден в $src"
+            return 1
+        fi
+        log WARN "Пакет $display не найден в $src — пропуск"
         return 0
     fi
-    local src="$repo_root/opt/sa02m-carel/sa02m_carel"
-    local dst=/opt/sa02m-carel/sa02m_carel
-    if [ ! -d "$src" ]; then
-        log WARN "пакет Carel не найден в $src — пропуск"
-        return 0
+    if [ -n "$required_file" ]; then
+        if [[ "$required_file" == */* ]] || [ ! -f "$src/$required_file" ]; then
+            log ERR "В пакете $display отсутствует обязательный модуль $required_file"
+            return 1
+        fi
     fi
-    install -d -m 0755 -o root -g root /opt/sa02m-carel
-    install -d -m 0755 -o root -g root "$dst"
+    install -d -m 0755 -o root -g root "${dst%/*}" || return 1
+    install -d -m 0755 -o root -g root "$dst" || return 1
     local f
     for f in "$src"/*.py; do
         [ -f "$f" ] || continue
-        install -m 0644 -o root -g root "$f" "$dst/$(basename "$f")"
-        sed -i 's/
-$//' "$dst/$(basename "$f")" 2>/dev/null || true
+        sa02m_atomic_install -m 0644 -o root -g root "$f" "$dst/$(basename "$f")" || return 1
     done
-    # A stale .pyc from an older layout would shadow a removed module.
     rm -rf "$dst/__pycache__" 2>/dev/null || true
-    log OK "пакет Carel /opt/sa02m-carel OK"
-    return 0
+    log OK "пакет $display $dst OK"
+}
+
+sa02m_install_carel_pkg() {
+    local repo_root="${1:-}"
+    [ -n "$repo_root" ] || { log ERR "Корень пакета Carel не задан"; return 1; }
+    sa02m_install_shared_py_pkg Carel "$repo_root/opt/sa02m-carel/sa02m_carel" \
+        "/opt/sa02m-carel/sa02m_carel" "${2:-}" "${3:-}"
 }
 
 # SPODES client for Mercury meters. The bridge imports it; the flasher does
 # not. Called from 05-mqtt.sh, 06-alice.sh and update-www-only.sh — never
 # from 04-flasher.sh. Idempotent. Contract: docs/contracts/spodes-mercury.md.
 sa02m_install_spodes_pkg() {
-    local repo_root=$1
-    if [ -z "$repo_root" ]; then
-        log WARN "sa02m_install_spodes_pkg вызван без корня репозитория — пропуск"
-        return 0
-    fi
-    local src="$repo_root/opt/sa02m-spodes/sa02m_spodes"
-    local dst=/opt/sa02m-spodes/sa02m_spodes
-    if [ ! -d "$src" ]; then
-        log WARN "пакет SPODES не найден в $src — пропуск"
-        return 0
-    fi
-    install -d -m 0755 -o root -g root /opt/sa02m-spodes
-    install -d -m 0755 -o root -g root "$dst"
-    local f
-    for f in "$src"/*.py; do
-        [ -f "$f" ] || continue
-        install -m 0644 -o root -g root "$f" "$dst/$(basename "$f")"
-        sed -i 's/\r$//' "$dst/$(basename "$f")" 2>/dev/null || true
-    done
-    rm -rf "$dst/__pycache__" 2>/dev/null || true
-    log OK "пакет SPODES /opt/sa02m-spodes OK"
-    return 0
+    local repo_root="${1:-}"
+    [ -n "$repo_root" ] || { log ERR "Корень пакета SPODES не задан"; return 1; }
+    sa02m_install_shared_py_pkg SPODES "$repo_root/opt/sa02m-spodes/sa02m_spodes" \
+        "/opt/sa02m-spodes/sa02m_spodes" "${2:-}" "${3:-}"
 }
 
 # Install the shared LED (RGBW_WS2812 / MB2WS) register-map package (repo
@@ -673,30 +665,10 @@ sa02m_install_spodes_pkg() {
 # 04-flasher.sh, 05-mqtt.sh and update-www-only.sh; idempotent.
 # Contract: docs/contracts/led-mb2ws.md.
 sa02m_install_led_pkg() {
-    local repo_root=$1
-    if [ -z "$repo_root" ]; then
-        log WARN "sa02m_install_led_pkg вызван без корня репозитория — пропуск"
-        return 0
-    fi
-    local src="$repo_root/opt/sa02m-led/sa02m_led"
-    local dst=/opt/sa02m-led/sa02m_led
-    if [ ! -d "$src" ]; then
-        log WARN "пакет LED не найден в $src — пропуск"
-        return 0
-    fi
-    install -d -m 0755 -o root -g root /opt/sa02m-led
-    install -d -m 0755 -o root -g root "$dst"
-    local f
-    for f in "$src"/*.py; do
-        [ -f "$f" ] || continue
-        install -m 0644 -o root -g root "$f" "$dst/$(basename "$f")"
-        sed -i 's/
-$//' "$dst/$(basename "$f")" 2>/dev/null || true
-    done
-    # A stale .pyc from an older layout would shadow a removed module.
-    rm -rf "$dst/__pycache__" 2>/dev/null || true
-    log OK "пакет LED /opt/sa02m-led OK"
-    return 0
+    local repo_root="${1:-}"
+    [ -n "$repo_root" ] || { log ERR "Корень пакета LED не задан"; return 1; }
+    sa02m_install_shared_py_pkg LED "$repo_root/opt/sa02m-led/sa02m_led" \
+        "/opt/sa02m-led/sa02m_led" "${2:-}" "${3:-}"
 }
 
 # sa02m_atomic_install [-m MODE] [-o OWNER] [-g GROUP] SRC DST

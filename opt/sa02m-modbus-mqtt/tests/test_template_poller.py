@@ -74,9 +74,11 @@ class FakeSerial:
 
     def write_register(self, addr, reg, value):
         self.writes.append(("reg", reg, value))
+        self.regs[reg] = value
 
     def write_coil(self, addr, coil, value):
         self.writes.append(("coil", coil, value))
+        self.coils[coil] = int(value)
 
 
 def _write_template(dir_path: Path, name: str, device: dict) -> None:
@@ -648,7 +650,9 @@ class TestShippedMp02Ahu(unittest.TestCase):
         pub.pub_control.assert_any_call(did, "sequencer_state", "3")
         pub.pub_control.assert_any_call(did, "run", "1")
         published = {c.args[1] for c in pub.pub_control.call_args_list}
-        self.assertEqual(published, {r[0] for r in self.EXPECTED_READS})
+        # A pushbutton has no value/echo to retain. The coil remains polled for
+        # transport health but only the command and its error are exposed.
+        self.assertEqual(published, {r[0] for r in self.EXPECTED_READS} - {"alarm_ack", "alarm_reset"})
 
     def test_writable_set_and_setup_writes_nothing(self):
         p, pub = self._load()
@@ -735,9 +739,8 @@ class TestShippedMp02Ahu(unittest.TestCase):
 class TestShippedMtdx62(unittest.TestCase):
     """The shipped MTDx62-MB template (templates/config-mtdx62-mb.json).
 
-    The flasher's MTD settings window reads each writable channel's `min`/`max`
-    from this file (docs/contracts/template-device.md §3: the bridge itself
-    does not read them). Pinned here: adding the ranges changed nothing the
+    The bridge and the flasher use each writable channel's `min`/`max`
+    from this file. Pinned here: the ranges change nothing the
     bridge polls — the same 11 channels, no loud skip — and every writable
     channel carries a usable range: numeric, min <= max, both bounds on the
     channel's scale grid and inside the u16 raw range.

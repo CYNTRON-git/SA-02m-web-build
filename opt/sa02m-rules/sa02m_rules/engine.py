@@ -306,9 +306,8 @@ class Engine:
         self._writes_win: Deque[float] = deque()
         self._trig_prev: Dict[Tuple[str, int], Any] = {}
         # (device, cap) keys that have reached on_state at least once — the
-        # «changed» baseline. Only observed values count: `_write` also updates
-        # self.state, and a boot scenario's write followed by the retained
-        # snapshot used to read as a change (review 1.0.6.54 R4-2). Never
+        # «changed» baseline. A boot scenario's request followed by the
+        # retained snapshot must not read as a change (1.0.6.54 R4-2). Never
         # reset by _adopt, so a hot-reloaded scenario keeps the baseline.
         self._observed: Set[Tuple[str, str]] = set()
         self._btn: Dict[Tuple[str, str], Dict[str, Any]] = {}
@@ -691,7 +690,9 @@ class Engine:
             if cap == "on_off" and _truthy(value) and key not in run.turned_on:
                 run.turned_on.append(key)
         win.append(now)
-        self.state.setdefault(device, {})[skey] = value
+        # Command acceptance is not observed state. Keep the former sample
+        # until on_state supplies the actual result; otherwise predicates and
+        # subsequent snapshots would use an unconfirmed value.
         return True
 
     # ── events in ──────────────────────────────────────────────────────
@@ -702,8 +703,8 @@ class Engine:
     def on_state(self, device: str, cap: str, value: Any) -> None:
         prev = state_get(self.state, device, cap)
         self.state.setdefault(device, {})[cap] = value
-        # Marked before the repeat filter: a first value equal to what the
-        # engine already wrote is still the first observation.
+        # Mark before the repeat filter: a first report may coincide with
+        # a baseline seeded by an alias or an explicitly owned value.
         observed = (device, cap) in self._observed
         self._observed.add((device, cap))
         logic_cap = self._logic_cap(device, cap)

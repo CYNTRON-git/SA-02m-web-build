@@ -63,6 +63,7 @@ EXPECTED_MODULES = [
     "bridge_led",
     "bridge_meta",
     "bridge_mqtt",
+    "bridge_mqtt_session",
     "bridge_mr02m",
     "bridge_mr02m_map",
     "bridge_probe",

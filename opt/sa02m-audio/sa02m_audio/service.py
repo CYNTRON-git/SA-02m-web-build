@@ -34,7 +34,9 @@ import json
 import logging
 import os
 import queue
+import re
 import signal
+import stat
 import sys
 import threading
 import time
@@ -48,8 +50,8 @@ from . import mixer
 from . import mqttio
 from .capture import (OUT_ERROR, OUT_INTERRUPTED, OUT_MIC_BUSY, OUT_NO_MIC, OUT_OK,
                       OUT_SHORT, Capture, CaptureResult, MicLease, Stream, StreamClip)
-from .lightshow import Sink, restore_writes, start_writes, strip_playing
-from .fsutil import atomic_write
+from .lightshow import Sink, restore_writes, strip_playing
+from .fsutil import atomic_write, open_dir
 from .media import MediaProbe, Verdict
 from .store import Store, new_id
 from .upload import Uploader, UploadJob, UploadResult, host_of, load_guard
@@ -61,6 +63,25 @@ EXIT_OK = 0
 EXIT_FATAL = 1
 REQUIRED_MODULES = ("paho.mqtt.client",)
 SOURCE_MQTT = "mqtt"
+
+_RECOVERY_JOURNAL_VERSION = 1
+_RECOVERY_SNAPSHOT = "snapshot_only"
+_RECOVERY_INSPECTION = "inspection_required"
+_RECOVERY_MSG = "LED recovery needs independently verified readback; see the session journal"
+
+# Wire values published by sa02m-modbus-mqtt/bridge_led.py; never snapshot a
+# malformed value as a future /on command (the bridge may clamp writes).
+_LED_SNAPSHOT_LIMITS = {"power": 1, "effect": 81, "speed": 255,
+                        "fx_aux": 65535, "brightness": 255, "scene_source": 2}
+
+
+def _led_value(name: str, payload: str) -> bool:
+    if name == "color":
+        return re.fullmatch(r"#[0-9A-Fa-f]{6}", payload) is not None
+    limit = _LED_SNAPSHOT_LIMITS.get(name)
+    return (limit is not None and re.fullmatch(r"(?:0|[1-9][0-9]{0,4})", payload) is not None
+            and int(payload) <= limit)
+
 
 # status.json key set — compared with the contract by the test suite.
 STATUS_KEYS = (
@@ -219,6 +240,7 @@ class Daemon:
         self.capture_seconds = 0
         self.capture_started = 0
         self.verdicts: Dict[str, Verdict] = {}
+        self._media_cleanup_pending: set[str] = set()
         self.mic = C.MIC_ABSENT
         self.mic_device = ""
         self.last: Dict[str, Any] = {}
@@ -231,12 +253,20 @@ class Daemon:
         self.sink: Optional[Sink] = None
         self.lm_wanted = False
         self.lm_state = C.LM_DISABLED
+        self.lm_detail = ""
+        self._lm_private_failed = threading.Event()
+        self._lm_switch_attempted = threading.Event()
         self.lm_style = C.LIGHT_MUSIC_DEFAULT_STYLE
         self.lm_session: Optional[Dict[str, Any]] = None
+        self._lm_recovery_problem = False
         self.lm_retry_at = 0.0
         self.lm_rate = RateLimit(mono, limit=C.LIGHT_MUSIC_STARTS_MAX)
         self.led: Dict[str, Dict[str, str]] = {}
         self.led_error: Dict[str, str] = {}
+        self.led_control_error: Dict[str, Dict[str, str]] = {}
+        # After an observed quality failure or tombstone, an old retained
+        # replay cannot replenish that key. Require a new live value.
+        self.led_need_live: Dict[str, set] = {}
         # Controls the bridge itself has reported per strip (never our own
         # restore writes): the half of "online" a missing meta/error cannot give.
         self.led_reported: Dict[str, set] = {}
@@ -343,8 +373,19 @@ class Daemon:
             self.verdicts[m.name] = v
             appeared = v.state != C.MEDIUM_ABSENT and (startup or before is None
                                                          or before.state == C.MEDIUM_ABSENT)
-            if appeared:
-                self._medium_appeared(m.name)
+            if v.state == C.MEDIUM_ABSENT:
+                self._media_cleanup_pending.discard(m.name)
+            else:
+                if appeared or v.state == C.MEDIUM_READONLY:
+                    self._media_cleanup_pending.add(m.name)
+                busy = self.capture is not None and self.capture_medium == m.name
+                if (m.name in self._media_cleanup_pending
+                        and v.state != C.MEDIUM_READONLY and not busy):
+                    # An interrupted part cannot be removed from a read-only
+                    # mount. Retry after writable/idle, even if it never
+                    # became absent, and never unlink the current capture.
+                    self._medium_appeared(m.name)
+                    self._media_cleanup_pending.discard(m.name)
             if m.name == self.conf.storage and not startup and before is not None \
                     and before.state != v.state:
                 self.event("medium", medium=m.name, status=v.state, detail=v.reason)
@@ -409,7 +450,7 @@ class Daemon:
         for target in self._light_targets():
             prefix = self._prefix(target)
             if item.topic.startswith(prefix):
-                self.observe_led(target, item.topic[len(prefix):], item.payload)
+                self.observe_led(target, item.topic[len(prefix):], item.payload, retained=item.retain)
                 return
         control = mqttio.COMMAND_TOPICS.get(item.topic)
         if control is None:
@@ -664,8 +705,8 @@ class Daemon:
     # the strip is first switched, and persisted beside events.jsonl. Internal
     # restarts (a no_mic retry, the strip back online, a style or rate change)
     # reuse it — never the strip's live state, which by then is the session's
-    # own FX. The file is deleted only after its restore reached an online
-    # strip; one left by a crash is restored on the next start.
+    # own FX. An attempted restore stays on disk until independent inspection;
+    # neither local enqueue nor an MQTT echo settles the physical outcome.
     @staticmethod
     def _prefix(target: str) -> str:
         return "/devices/%s/" % target if target else ""
@@ -677,18 +718,45 @@ class Daemon:
         return sorted({t for t in (self.conf.light_music_target, self._session_target()) if t})
 
     def _light_topics(self) -> tuple:
-        topics: tuple = (mqttio.LIGHT_TOPIC,) if self.conf.light_music_target else ()
+        topics: tuple = (mqttio.LIGHT_TOPIC,) if self._private_led_configured(
+            self.conf.light_music_target) else ()
         for target in self._light_targets():
             prefix = self._prefix(target)
             # meta/error FIRST: mosquitto queues a subscription's retained
             # messages in subscribe order, so a retained `r` is seen before the
             # retained controls could make the strip online (_led_online).
-            topics += (prefix + "meta/error", prefix + "controls/+", prefix + "controls/+/meta/error")
+            topics += (prefix + "meta/error", prefix + "controls/+/meta/error", prefix + "controls/+")
         return topics
+
+    def _recovery_held(self) -> bool:
+        journal = self.lm_session
+        return bool(self._lm_recovery_problem or (journal is not None and (
+            type(journal.get("journal_version")) is not int
+            or journal["journal_version"] != _RECOVERY_JOURNAL_VERSION
+            or journal.get("recovery_phase") != _RECOVERY_SNAPSHOT
+        )))
+
+    def _report_recovery_hold(self) -> None:
+        if self.lm_wanted:
+            self.lm_wanted = False
+            self.put(C.CMD_LIGHT_MUSIC, 0)
+        state = C.LM_OFF if self.conf.light_music_target else C.LM_DISABLED
+        self._lm_set(state, _RECOVERY_MSG)
+
+    def _private_led_configured(self, target: str) -> bool:
+        method = getattr(self.link, "private_led_configured", None)
+        return bool(target and method and method(target))
+
+    def _private_led_ready(self, target: str) -> bool:
+        method = getattr(self.link, "private_led_ready", None)
+        return bool(target and method and method(target))
 
     def _led_write(self, target: str, control: str, payload: str) -> bool:
         if self.link is None or not target:
             return False
+        if control in mqttio.PRIVATE_LED_CONTROLS:
+            method = getattr(self.link, "publish_private_led", None)
+            return bool(method and method(target, control, payload))
         return bool(self.link.publish_command("%scontrols/%s/on" % (self._prefix(target), control),
                                               payload))
 
@@ -702,12 +770,17 @@ class Daemon:
         to an unknown or offline strip is skipped by the bridge."""
         if self.led_error.get(target, ""):
             return False
-        return set(C.LED_SNAPSHOT_REQUIRED) <= self.led_reported.get(target, set())
+        reported = self.led_reported.get(target, set())
+        state = self.led.get(target, {})
+        flags = self.led_control_error.get(target, {})
+        return all(c in reported and not flags.get(c) and _led_value(c, state.get(c, ""))
+                   for c in C.LED_SNAPSHOT_REQUIRED)
 
     def _lm_set(self, state: str, detail: str = "") -> None:
-        if state == self.lm_state:
+        if state == self.lm_state and detail == self.lm_detail:
             return
         self.lm_state = state
+        self.lm_detail = detail
         self.put("light_music_state", state)
         self.event("light_music", status=state, detail=detail)
         self.write_status(self._state())
@@ -719,7 +792,16 @@ class Daemon:
             return
         if kind == mqttio.CMD_IGNORE:
             return
+        if kind == mqttio.CMD_START and self._recovery_held():
+            self.put(C.CMD_LIGHT_MUSIC, 0)
+            self._report_recovery_hold()
+            return
         if kind == mqttio.CMD_START and not self.lm_wanted:
+            target = self.conf.light_music_target
+            if not self._private_led_configured(target):
+                self.put(C.CMD_LIGHT_MUSIC, 0)
+                self._lm_set(C.LM_DISABLED, "private LED transport is not configured")
+                return
             # Every start rewrites the strip's persisted FX registers: an EEPROM
             # wear path from the LAN, so starts are limited like record/on.
             if not self.lm_rate.allowed():
@@ -731,37 +813,59 @@ class Daemon:
         self.put(C.CMD_LIGHT_MUSIC, 1 if self.lm_wanted else 0)
         self.light_update()
 
-    def observe_led(self, target: str, sub: str, payload: str) -> None:
-        """A strip's retained state (what a session's snapshot reads) and its
-        bridge availability (`meta/error` `r` offline; cleared or absent with
-        the state reported — online, _led_online)."""
+    def _invalidate_led(self, target: str, name: str) -> None:
+        self.led.get(target, {}).pop(name, None)
+        self.led_reported.setdefault(target, set()).discard(name)
+        self.led_need_live.setdefault(target, set()).add(name)
+
+    def observe_led(self, target: str, sub: str, payload: str, *, retained: bool = False) -> None:
+        """Retained bootstrap remains compatible when no fault was observed.
+        Clears only clear flags; an invalidated value must be reported live.
+        """
         if sub == "meta/error":
-            self.led_error[target] = payload.strip()
+            flag = payload.strip()
+            self.led_error[target] = flag
+            if flag:
+                for name in C.LED_SNAPSHOT_CONTROLS:
+                    if self.led_pending.get(target, {}).pop(name, None) is not None:
+                        self._forget(target, name)
+                    else:
+                        self._invalidate_led(target, name)
         elif sub.startswith("controls/"):
             rest = sub[len("controls/"):]
             pending = self.led_pending.setdefault(target, {})
             if rest.endswith("/meta/error"):
                 name = rest[:-len("/meta/error")]
-                # The bridge could not write it: what the strip holds is unknown.
-                if name in pending and payload.strip() == "w":
-                    pending.pop(name)
-                    self._forget(target, name)
-            elif rest and "/" not in rest:
-                if payload:  # an empty payload deletes a retained topic: no report
-                    self.led_reported.setdefault(target, set()).add(rest)
-                if rest in pending:
-                    # Only the echo of exactly what was written confirms it; a
-                    # differing report was published before the restore landed.
-                    if payload == pending[rest][0]:
-                        pending.pop(rest)
-                        self.led.setdefault(target, {})[rest] = payload
+                if name not in C.LED_SNAPSHOT_CONTROLS:
+                    return
+                flags = self.led_control_error.setdefault(target, {})
+                flag = payload.strip()
+                if flag:
+                    flags[name] = flag
+                    if pending.pop(name, None) is not None:
+                        self._forget(target, name)
+                    else:
+                        self._invalidate_led(target, name)
                 else:
+                    flags.pop(name, None)
+            elif rest in C.LED_SNAPSHOT_CONTROLS:
+                if not _led_value(rest, payload):
+                    if pending.pop(rest, None) is not None:
+                        self._forget(target, rest)
+                    else:
+                        self._invalidate_led(target, rest)
+                elif retained and (rest in self.led_need_live.get(target, ()) or rest in pending):
+                    pass  # neither a retained replay nor a combined flag clear confirms a write
+                elif rest not in pending or payload == pending[rest][0]:
+                    pending.pop(rest, None)
                     self.led.setdefault(target, {})[rest] = payload
+                    self.led_reported.setdefault(target, set()).add(rest)
+                    self.led_need_live.setdefault(target, set()).discard(rest)
                     self.led_unknown.setdefault(target, set()).discard(rest)
         self.light_update()
 
     def _forget(self, target: str, name: str) -> None:
-        self.led.get(target, {}).pop(name, None)
+        self._invalidate_led(target, name)
         self.led_unknown.setdefault(target, set()).add(name)
 
     def _expire_pending(self) -> None:
@@ -776,8 +880,7 @@ class Daemon:
         restore or left unknown by a failed or unconfirmed one."""
         if self.led_pending.get(target) or self.led_unknown.get(target):
             return False
-        state = self.led.get(target, {})
-        return all(c in state for c in C.LED_SNAPSHOT_REQUIRED)
+        return self._led_online(target)
 
     def light_update(self) -> None:
         """The state machine, on every command, strip message and tick."""
@@ -790,8 +893,12 @@ class Daemon:
                 self.light_stop(C.LM_DISABLED if not target else C.LM_OFF, "target changed", end=True)
             elif not self.lm_wanted:
                 self.light_stop(C.LM_OFF, "off", end=True)
-            elif self.led_error.get(target) == "r":
-                self.light_stop(C.LM_STRIP_OFFLINE, "strip offline", restore=False)
+            elif self._lm_private_failed.is_set():
+                self.lm_wanted = False
+                self.put(C.CMD_LIGHT_MUSIC, 0)
+                self.light_stop(C.LM_STRIP_OFFLINE, "private LED delivery unconfirmed", restore=False)
+            elif not self._led_online(target):
+                self.light_stop(C.LM_STRIP_OFFLINE, "strip state unverified", restore=False)
             elif stalled:
                 self.lm_retry_at = now + C.LIGHT_MUSIC_RETRY_S
                 self.light_stop(C.LM_NO_MIC, "stream stopped")
@@ -800,13 +907,16 @@ class Daemon:
             return
         if self.lm_session is not None and (not self.lm_wanted or target != self._session_target()):
             self._end_session()
+        if self._recovery_held():
+            self._report_recovery_hold()
+            return
         if not target:
             self._lm_set(C.LM_DISABLED)
+        elif not self._private_led_configured(target):
+            self._lm_set(C.LM_DISABLED, "private LED transport is not configured")
         elif not self.lm_wanted:
             self._lm_set(C.LM_OFF)
-        elif self.led_error.get(target) == "r":
-            self._lm_set(C.LM_STRIP_OFFLINE, "strip offline")
-        elif self.lm_session is None and not (self._led_online(target) and self._snapshot_ready(target)):
+        elif not self._led_online(target) or (self.lm_session is None and not self._snapshot_ready(target)):
             # Never a session that could not be restored exactly: wait for the
             # bridge's retained state, incl. its slow poll of 455 (one poll,
             # ~30 s: led-mb2ws.md §4).
@@ -816,7 +926,16 @@ class Daemon:
             self.light_start()
 
     def light_start(self) -> None:
+        if self._recovery_held():
+            self._report_recovery_hold()
+            return
         target = self.conf.light_music_target
+        if not self._led_online(target) or (self.lm_session is None and not self._snapshot_ready(target)):
+            return
+        if not self._private_led_ready(target):
+            self.lm_retry_at = self.mono() + C.LIGHT_MUSIC_RETRY_S
+            self._lm_set(C.LM_STRIP_OFFLINE, "private LED peer not ready")
+            return
         device, _card = alsa.resolve(self.conf.device, self.asound_dir)
         self._sync_gain(_card)
         reason = ""
@@ -826,8 +945,12 @@ class Daemon:
             reason = "mic lease held by another opener"
         if not reason and self.lm_session is None:
             snapshot = {c: self.led[target][c] for c in C.LED_SNAPSHOT_CONTROLS
-                        if c in self.led.get(target, {})}
-            self.lm_session = {"target": target, "snapshot": snapshot, "switched": False}
+                        if c in self.led.get(target, {}) and c not in self.led_control_error.get(target, {})}
+            self.lm_session = {
+                "target": target, "snapshot": snapshot, "switched": False,
+                "journal_version": _RECOVERY_JOURNAL_VERSION,
+                "recovery_phase": _RECOVERY_SNAPSHOT,
+            }
             if not self._save_session():
                 self.lm_session = None
                 self.lease.release()
@@ -846,22 +969,33 @@ class Daemon:
         self.stream = stream
         style = self.conf.light_music_style
         self.lm_style = style
-        prefix = self._prefix(target)
-        topic = "%scontrols/%s/on" % (prefix, C.LIGHT_MUSIC_STREAM_CONTROL[style])
-        link = self.link
-        # A strip already playing its FX by its last report gets no
-        # `power/on 1` (it would reset the brightness). The report, not the
-        # snapshot: a fresh session's snapshot is this same report, and a
-        # crash session's or a retry's can be stale — a strip turned off since
-        # would stay dark. Not known ⇒ the power path.
-        writes = start_writes(style, strip_playing(self.led.get(target, {})))
+        # Check again at the real write entry point: the socket can vanish
+        # while opening the microphone or before its first usable frame.
+        stream_control = C.LIGHT_MUSIC_STREAM_CONTROL[style]
+        power_on = not strip_playing(self.led.get(target, {}))
+        effect = C.LIGHT_MUSIC_FX[style]
+        self._lm_private_failed.clear()
+        self._lm_switch_attempted.clear()
 
         def switch_strip() -> None:
-            for control, payload in writes:
-                link.publish_command("%scontrols/%s/on" % (prefix, control), payload)
+            if not self._private_led_ready(target):
+                self._lm_private_failed.set()
+                return
+            begin = getattr(self.link, "begin_private_led", None)
+            if begin is None:
+                self._lm_private_failed.set()
+                return
+            self._lm_switch_attempted.set()  # a lost receipt can hide an accepted start
+            if not begin(target, effect, power_on):
+                self._lm_private_failed.set()
 
-        self.sink = Sink(style, self.conf.light_music_rate_hz,
-                         lambda value: link.publish_command(topic, value), prelude=switch_strip)
+        def stream_write(value: str) -> None:
+            if not self._lm_private_failed.is_set() and not self._led_write(
+                target, stream_control, value,
+            ):
+                self._lm_private_failed.set()
+
+        self.sink = Sink(style, self.conf.light_music_rate_hz, stream_write, prelude=switch_strip)
         self.stream.attach(self.sink)
         self.mic, self.mic_device = C.MIC_PRESENT, device
         self.put("mic", self.mic)
@@ -873,66 +1007,79 @@ class Daemon:
         on the reader thread finishes and nothing more is published), then
         write the strip back from the session snapshot when this run switched
         it, then end the stream unless a clip is still written from it.
-        `end`: the session is over — its file goes once the restore landed."""
+        `end`: request one restore attempt; uncertain delivery keeps its log."""
         sink, self.sink = self.sink, None
         if sink is not None:
             if self.stream is not None:
                 self.stream.detach(sink)
             sink.close()
-            if sink.switched and self.lm_session is not None:
+            if self._lm_switch_attempted.is_set() and self.lm_session is not None:
                 self.lm_session["switched"] = True
         if not isinstance(self.capture, StreamClip):
             self._end_stream()
         if end:
             self._end_session()
-        elif restore and sink is not None and sink.switched:
+        elif restore and sink is not None and self._lm_switch_attempted.is_set():
             self._restore_strip()
-        self._lm_set(state, detail)
+        if self._recovery_held():
+            self._report_recovery_hold()
+        else:
+            self._lm_set(state, detail)
 
     def _restore_strip(self) -> bool:
-        """The session snapshot back onto the session's own strip; True when
-        every write was handed to an online strip."""
-        if self.lm_session is None:
-            return True
-        target = self.lm_session["target"]
-        if not self._led_online(target):
+        """Try the pending restore once; returns only whether all commands queued."""
+        if self.lm_session is None or self._recovery_held():
             return False
-        ok = True
-        writes = restore_writes(self.lm_style, self.lm_session["snapshot"])
+        target = self.lm_session["target"]
+        if not self._led_online(target) or not self._private_led_ready(target):
+            return False  # no attempt was made; can still wait for readiness
+        snapshot = self.lm_session["snapshot"]
+        if not all(_led_value(k, snapshot.get(k, "")) for k in C.LED_SNAPSHOT_REQUIRED):
+            self._lm_recovery_problem = True
+            return False
+        writes = restore_writes(self.lm_style, snapshot)
+        # Seal the old snapshot before ANY queue operation. A crash before
+        # the first send and a crash after a send are indistinguishable after
+        # reboot; the attempt may need manual readback, never blind replay.
+        self.lm_session["recovery_phase"] = _RECOVERY_INSPECTION
+        self.lm_session["recovery_attempt_at"] = int(self.clock())
+        if not self._save_session(sync_directory=True):
+            self._lm_recovery_problem = True
+            return False
         for control, payload in writes:
-            ok = self._led_write(target, control, payload) and ok
-        if ok:
-            # What the strip holds now is what was just written — not the
-            # bridge's retained state, which can still carry the session's own
-            # values. Each key stays PENDING until the bridge echoes exactly
-            # it (a report published before the bridge processed the restore
-            # is ignored); a failed write or no echo within LED_CONFIRM_S makes
-            # it unknown. No session snapshots a pending or unknown key.
-            deadline = time.monotonic() + C.LED_CONFIRM_S
-            self.led.setdefault(target, {}).update(dict(writes))
-            pending = self.led_pending.setdefault(target, {})
-            for control, payload in writes:
-                pending[control] = (payload, deadline)
-                self.led_unknown.setdefault(target, set()).discard(control)
-        return ok
+            if not self._led_write(target, control, payload):
+                return False
+            self.led_pending.setdefault(target, {})[control] = (
+                payload, time.monotonic() + C.LED_CONFIRM_S,
+            )
+            self.led_unknown.setdefault(target, set()).discard(control)
+        return True
 
     def _end_session(self) -> None:
-        """Restore (only if the strip was ever switched), then forget the
-        session; a restore that could not land keeps the file for later."""
-        if self.lm_session is None:
+        """Drop only a provably unused snapshot. An attempt always needs inspection."""
+        if self.lm_session is None or self._recovery_held():
             return
-        if self.lm_session.get("switched") and not self._restore_strip():
+        if self.lm_session.get("switched"):
+            self._restore_strip()
             return
         self.lm_session = None
         self._delete_session()
         if self.link is not None:
             self.link.set_extra_topics(self._light_topics())
 
-    def _save_session(self) -> bool:
+    def _save_session(self, *, sync_directory: bool = False) -> bool:
         try:
             atomic_write(self.light_session_file,
                          json.dumps(self.lm_session, ensure_ascii=False, sort_keys=True) + "\n",
                          mode=0o640)
+            if sync_directory:
+                # The generic helper is best-effort on directory fsync. Here
+                # we must not enqueue unless the marker survived both steps.
+                fd = open_dir(os.path.dirname(self.light_session_file) or ".")
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
             return True
         except OSError as exc:
             log.error("light-music session not saved: %s", exc)
@@ -947,29 +1094,46 @@ class Daemon:
             log.error("light-music session file not removed: %s", exc)
 
     def _load_session(self) -> None:
-        """A session file left by a crash: its strip is restored as soon as
-        it is online (_led_online — never sooner)."""
+        """Resume only a known, pre-attempt snapshot; hold older/unknown files."""
         try:
-            fd = os.open(self.light_session_file,
-                         os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+            fd = os.open(self.light_session_file, os.O_RDONLY
+                         | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+                         | getattr(os, "O_NONBLOCK", 0))
+        except FileNotFoundError:
+            return
         except OSError:
+            self._lm_recovery_problem = True
+            log.warning("light-music session unreadable; file kept for inspection")
             return
         try:
             with os.fdopen(fd, encoding="utf-8") as fh:
-                data = json.loads(fh.read(8192))
+                info = os.fstat(fh.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > 8192:
+                    raise ValueError("invalid light-music journal type or size")
+                body = fh.read(8193)
+                if len(body) > 8192:
+                    raise ValueError("invalid light-music journal size")
+                data = json.loads(body)
         except (OSError, ValueError):
             data = None
         target = data.get("target") if isinstance(data, dict) else None
         snapshot = data.get("snapshot") if isinstance(data, dict) else None
         if not (isinstance(target, str) and conf_mod.valid_light_target(target)
                 and isinstance(snapshot, dict)):
-            log.warning("light-music session file unusable — removed")
-            self._delete_session()
+            self._lm_recovery_problem = True
+            log.warning("light-music session invalid; file kept for inspection")
             return
-        snapshot = {c: snapshot[c] for c in C.LED_SNAPSHOT_CONTROLS
-                    if isinstance(snapshot.get(c), str) and len(snapshot[c]) <= 32}
-        self.lm_session = {"target": target, "snapshot": snapshot, "switched": True}
-        self.event("light_music", status=C.LM_OFF, detail="restoring %s after a restart" % target)
+        snapshot = {
+            c: snapshot[c] for c in C.LED_SNAPSHOT_CONTROLS
+            if isinstance(snapshot.get(c), str) and len(snapshot[c]) <= 32
+            and _led_value(c, snapshot[c])
+        }
+        self.lm_session = {**data, "target": target, "snapshot": snapshot, "switched": True}
+        if self._recovery_held():
+            log.warning("light-music journal outcome unknown for %s; no replay", target)
+        else:
+            self.event("light_music", status=C.LM_OFF,
+                       detail="pending LED recovery for %s" % target)
 
     def _end_stream(self) -> None:
         stream, self.stream = self.stream, None
@@ -1036,6 +1200,8 @@ class Daemon:
         """Parse warnings (conf.warnings stays parse-only: it feeds
         comparable()) plus the runtime gain warning, ≤ 10 in all."""
         extra = [self.gain_warning] if self.gain_warning else []
+        if self._recovery_held():
+            extra.append(_RECOVERY_MSG)
         return list(self.conf.warnings)[:10 - len(extra)] + extra
 
     def _gain_target(self, card: Optional[alsa.Card]) -> Optional[tuple]:
@@ -1207,7 +1373,10 @@ class Daemon:
         self.link.put(mqttio.META_ERROR_TOPIC, "")
         self.put("record", 0)
         # Never on at boot: light music starts only on a command.
-        self.lm_state = C.LM_OFF if self.conf.light_music_target else C.LM_DISABLED
+        self.lm_state = C.LM_OFF if self._private_led_configured(
+            self.conf.light_music_target) else C.LM_DISABLED
+        self.lm_detail = ("private LED transport is not configured"
+                          if self.conf.light_music_target and self.lm_state == C.LM_DISABLED else "")
         self._load_session()
         self.put(C.CMD_LIGHT_MUSIC, 0)
         self.put("light_music_state", self.lm_state)

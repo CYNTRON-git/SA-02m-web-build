@@ -8,7 +8,7 @@ import stat
 import tempfile
 
 from ..common.config_store import file_fingerprint, file_revision
-from .bridge_roster import PRODUCER, FamilyEvidence, MAX_BYTES, admitted_families, merge_families, parse_yaml, read_regular, yaml_devices
+from .bridge_roster import PRODUCER, FAMILY_GUARD_REVISION, FamilyEvidence, MAX_BYTES, admitted_families, merge_families, parse_yaml, read_regular, yaml_devices
 
 SOURCE = "/etc/sa02m-modbus-mqtt.yaml"
 INDEX = "/run/sa02m-homekit-families/devices.json"
@@ -16,7 +16,7 @@ INDEX = "/run/sa02m-homekit-families/devices.json"
 
 def _index_revision(st):
     # Readers must not authorize from a pre-validation writer's partial roster.
-    return [5, *file_revision(st), *(file_fingerprint(PRODUCER) or ())]
+    return [FAMILY_GUARD_REVISION, *file_revision(st), *(file_fingerprint(PRODUCER) or ())]
 
 
 def write_index(source, destination):

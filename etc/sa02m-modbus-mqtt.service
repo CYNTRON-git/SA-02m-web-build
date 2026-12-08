@@ -1,6 +1,8 @@
 [Unit]
 Description=SA-02m Modbus to MQTT bridge
-After=mosquitto.service network.target
+# The installer enables the UART coordinator separately. Wait for READY=1
+# at normal boot without pulling it in on a deliberately TCP-only setup.
+After=mosquitto.service network.target sa02m-port-coordinator.service
 Wants=mosquitto.service
 
 [Service]

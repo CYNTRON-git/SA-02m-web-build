@@ -219,12 +219,13 @@ def write_bridge_roster(devices_cfg: list, pub: MQTTPublisher,
         log.debug("bridge roster write: %s", e)
 
 
-def prepare_poller_registration(devices_cfg, publisher=None):
+def prepare_poller_registration(devices_cfg, publisher=None, *, reserved_ids=()):
     """Producer-owned, bus-free registration capability for family readers."""
-    return bridge_admission.prepare_devices(devices_cfg, bridge_bus, publisher, POLLER_CLASSES.__getitem__)
+    return bridge_admission.prepare_devices(devices_cfg, bridge_bus, publisher,
+                                            POLLER_CLASSES.__getitem__, reserved_ids=reserved_ids)
 
 
-def compose_pollers(devices_cfg: list, pub: MQTTPublisher):
+def compose_pollers(devices_cfg: list, pub: MQTTPublisher, *, reserved_ids=()):
     """Build the pollers and group them by bus: `(by_bus, fmb_ports, refused)`.
 
     by_bus: {bus key: [poller, …]} in config order — `port:baud` for RS-485
@@ -236,7 +237,7 @@ def compose_pollers(devices_cfg: list, pub: MQTTPublisher):
     The bridge loader is where an invalid TCP entry is refused: the YAML is
     www-data-writable, so the CGI's save-time check is not the authority.
     """
-    prepared, refused = prepare_poller_registration(devices_cfg, pub)
+    prepared, refused = prepare_poller_registration(devices_cfg, pub, reserved_ids=reserved_ids)
     for r in refused:
         log.error("device %s refused: %s", r["id"], r["reason"])
 
@@ -325,7 +326,17 @@ def main() -> None:
     mqtt_cfg    = cfg.get("mqtt", {})
     devices_cfg = cfg.get("devices") or []
 
+    # Avoid announcing availability under another local publisher's MQTT ID.
+    # Read the same board identity telemetry uses, not the serial address.
+    from bridge_meta import valid_device_id
+    from sa02m_telemetry import get_device_id as get_telemetry_device_id
+    reserved = bridge_admission.LOCAL_SERVICE_IDS | {get_telemetry_device_id()}
+    bridge_id = mqtt_cfg.get("bridge_device_id", bridge_admission.DEFAULT_BRIDGE_ID)
+    if not valid_device_id(bridge_id) or str(bridge_id) in reserved:
+        raise ValueError("MQTT bridge_device_id invalid or already reserved by another local publisher")
     pub = MQTTPublisher(mqtt_cfg)
+    by_port, fmb_ports, _ = compose_pollers(devices_cfg, pub, reserved_ids=reserved)
+    roster_devices = bridge_roster.project(p for group in by_port.values() for p in group)
     pub.connect()
     time.sleep(0.5)
     sd_notify("READY=1")
@@ -336,9 +347,6 @@ def main() -> None:
         t = threading.Thread(target=watchdog_thread,
                              args=((wdg_usec / 1_000_000) / 2,), daemon=True)
         t.start()
-
-    by_port, fmb_ports, _ = compose_pollers(devices_cfg, pub)
-    roster_devices = bridge_roster.project(p for group in by_port.values() for p in group)
 
     # One thread per port — EVENTS+POLLING interleaved (wb-mqtt-serial).
     for port_key, pollers in by_port.items():

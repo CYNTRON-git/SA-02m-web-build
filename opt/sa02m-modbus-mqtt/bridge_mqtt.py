@@ -22,6 +22,7 @@ from pathlib import Path
 import paho.mqtt.client as mqtt
 
 from bridge_meta import DEVICE_BASE, control_meta_blob, device_meta_blob, live_cache_filename, valid_control_id, valid_device_id
+from bridge_mqtt_session import PublicationSession, publication_metadata
 
 log = logging.getLogger("bridge")
 
@@ -202,9 +203,9 @@ class DeviceLiveCache:
         except (OSError, ValueError) as e:
             log.debug("live cache %s: %s", device_id, e)
 
-# ── WB conventions: precision per units ───────────────────────────────────────
-# /devices/.../controls/.../meta/precision (number of decimal places to display)
-# Source: https://github.com/wirenboard/conventions
+# ── Default display digits per units ──────────────────────────────────────────
+# Internal historical formatting policy; WB meta/precision is a step, not
+# the number of decimal places. Keep existing decimal formatting independent.
 _PRECISION_BY_UNITS: dict[str, str] = {
     "°C":    "1",  "°F":    "1",
     "V":     "3",  "kV":    "3",  "mV": "1",
@@ -224,8 +225,16 @@ _PRECISION_BY_UNITS: dict[str, str] = {
 }
 
 def _ctrl_precision(units: str) -> str | None:
-    """Return WB precision meta value for given units string, or None."""
+    """Return the number of internal display digits, or None."""
     return _PRECISION_BY_UNITS.get(units)
+
+
+def _wb_precision_step(units: str) -> str | None:
+    digits = _ctrl_precision(units)
+    if digits is None:
+        return None
+    places = int(digits)
+    return "1" if places == 0 else "0." + "0" * (places - 1) + "1"
 
 
 # ── WB conventions: bilingual title helper ────────────────────────────────────
@@ -256,6 +265,8 @@ class MQTTPublisher:
         state and online/total device counters for monitoring.
     """
 
+    _session = None
+
     def __init__(self, cfg: dict):
         self._broker = cfg.get("broker", "127.0.0.1")
         self._port   = int(cfg.get("port", 1883))
@@ -267,6 +278,9 @@ class MQTTPublisher:
         self._bridge_id = cfg.get("bridge_device_id", "sa02m-bridge")
         self._username = cfg.get("username") or None
         self._password = cfg.get("password") or None
+        self._session = None
+        self._ack_timeout = float(cfg.get("mqtt_ack_timeout_s", 3))
+        self._command_ttl = float(cfg.get("mqtt_command_ttl_s", 3))
         self._lock   = threading.Lock()
         # D2 аудита (PublishSomeUnchanged wb-mqtt-serial): control публикуется
         # при изменении значения или раз в max_unchanged_interval; в live-кэш
@@ -349,34 +363,52 @@ class MQTTPublisher:
             log.warning("MQTT unexpected disconnect: %s — reconnecting", rc)
 
     def connect(self) -> None:
-        while True:
-            try:
-                self._client.connect(self._broker, self._port, keepalive=60)
-                self._client.loop_start()
-                # Wait up to 5s for connection
-                for _ in range(50):
-                    if self._connected:
-                        return
-                    time.sleep(0.1)
-                return
-            except Exception as e:
-                log.error("MQTT connect error: %s — retry in %ds", e, self._reconnect_delay)
-                time.sleep(self._reconnect_delay)
+        if self._session is not None:
+            return
+        if not hasattr(mqtt, "CallbackAPIVersion"):
+            raise RuntimeError("verified MQTT state recovery requires paho-mqtt 2.x and MQTT 5")
+        if self._qos != 1:
+            log.warning("MQTT recovery uses QoS 1 for broker-confirmed publication (configured QoS=%s)", self._qos)
+        session = PublicationSession(
+            host=self._broker, port=self._port, client_id=self._client_id,
+            bridge_id=self._bridge_id, availability=self._availability, retain=self._retain,
+            username=self._username, password=self._password,
+            retry_delay=self._reconnect_delay, ack_timeout=self._ack_timeout,
+            command_ttl=self._command_ttl, unchanged_interval=self._unchanged_republish_s)
+        self._session = session
+        with self._lock:
+            for did in self._device_online:
+                session.register_device(did)
+            for topic, cb in self._subscriptions.items():
+                session.subscribe(topic, cb)
+        session.start()
+        # A temporarily unavailable broker must not stop physical polling,
+        # nor must it cause the old client's outbound queue to be reused.
+        session.connected.wait(2)
 
     def pub(self, topic: str, payload: str, retain: bool | None = None) -> None:
         r = self._retain if retain is None else retain
+        if self._session is not None:
+            self._session.set_static(topic, payload, r)
+            return
         try:
             self._client.publish(topic, payload, qos=self._qos, retain=r)
         except Exception as e:
             log.debug("MQTT publish %s: %s", topic, e)
 
     def pub_meta(self, device_id: str, key: str, value: str) -> None:
-        self.pub(f"{DEVICE_BASE}/{device_id}/meta/{key}", value, retain=True)
-        self._publish_device_meta_blob(device_id, key, value)
+        with self._lock, publication_metadata(self) as accepted:
+            if not accepted:
+                return
+            self.pub(f"{DEVICE_BASE}/{device_id}/meta/{key}", value, retain=True)
+            self._publish_device_meta_blob(device_id, key, value)
 
     def pub_control(self, device_id: str, name: str, value: str,
                     force: bool = False) -> None:
         DeviceLiveCache.set_control(device_id, name, value)
+        if self._session is not None:
+            self._session.observe_value(device_id, name, value, self._retain, force=force)
+            return
         if self._unchanged_republish_s > 0 and not force:
             key = (device_id, name)
             now = time.monotonic()
@@ -393,24 +425,28 @@ class MQTTPublisher:
 
     def pub_control_meta(self, device_id: str, name: str,
                          key: str, value: str) -> None:
-        self.pub(f"{DEVICE_BASE}/{device_id}/controls/{name}/meta/{key}",
-                 value, retain=True)
-        self._publish_control_meta_blob(device_id, name, key, value)
+        with self._lock, publication_metadata(self) as accepted:
+            if not accepted:
+                return
+            if self._session is not None:
+                self._session.register_control(device_id, name)
+            self.pub(f"{DEVICE_BASE}/{device_id}/controls/{name}/meta/{key}",
+                     value, retain=True)
+            self._publish_control_meta_blob(device_id, name, key, value)
 
     def _publish_control_meta_blob(self, device_id: str, name: str,
                                    key: str, value: str) -> None:
         """Additively publish the WB control /meta JSON blob alongside the
         /meta/<key> subtopics — assembled from the same accumulated values,
-        deduped, retained (matching the subtopic retain flag)."""
+        deduped, retained. Caller holds the publication lock."""
         topic_key = (device_id, name)
-        with self._lock:
-            meta = self._ctrl_meta.setdefault(topic_key, {})
-            meta[key] = value
-            blob = _json.dumps(control_meta_blob(meta),
-                               ensure_ascii=False, sort_keys=True)
-            if self._ctrl_meta_pub.get(topic_key) == blob:
-                return
-            self._ctrl_meta_pub[topic_key] = blob
+        meta = self._ctrl_meta.setdefault(topic_key, {})
+        meta[key] = value
+        blob = _json.dumps(control_meta_blob(meta),
+                           ensure_ascii=False, sort_keys=True)
+        if self._ctrl_meta_pub.get(topic_key) == blob:
+            return
+        self._ctrl_meta_pub[topic_key] = blob
         self.pub(f"{DEVICE_BASE}/{device_id}/controls/{name}/meta",
                  blob, retain=True)
 
@@ -418,17 +454,16 @@ class MQTTPublisher:
                                   key: str, value: str) -> None:
         """Additively publish the WB device /meta JSON blob ({driver,title})
         alongside the /meta/<key> subtopics — same accumulated values, deduped,
-        retained. Keeps the existing /meta/name and /meta/driver subtopics."""
-        with self._lock:
-            meta = self._dev_meta.setdefault(device_id, {})
-            meta[key] = value
-            blob_obj = device_meta_blob(meta)
-            if not blob_obj:            # no driver/name yet — nothing to publish
-                return
-            blob = _json.dumps(blob_obj, ensure_ascii=False, sort_keys=True)
-            if self._dev_meta_pub.get(device_id) == blob:
-                return
-            self._dev_meta_pub[device_id] = blob
+        retained. Caller holds the publication lock."""
+        meta = self._dev_meta.setdefault(device_id, {})
+        meta[key] = value
+        blob_obj = device_meta_blob(meta)
+        if not blob_obj:            # no driver/name yet — nothing to publish
+            return
+        blob = _json.dumps(blob_obj, ensure_ascii=False, sort_keys=True)
+        if self._dev_meta_pub.get(device_id) == blob:
+            return
+        self._dev_meta_pub[device_id] = blob
         self.pub(f"{DEVICE_BASE}/{device_id}/meta", blob, retain=True)
 
     def pub_control_units(self, device_id: str, name: str, units: str) -> None:
@@ -436,12 +471,16 @@ class MQTTPublisher:
         if units:
             DeviceLiveCache.set_unit(device_id, name, units)
             self.pub_control_meta(device_id, name, "units", units)
-            prec = _ctrl_precision(units)
+            prec = _wb_precision_step(units)
             if prec is not None:
                 self.pub_control_meta(device_id, name, "precision", prec)
 
     def pub_error(self, device_id: str, name: str, error: str) -> None:
         err = error if error else ""
+        if self._session is not None:
+            self._session.observe_error(device_id, name, err)
+            DeviceLiveCache.set_error(device_id, name, err)
+            return
         key = (device_id, name)
         with self._lock:
             prev = self._ctrl_errors.get(key)
@@ -466,6 +505,10 @@ class MQTTPublisher:
         (every healthy poll calls it). Called once per poller after setup();
         a control this process already flagged keeps its error."""
         for name in names:
+            if self._session is not None:
+                # Metadata during setup is not a successful hardware read.
+                self._session.register_control(device_id, name)
+                continue
             key = (device_id, name)
             with self._lock:
                 if key in self._ctrl_errors:
@@ -477,6 +520,9 @@ class MQTTPublisher:
 
     def pub_device_error(self, device_id: str, error: str) -> None:
         """Device-level error flag (wb-mqtt-serial: whole device offline = "r")."""
+        if self._session is not None:
+            self._session.observe_device(device_id, not error)
+            return
         self.pub(f"{DEVICE_BASE}/{device_id}/meta/error", error, retain=True)
 
     # --- Availability registry -------------------------------------------------
@@ -498,6 +544,8 @@ class MQTTPublisher:
         # as offline.
         with self._lock:
             self._device_online.setdefault(device_id, None)
+        if self._session is not None:
+            self._session.register_device(device_id)
 
     def device_online(self, device_id: str, online: bool) -> None:
         """Update one device's online state; refresh bridge counters on change.
@@ -509,9 +557,14 @@ class MQTTPublisher:
         if not online:
             with self._lock:
                 self._poll_errors += 1
-        if changed and self._availability:
+        if self._availability and (changed or self._session is not None):
             self.pub_device_error(device_id, "" if online else "r")
+        if changed and self._availability:
             self._publish_bridge_status(online=True)
+
+    def refresh_observed_device(self, device_id):
+        if self._session is not None:
+            self._session.observe_device(device_id, True)
 
     def device_online_snapshot(self, *, include_unknown=False) -> dict:
         """Preserve unconfirmed registrations for readers that understand tri-state."""
@@ -537,18 +590,25 @@ class MQTTPublisher:
             total = len(self._device_online)
             up = sum(1 for v in self._device_online.values() if v is True)  # unknown = offline
             errors = self._poll_errors
-        self.pub(f"{DEVICE_BASE}/{self._bridge_id}/controls/connection",
-                 "1" if online else "0", retain=True)
+        if self._session is None:
+            self.pub(f"{DEVICE_BASE}/{self._bridge_id}/controls/connection",
+                     "1" if online else "0", retain=True)
         self.pub_control(self._bridge_id, "devices_total", str(total))
         self.pub_control(self._bridge_id, "devices_online", str(up))
         self.pub_control(self._bridge_id, "poll_errors", str(errors))
-        self.pub_device_error(self._bridge_id, "" if online else "r")
+        if self._session is None:
+            self.pub_device_error(self._bridge_id, "" if online else "r")
 
     def announce_bridge(self) -> None:
         self._publish_bridge_status(online=True)
+        if self._session is not None:
+            self._session.announce()
 
     def shutdown(self, device_ids: list[str]) -> None:
         """Graceful offline: mark bridge + all devices offline, then disconnect."""
+        if self._session is not None:
+            self._session.close()
+            return
         if self._availability:
             for did in device_ids:
                 self.pub_device_error(did, "r")
@@ -565,6 +625,10 @@ class MQTTPublisher:
             log.warning("Skipping unsafe MQTT writeback address: device %r, control %r", device_id, name)
             return
         topic = f"{DEVICE_BASE}/{device_id}/controls/{name}/on"
-        self._subscriptions[topic] = callback
+        with self._lock:
+            self._subscriptions[topic] = callback
+        if self._session is not None:
+            self._session.subscribe(topic, callback)
+            return
         self._client.subscribe(topic, qos=1)
         self._client.message_callback_add(topic, callback)

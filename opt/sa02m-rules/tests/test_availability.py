@@ -42,6 +42,9 @@ class _Client:
         self.rc = rc
         self.on_connect = None
         self.on_message = None
+        self.on_subscribe = None
+        self.next_mid = 0
+        self.deny = False
 
     def will_set(self, topic, payload=None, qos=0, retain=False):
         self.calls.append(("will_set", topic, payload, qos, retain))
@@ -54,12 +57,16 @@ class _Client:
         # The CONNACK is read by the network thread once the loop runs.
         if self.on_connect is not None:
             self.on_connect(self, None, {}, self.rc)
+        for mid in range(1, self.next_mid + 1):
+            self.on_subscribe(self, None, mid, [128 if self.deny and mid == self.next_mid else 1])
 
     def loop_stop(self):
         self.calls.append(("loop_stop",))
 
     def subscribe(self, topic, qos=0):
         self.calls.append(("subscribe", topic, qos))
+        self.next_mid += 1
+        return 0, self.next_mid
 
     def publish(self, topic, payload=None, qos=0, retain=False):
         self.calls.append(("publish", topic, payload, qos, retain))
@@ -139,6 +146,32 @@ class MainWiringTests(_MainHarness):
         # Before the network loop stops: after it, nothing leaves the board.
         self.assertLess(client.calls.index(client.flags()[-1]),
                         client.calls.index(("loop_stop",)))
+
+    def test_denied_command_subscription_never_admits_startup_or_a_command(self):
+        with mock.patch.object(rules_service.RulesApp, "boot") as boot:
+            client = _Client()
+            client.deny = True
+            self.run_main(client)
+        boot.assert_not_called()
+        self.assertNotIn("", [call[2] for call in client.flags()])
+
+    def test_old_input_generation_does_not_reach_a_new_run(self):
+        link = rules_service.CommandEpoch(sender=lambda *_a, **_k: None)
+        client = _Client()
+        app = rules_service.RulesApp(client, self.path, command_epoch=link)
+        link.on_connect(client, None, {}, 0)
+        for mid in list(link.pending):
+            link.on_subscribe(client, None, mid, [1])
+        msg = types.SimpleNamespace(topic="/devices/sa02m-rules-fake/controls/run/on",
+                                    payload=b"1", retain=False)
+        app.on_message(client, None, msg)
+        link.on_disconnect()
+        link.on_connect(client, None, {}, 0)
+        for mid in list(link.pending):
+            link.on_subscribe(client, None, mid, [1])
+        with mock.patch.object(app, "_apply_message") as applied:
+            app._drain_inbox()
+        applied.assert_not_called()
 
     def test_a_refused_connack_never_marks_online(self):
         client = self.run_main(_Client(rc=5))

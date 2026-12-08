@@ -194,6 +194,7 @@ class _FakeClient:
 
     def publish(self, topic, payload, qos=0, retain=False):
         self.published.append((topic, payload, retain))
+        return 0
 
 
 class ReKeyingTrap(unittest.TestCase):

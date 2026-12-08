@@ -10,6 +10,7 @@ import uuid
 
 from ..client.device_registry import action_instance
 from ..common import constants as C
+from .dali_zones import zone_id
 from .contract import (APIError, API_VERSION, MAX_REQUEST, MAX_RESPONSE, command_hash,
                        encoded, identifier, validate_command, validate_request)
 
@@ -18,7 +19,7 @@ log = logging.getLogger("sa02m-home.dispatcher")
 
 class Dispatcher:
     def __init__(self, controller_id, registry, publisher, ledger, adapter, *,
-                 clock=time.time, monotonic=time.monotonic):
+                 clock=time.time, monotonic=time.monotonic, dali_zones=None):
         self.controller_id, self.registry = controller_id, registry
         self.publisher, self.ledger, self.adapter = publisher, ledger, adapter
         self.clock, self.monotonic = clock, monotonic
@@ -26,6 +27,8 @@ class Dispatcher:
         self.leases, self.observations, self.pending, self.rule_pending = {}, {}, {}, {}
         self.lock = threading.RLock()
         self.broker_available = lambda: True
+        self.dali_zones = dali_zones
+        self.dali_lease_epochs = {}
 
     def topics(self):
         topics = set(self.registry.subscribe_topics())
@@ -105,10 +108,14 @@ class Dispatcher:
                 raise APIError(400, "unexpected_body")
             now = self.monotonic()
             self.leases = {k: v for k, v in self.leases.items() if v > now}
+            self.dali_lease_epochs = {k:v for k,v in self.dali_lease_epochs.items() if k in self.leases}
             if len(self.leases) >= 256:
                 raise APIError(429, "lease_limit")
             lid = str(uuid.uuid4())
             self.leases[lid] = now + 60
+            if self.dali_zones is not None:
+                self.dali_zones.snapshot()
+                self.dali_lease_epochs[lid] = self.dali_zones.tokens.copy()
             return 200, self.envelope(lease={"lease_id": lid, "boot_id": self.boot_id, "expires_in_s": 60})
         if method == "POST":
             return self.command(validate_command(body))
@@ -153,7 +160,8 @@ class Dispatcher:
         queried = {d["id"]: d for d in self.registry.query_devices()}
         raw = {did: (dev, caps, props) for did, dev, caps, props in self.registry.catalogue_items()}
         devices = self.registry.discovery_devices(profile=C.PROFILE_CLOUD)
-        if len(devices) > 512 or sum(len(d["capabilities"]) + len(d["properties"]) for d in devices) > 2048:
+        zones = self.dali_zones.snapshot() if self.dali_zones is not None else []
+        if len(devices) + len(zones) > 512 or sum(len(d["capabilities"]) + len(d["properties"]) for d in devices + zones) > 2048:
             raise APIError(413, "catalog_too_large")
         # Request-local derivation: O(observations), reused for all capabilities.
         producers = self._latest_producer_observations()
@@ -187,13 +195,20 @@ class Dispatcher:
                             item["availability"] = {"can_control": False, "reason": "device_unreachable"}
                         item["can_control"] = item["availability"]["can_control"]
             device["room_id"] = dev.get("room_id")
+        catalog_revision = self.adapter.revision()
+        overlay = {}
+        if self.dali_zones is not None and zones:
+            zones = [zone for zone in zones if zone["id"] not in raw]
+            devices.extend(zones)
+            if zones:
+                overlay["dali_zone_revision"] = self.dali_zones.revision(catalog_revision, zones)
         scenes = self.adapter.scenarios()
         return self.envelope(home={"id": self.controller_id, "name": "SA-02m"}, devices=devices,
             rooms=self.registry.listed_rooms(), groups=self.registry.listed_groups(),
             scenarios=(scenes or {}).get("scenarios", []), online=bool(self.broker_available()), linked=True,
             cloud_linked=self.adapter.cloud_linked() if hasattr(self.adapter, "cloud_linked") else False,
-            catalog_revision=self.adapter.revision(), state_source="board_mqtt_cache",
-            generated_at=self.clock(), features=self.features())
+            catalog_revision=catalog_revision, state_source="board_mqtt_cache",
+            generated_at=self.clock(), features=self.features(), **overlay)
 
     def _command_source(self, body):
         cap = body['capability']
@@ -240,6 +255,20 @@ class Dispatcher:
             except Exception as exc:
                 log.error("home operation=configuration error_type=%s", type(exc).__name__)
                 row = self.ledger.update(cid, "outcome_unknown", error="configuration_interrupted")
+            return 202, self.envelope(receipt=row)
+        target_id = body["target"]["device_id"]
+        if self.dali_zones is not None and zone_id(target_id):
+            matching_native = any(dev_id == target_id for dev_id, *_ in self.registry.catalogue_items())
+            zone = next((row for row in self.dali_zones.snapshot() if row["id"] == target_id), None)
+            version = self.dali_lease_epochs.get(body["lease_id"],{}).get(target_id)
+            if (matching_native or not zone or not all(cap["can_control"] for cap in zone["capabilities"])
+                    or not version or version != self.dali_zones.tokens.get(target_id)):
+                row = self.ledger.update(cid, "rejected", error="dali_not_admitted")
+            else:
+                self.ledger.update(cid, "dispatch_started")
+                deadline = min(self.leases[body["lease_id"]], self.monotonic()+5)
+                status, fields = self.dali_zones.dispatch(body,version,deadline)
+                row = self.ledger.update(cid, status, **fields)
             return 202, self.envelope(receipt=row)
         cap = body["capability"]
         source = self._command_source(body)

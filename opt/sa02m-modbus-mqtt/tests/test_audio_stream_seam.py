@@ -1,15 +1,8 @@
 #!/usr/bin/env python3
-"""Light-music seam: the audio daemon and the LED bridge name the same topics.
+"""The private audio operations and the public LED controls stay distinct.
 
-The daemon (opt/sa02m-audio/sa02m_audio/constants.py) writes
-`<strip>/controls/<name>/on` for the stream sink of its style, the style's FX
-at start, and the remembered controls at stop; the bridge
-(opt/sa02m-modbus-mqtt/bridge_led.py) subscribes to its writable controls plus
-STREAM_CONTROLS and FX_AUX_CONTROL. Both sides hold their own copy of the
-names and nothing else ties them: renaming one side leaves each package's own
-suite green while every stream frame lands on a topic nobody serves
-(docs/contracts/led-mb2ws.md §4 «Поток светомузыки», docs/contracts/
-audio-recorder.md «Светомузыка»).
+Pin the audio style/restore tables to the bridge's public map and the private
+peer's exact control names; either side drifting breaks the composed path.
 
 The style → FX numbers are checked against the map the bridge packs FxAux 455
 with (sa02m_led.led_mb2ws): a `music_level` style must run an effect whose 455
@@ -36,16 +29,14 @@ from sa02m_led import led_mb2ws as lm  # noqa: E402
 AUDIO_DIR = Path(__file__).resolve().parents[2] / "sa02m-audio"
 sys.path.insert(0, str(AUDIO_DIR))
 from sa02m_audio import constants as C  # noqa: E402
-from sa02m_audio import lightshow  # noqa: E402
+from sa02m_audio import lightshow, mqttio  # noqa: E402
 
 # The 455 low-byte layouts that carry a 0..100 field `music_level` can fill.
 LEVEL_LAYOUTS = (lm.RGBW_FX_AUX_LOW_LEVEL, lm.RGBW_FX_AUX_LOW_PERCENT)
 
 
-def _bridge_subscribed():
-    """Every `<name>/on` the bridge acts on (LedPoller's subscribe set)."""
-    return (set(lc.writable_names()) | set(bridge_led.STREAM_CONTROLS)
-            | {bridge_led.FX_AUX_CONTROL})
+def _bridge_operations():
+    return set(lc.writable_names()) | bridge_led.audio_peer.CONTROL_NAMES
 
 
 class TestStreamControlNames(unittest.TestCase):
@@ -65,6 +56,8 @@ class TestStreamControlNames(unittest.TestCase):
     def test_fx_aux_restore_control_is_the_same_name(self):
         self.assertEqual(C.FX_AUX_CONTROL, "fx_aux")
         self.assertEqual(bridge_led.FX_AUX_CONTROL, C.FX_AUX_CONTROL)
+        self.assertEqual(bridge_led.audio_peer.CONTROL_NAMES, mqttio.PRIVATE_LED_CONTROLS)
+        self.assertFalse(bridge_led.audio_peer.CONTROL_NAMES & set(lc.writable_names()))
 
     def test_every_style_has_a_sink_and_an_fx(self):
         styles = set(C.LIGHT_MUSIC_STYLES)
@@ -107,10 +100,10 @@ class TestStyleEffects(unittest.TestCase):
 
 
 class TestSessionWritesLandOnBridgeTopics(unittest.TestCase):
-    """Start and restore writes go to controls the bridge subscribes to."""
+    """Start uses standard controls; restore also uses a private operation."""
 
     def test_start_writes(self):
-        subscribed = _bridge_subscribed()
+        subscribed = set(lc.writable_names())
         for style in C.LIGHT_MUSIC_STYLES:
             names = [name for name, _ in lightshow.start_writes(style)]
             self.assertTrue(names)
@@ -125,7 +118,7 @@ class TestSessionWritesLandOnBridgeTopics(unittest.TestCase):
         full = {name: "1" for name in snapshot}
         restored = {name for name, _ in lightshow.restore_writes(C.LM_STYLE_LEVEL, full)}
         self.assertEqual(restored, snapshot)
-        self.assertLessEqual(restored, _bridge_subscribed())
+        self.assertLessEqual(restored, _bridge_operations())
 
 
 if __name__ == "__main__":

@@ -14,6 +14,13 @@ _WORDS_BY_FORMAT = {
 }
 _SUPPORTED_REG_TYPES = ("coil", "discrete", "input", "holding")
 _BIT_REG_TYPES = ("coil", "discrete")        # 1 bit, format ignored
+_LOGICAL_TYPES = ("switch", "wo-switch", "pushbutton")
+_MUTATION_KEYS = frozenset({
+    "name", "id", "title", "reg_type", "address", "format", "word_order",
+    "scale", "offset", "type", "units", "readonly", "enabled", "write_address",
+    "write_reg_type", "min", "max", "enum", "enum_titles", "order", "group",
+    "hidden", "description", "on_value", "off_value", "error_value", "round_to",
+})
 
 # A bare template name: no path separators, no traversal, no absolute path.
 _TEMPLATE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -28,10 +35,15 @@ class TemplateChannel:
     """One decoded, supported channel flattened out of a template's channel list."""
 
     __slots__ = ("name", "title", "reg_type", "address", "fmt", "word_order",
-                 "scale", "offset", "wb_type", "units", "readonly", "words")
+                 "scale", "offset", "wb_type", "units", "readonly", "words",
+                 "write_address", "write_reg_type", "min_value", "max_value",
+                 "enum_values", "on_value", "off_value", "error_value", "round_to")
 
     def __init__(self, name, reg_type, address, fmt, word_order,
-                 scale, offset, wb_type, units, readonly, words, title=None):
+                 scale, offset, wb_type, units, readonly, words, title=None,
+                 *, write_address=None, write_reg_type=None, min_value=None,
+                 max_value=None, enum_values=None, on_value=None, off_value=None,
+                 error_value=None, round_to=None):
         self.name = name
         self.title = title or name
         self.reg_type = reg_type
@@ -44,11 +56,32 @@ class TemplateChannel:
         self.units = units
         self.readonly = readonly
         self.words = words
+        self.write_address = address if write_address is None else write_address
+        self.write_reg_type = reg_type if write_reg_type is None else write_reg_type
+        self.min_value = min_value
+        self.max_value = max_value
+        self.enum_values = enum_values
+        self.on_value = on_value
+        self.off_value = off_value
+        self.error_value = error_value
+        self.round_to = round_to
 
     @property
     def writable(self):
-        return not self.readonly and ((self.reg_type == "holding" and self.words == 1)
-                                      or self.reg_type == "coil")
+        # A separate write bank must have the same scalar shape as the read
+        # bank. We never guess conversion between coils and registers, or
+        # emit FC06 for an unsupported multiword setting.
+        return (not self.readonly and
+                ((self.write_reg_type == "holding" and self.fmt in ("u16", "s16"))
+                 or (self.write_reg_type == "coil" and self.fmt == "bit")))
+
+    @property
+    def logical(self):
+        return self.reg_type in _BIT_REG_TYPES or self.wb_type in _LOGICAL_TYPES
+
+    @property
+    def stateless(self):
+        return self.wb_type in ("pushbutton", "wo-switch")
 
 
 def resolve_template_path(name: str) -> Path:
@@ -94,13 +127,21 @@ def _flatten_channels(node, out: list, on_skip) -> None:
             on_skip(item.get("name", "?"), "sub-device")
             continue
         if "channels" in item and "reg_type" not in item:
+            if item.get("enabled", True) is False:
+                continue
+            if (item.get("enabled", True) is not True or
+                    item.keys() - {"name", "id", "title", "description", "order", "channels", "enabled"}):
+                on_skip(item.get("name", "?"), "conditional/invalid channel group")
+                continue
             _flatten_channels(item.get("channels"), out, on_skip)
             continue
         out.append(item)
 
 
 def _parse_channel(raw: dict, on_skip, device_id):
-    name = raw.get("name")
+    # WB uses the explicit stable MQTT id when supplied, with name as a
+    # legacy fallback / display title, never as a second write alias.
+    name = raw.get("id", raw.get("name"))
     # Disabled channels are a valid config choice — excluded silently.
     enabled = raw.get("enabled", True)
     if enabled is False:
@@ -121,8 +162,8 @@ def _parse_channel(raw: dict, on_skip, device_id):
     if "consists_of" in raw:
         on_skip(name, "consists_of composite")
         return None
-    if "condition" in raw:
-        on_skip(name, "condition expression")
+    if "condition" in raw or "fw" in raw or "unsupported_value" in raw:
+        on_skip(name, "condition/firmware/unsupported_value expression")
         return None
     if raw.get("byte_order"):
         on_skip(name, "byte_order in-register swap")
@@ -141,7 +182,7 @@ def _parse_channel(raw: dict, on_skip, device_id):
 
     wb_type = raw.get("type", "switch" if reg_type in _BIT_REG_TYPES else "value")
     units = raw.get("units", "")
-    title = raw.get("title", name)
+    title = raw.get("title", raw.get("name", name))
     if units is None:
         units = ""
     if title is None or title == "":
@@ -157,20 +198,14 @@ def _parse_channel(raw: dict, on_skip, device_id):
     if not isinstance(readonly, bool):
         on_skip(name, "non-boolean readonly")
         return None
-    if reg_type in _BIT_REG_TYPES:
-        # A bit channel carries no numeric format; default WB type 'switch'.
-        return TemplateChannel(
-            name=name, reg_type=reg_type, address=address, fmt="bit",
-            word_order="big_endian", scale=1, offset=0,
-            wb_type=wb_type, units=units,
-            readonly=readonly, words=1, title=title)
-
-    fmt = str(raw.get("format", "u16")).lower()
-    if fmt not in _WORDS_BY_FORMAT:
+    bit = reg_type in _BIT_REG_TYPES
+    fmt = "bit" if bit else str(raw.get("format", "u16")).lower()
+    if not bit and fmt not in _WORDS_BY_FORMAT:
         on_skip(name, f"format {fmt!r}")
         return None
 
-    if address + _WORDS_BY_FORMAT[fmt] > 65536:
+    words = 1 if bit else _WORDS_BY_FORMAT[fmt]
+    if address + words > 65536:
         on_skip(name, "register span outside the Modbus address space")
         return None
 
@@ -185,15 +220,86 @@ def _parse_channel(raw: dict, on_skip, device_id):
         field = "scale" if scale is None else "offset"
         on_skip(name, f"non-numeric or non-finite {field}")
         return None
-    if scale == 0 and not readonly and reg_type == 'holding' and _WORDS_BY_FORMAT[fmt] == 1:
+    if bit and (scale != 1 or offset != 0):
+        on_skip(name, "scale/offset on a bit channel")
+        return None
+    if scale == 0 and not readonly and raw.get("write_reg_type", reg_type) == "holding" and words == 1:
         on_skip(name, "zero scale for writable holding register")
         return None
+
+    width = 1 if bit else 16 * words
+    error_value = None
+    if "error_value" in raw:
+        try:
+            error_value = wire_value(raw["error_value"], width, allow_signed=fmt in ("s16", "s32"))
+        except ValueError:
+            on_skip(name, "invalid error_value for register width")
+            return None
+
+    fields = {k: _finite_number(raw[k]) if k in raw else None for k in ("min", "max", "round_to")}
+    lo, hi, step = (fields[k] for k in ("min", "max", "round_to"))
+    if (any(v is None and k in raw for k, v in fields.items()) or
+            (lo is not None and hi is not None and lo > hi) or
+            (step is not None and step <= 0)):
+        on_skip(name, "invalid min/max/round_to")
+        return None
+    enum_values = None
+    if "enum" in raw:
+        enum = raw["enum"]
+        if not isinstance(enum, list) or not enum or any(_finite_number(v) is None for v in enum):
+            on_skip(name, "unsupported nonnumeric or empty enum")
+            return None
+        enum_values = frozenset(_finite_number(v) for v in enum)
+
+    logical = bit or wb_type in _LOGICAL_TYPES
+    on_value, off_value = None, None
+    if logical:
+        try:
+            if ("on_value" in raw or "off_value" in raw) and (scale != 1 or offset != 0):
+                raise ValueError("ambiguous scaled logical mapping")
+            if scale == 1 and offset == 0:
+                on_value = wire_value(raw.get("on_value", 1), width, allow_signed=fmt in ("s16", "s32"))
+                off_value = wire_value(raw.get("off_value", 0), width, allow_signed=fmt in ("s16", "s32"))
+                if on_value == off_value:
+                    raise ValueError("logical levels are not distinct")
+        except ValueError:
+            on_skip(name, "invalid on_value/off_value")
+            return None
+    elif "on_value" in raw or "off_value" in raw:
+        on_skip(name, "on_value/off_value on a nonlogical channel")
+        return None
+
+    write_reg_type, write_address = reg_type, address
+    if not readonly:
+        try:
+            extras = raw.keys() - _MUTATION_KEYS
+            if extras:
+                raise ValueError("unsupported write field(s): " + ", ".join(sorted(extras)))
+            write_reg_type = raw.get("write_reg_type", reg_type)
+            write_address = register_address(raw.get("write_address", address))
+            if write_reg_type not in (("coil",) if bit else ("holding",)):
+                raise ValueError("write_reg_type must be an unambiguous coil or holding bank")
+            if logical and on_value is None:
+                raise ValueError("unsupported scale/offset on a logical write")
+            if logical and error_value in (on_value, off_value):
+                raise ValueError("logical command overlaps error_value")
+            if not logical and wb_type not in ("value", "range", "temperature", "rel_humidity"):
+                raise ValueError(f"unsupported MQTT type for numeric write: {wb_type}")
+        except ValueError as exc:
+            on_skip(name, str(exc) + " (read only)")
+            readonly = True
+    elif "write_address" in raw or "write_reg_type" in raw:
+        # Explicit local consent is still required: importing a WB template
+        # must not silently turn a previously read-only SA control writable.
+        on_skip(name, "write_address/write_reg_type without explicit readonly:false (read only)")
 
     return TemplateChannel(
         name=name, reg_type=reg_type, address=address, fmt=fmt,
         word_order=word_order, scale=scale, offset=offset,
         wb_type=wb_type, units=units, readonly=readonly,
-        words=_WORDS_BY_FORMAT[fmt], title=title)
+        words=words, title=title, write_address=write_address, write_reg_type=write_reg_type,
+        min_value=lo, max_value=hi, enum_values=enum_values, on_value=on_value,
+        off_value=off_value, error_value=error_value, round_to=step)
 
 
 def _finite_number(value):
@@ -220,6 +326,49 @@ def register_address(value):
     return address
 
 
+def wire_value(value, width, *, allow_signed=False):
+    """Parse an explicit integral scalar without float/bool coercion."""
+    if type(value) is not int:
+        if not isinstance(value, str):
+            raise ValueError("non-integer wire value")
+        val = value.strip()
+        if re.fullmatch(r"[+-]?[0-9]+", val):
+            value = int(val, 10)
+        elif re.fullmatch(r"0[xX][0-9a-fA-F]+", val):
+            value = int(val, 16)
+        else:
+            raise ValueError("non-integer wire value")
+    limit = 1 << width
+    if not (-(limit // 2) if allow_signed else 0) <= value < limit:
+        raise ValueError("wire value outside the register width")
+    return value & (limit - 1)
+
+
+def parse_setup(setup):
+    """Validate a whole sequence of typed initialization writes before I/O."""
+    if setup is None:
+        return []
+    if not isinstance(setup, list):
+        raise ValueError("setup is not an array")
+    writes = []
+    seen = set()
+    for entry in setup:
+        if (not isinstance(entry, dict) or
+                entry.keys() - {"title", "address", "value", "reg_type", "format", "description"}):
+            raise ValueError("unsupported setup entry")
+        bank = entry.get("reg_type", "holding")
+        fmt = entry.get("format", "u16")
+        if (bank, fmt) not in (("coil", "u16"), ("holding", "u16"), ("holding", "s16")):
+            raise ValueError("unsupported setup bank or format")
+        addr = register_address(entry.get("address"))
+        raw = wire_value(entry.get("value"), 1 if bank == "coil" else 16, allow_signed=fmt == "s16")
+        if (bank, addr) in seen:
+            raise ValueError("duplicate setup write target")
+        seen.add((bank, addr))
+        writes.append((bank, addr, raw))
+    return writes
+
+
 def parse_channels(device, on_skip, device_id="x"):
     raw = []
     _flatten_channels(device.get("channels"), raw, on_skip)
@@ -228,7 +377,10 @@ def parse_channels(device, on_skip, device_id="x"):
         channel = _parse_channel(row, on_skip, device_id)
         if channel is not None:
             channels.append(channel)
-    return channels
+    counts = Counter(ch.name for ch in channels)
+    for duplicate in sorted(name for name, count in counts.items() if count > 1):
+        on_skip(duplicate, "duplicate MQTT control ID (all conflicting channels refused)")
+    return [ch for ch in channels if counts[ch.name] == 1]
 
 
 def event_candidates(channels):
@@ -248,9 +400,15 @@ def channel_catalog(doc, device_id="x"):
     device = doc.get("device") if isinstance(doc, dict) else None
     if not isinstance(device, dict):
         return []
+    try:
+        parse_setup(device.get("setup"))
+    except ValueError:
+        setup_safe = False
+    else:
+        setup_safe = True
     rows = parse_channels(device, lambda name, reason: None, device_id)
     eligible = event_candidates(rows)
     return [{"name": ch.name, "title": ch.title, "type": ch.wb_type, "reg_type": ch.reg_type,
-             "units": ch.units, "readonly": not ch.writable, "fast_eligible": ch.name in eligible,
+             "units": ch.units, "readonly": not (setup_safe and ch.writable), "fast_eligible": ch.name in eligible,
              "max_device_id_bytes": max_device_id_bytes(ch.name)}
             for ch in rows]

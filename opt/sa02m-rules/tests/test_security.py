@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import types
 from unittest import mock
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -705,6 +706,7 @@ class ServicePubFenceTests(unittest.TestCase):
 
         def publish(self, topic, payload, qos=1, retain=False):
             self.sent.append((topic, payload, retain))
+            return 0
 
     def setUp(self):
         self.td = tempfile.TemporaryDirectory()
@@ -732,6 +734,30 @@ class ServicePubFenceTests(unittest.TestCase):
         self.app.pub("lamp", "on_off", 1)
         self.assertEqual(self.client.sent,
                          [("/devices/lamp/controls/on_off/on", "1", False)])
+        self.assertNotIn("lamp", self.app.state)
+        self.app._apply_message("/devices/lamp/controls/on_off", "1")
+        self.assertEqual(self.app.state["lamp"]["on_off"], 1)
+
+    def test_publish_refusal_does_not_overwrite_observed_or_report_run_success(self):
+        self.app._apply_message("/devices/lamp/controls/on_off", "0", retain=True)
+        for outcome in (4, None, OSError("fixture offline")):
+            with self.subTest(outcome=outcome):
+                def publish(*_a, **_k):
+                    if isinstance(outcome, OSError):
+                        raise outcome
+                    return types.SimpleNamespace(rc=outcome)
+                self.client.publish = publish
+                run = engine._Run("example", "fake", (), "test")
+                self.assertFalse(self.app.engine._write("lamp", "on_off", 1, run))
+                self.assertIn("unconfirmed", run.error)
+                self.assertEqual(self.app.state["lamp"]["on_off"], 0)
+
+    def test_accepted_engine_write_waits_for_observation(self):
+        self.app._apply_message("/devices/lamp/controls/on_off", "0", retain=True)
+        run = engine._Run("example", "fake", (), "test")
+        self.assertTrue(self.app.engine._write("lamp", "on_off", 1, run))
+        self.assertEqual(self.app.state["lamp"]["on_off"], 0)
+        self.app._apply_message("/devices/lamp/controls/on_off", "1")
         self.assertEqual(self.app.state["lamp"]["on_off"], 1)
 
     def test_pub_keeps_the_alice_long_cap_form(self):

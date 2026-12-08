@@ -108,7 +108,7 @@ class TestControlMetaBlob(unittest.TestCase):
         self.assertEqual(blob["min"], 0)                 # numeric
         self.assertEqual(blob["max"], 1000)              # numeric
         self.assertEqual(blob["order"], 3)               # numeric
-        self.assertEqual(blob["precision"], 3)           # V -> 3 (WB precision)
+        self.assertEqual(blob["precision"], 0.001)       # V -> three places, a 0.001 step
         self.assertIs(blob["readonly"], True)            # boolean
         self.assertEqual(blob["title"], {"ru": "AO1", "en": "AO1"})  # structured
 
@@ -118,7 +118,7 @@ class TestControlMetaBlob(unittest.TestCase):
         self.assertEqual(retained[f"{base}/meta/min"][0], "0")
         self.assertEqual(retained[f"{base}/meta/max"][0], "1000")
         self.assertEqual(retained[f"{base}/meta/order"][0], "3")
-        self.assertEqual(retained[f"{base}/meta/precision"][0], "3")
+        self.assertEqual(retained[f"{base}/meta/precision"][0], "0.001")
         self.assertEqual(retained[f"{base}/meta/readonly"][0], "1")
 
     def test_every_subtopic_still_published_bytewise(self):
@@ -134,7 +134,7 @@ class TestControlMetaBlob(unittest.TestCase):
             f"{base}/meta/order": "3",
             f"{base}/meta/readonly": "1",
             f"{base}/meta/units": "V",
-            f"{base}/meta/precision": "3",
+            f"{base}/meta/precision": "0.001",
             f"{base}/meta/title": json.dumps({"ru": "AO1", "en": "AO1"},
                                              ensure_ascii=False),
         }

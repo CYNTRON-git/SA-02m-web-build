@@ -1,6 +1,5 @@
-"""The package imports only the standard library and paho (no pip: OTA alone
-delivers a code update), and paho only from mqttio.py — so config, media and
-store (which the panel CGI may import) stay importable without it."""
+"""No external imports other than Paho, plus the bundled LED peer module.
+Keep both edgelinks out of config/media/store imports used by panel CGI."""
 
 from __future__ import annotations
 
@@ -23,7 +22,11 @@ def imports_of(path):
             for alias in node.names:
                 yield alias.name.split(".")[0]
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            yield node.module.split(".")[0]
+            if node.module == "sa02m_led":
+                for alias in node.names:
+                    yield "sa02m_led." + alias.name
+            else:
+                yield node.module.split(".")[0]
 
 
 class StdlibOnlyTest(unittest.TestCase):
@@ -37,6 +40,8 @@ class StdlibOnlyTest(unittest.TestCase):
                 if top in stdlib or top == "sa02m_audio":
                     continue
                 if name in THIRD_PARTY_ALLOWED.get(top, set()):
+                    continue
+                if name == "mqttio.py" and top == "sa02m_led.audio_sidechannel":
                     continue
                 offenders.append("%s imports %s" % (name, top))
         self.assertEqual(offenders, [])

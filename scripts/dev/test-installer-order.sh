@@ -86,6 +86,10 @@ if grep -qi 'self-contained' scripts/05-mqtt.sh; then
 else
     ok "1c the stale 'self-contained' claim is gone from scripts/05-mqtt.sh"
 fi
+for dep in carel spodes led; do
+    order_pin scripts/update-www-only.sh "$dep shared package → bridge copy" \
+        "^[[:space:]]*sa02m_install_${dep}_pkg " '^[[:space:]]*for f in bridge_meta\.py'
+done
 for script in scripts/03-webserver.sh scripts/update-www-only.sh; do
     web_copy='^[[:space:]]*cp -[ra] "\$WWW_DIR/\." "\$WEB_ROOT/"'
     order_pin "$script" "MQTT Python helpers → web CGI" '^[[:space:]]*sa02m_install_mqtt_web_deps ' "$web_copy"
@@ -148,6 +152,8 @@ for name in ("scripts/05-mqtt.sh", "scripts/update-www-only.sh"):
                    LOG_FILE=str(stage / "install.log"))
         subprocess.run(["bash", "-eu", "-c", script], env=env, check=True)
         order = (stage / "order").read_text().splitlines()
+        assert order.index("bridge_mqtt_session.py") < order.index("bridge_mqtt.py"), name
+        assert order.index("bridge_mqtt_session.py") < order.index("bridge_device.py"), name
         assert order.index("bridge_dtv_catalog.py") < order.index("bridge_dtv_ce.py"), name
         assert order.index("bridge_admission.py") < order.index("bridge_roster.py"), name
         assert (stage / "bridge_dtv_catalog.py").read_bytes() == (root / "opt/sa02m-modbus-mqtt/bridge_dtv_catalog.py").read_bytes()
@@ -229,12 +235,43 @@ echo "── 8. audio recorder: dependencies land before their consumers ──"
 # helper precedes the unit whose ExecStartPre runs it (8d).
 order_pin install.sh "8a 06b-rules.sh → 15-audio.sh" \
     '^[[:space:]]*sa02m_run_module 06b-rules\.sh' '^[[:space:]]*sa02m_run_module 15-audio\.sh'
+order_pin scripts/15-audio.sh "8e LED shared package → Audio rsync" \
+    '^[[:space:]]*sa02m_install_led_pkg ' '^[[:space:]]*rsync '
+if grep -qx 'Environment=PYTHONPATH=/opt/sa02m-audio:/opt/sa02m-led' etc/systemd/system/sa02m-audio.service; then
+    ok '8f Audio systemd can import the installed LED package'
+else
+    bad '8f Audio systemd does not include the LED package on its Python path'
+fi
 order_pin scripts/15-audio.sh "8b package rsync → conf seed" \
     '^[[:space:]]*rsync ' '^python3 -I -B - "\$INSTALL_DIR"'
 order_pin scripts/15-audio.sh "8c trigger + sudoers → CGI" \
     '^[[:space:]]*sa02m_install_sudoers ' '"\$WEB_CGI/sa02m_audio_api\.cgi"'
 order_pin scripts/15-audio.sh "8d access helper → unit" \
     '/usr/local/sbin/sa02m-daemon-access\.sh" /usr/local/sbin/sa02m-daemon-access\.sh' '"\$UNIT_SRC/sa02m-audio\.service"'
+
+# An injected error must stop a caller using "helper || exit" before
+# reporting success/state switch, even with no errexit semantics in helpers.
+check_shared_pkg_failures() (
+    . scripts/lib.sh || return 1
+    tmp=$(mktemp -d) || return 1
+    trap 'rm -rf -- "$tmp"' EXIT
+    mkdir "$tmp/src" || return 1
+    printf '# synthetic package\n' >"$tmp/src/__init__.py"
+    log() { printf '%s\n' "$*" >>"$tmp/log"; }
+    install() { return 73; }
+    sa02m_atomic_install() { printf 'unexpected copy\n' >>"$tmp/log"; return 74; }
+    if sa02m_install_shared_py_pkg test "$tmp/src" "$tmp/dst" --required; then return 1; fi
+    [ ! -e "$tmp/log" ] || return 1
+    install() { return 0; }
+    sa02m_atomic_install() { printf 'copy error\n' >>"$tmp/log"; return 74; }
+    if sa02m_install_shared_py_pkg test "$tmp/src" "$tmp/dst" --required; then return 1; fi
+    grep -qx 'copy error' "$tmp/log" || return 1
+    if grep -q '^OK' "$tmp/log"; then return 1; fi
+    if sa02m_install_shared_py_pkg test "$tmp/missing" "$tmp/dst" --required; then return 1; fi
+    if sa02m_install_shared_py_pkg test "$tmp/src" "$tmp/dst" --required missing.py; then return 1; fi
+)
+if check_shared_pkg_failures; then ok 'shared dependencies fail on install/copy/required-file errors'
+else bad 'shared dependency install failure was hidden'; fi
 
 echo ""
 if [ "$fails" -eq 0 ]; then

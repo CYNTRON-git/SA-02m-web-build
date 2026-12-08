@@ -19,8 +19,8 @@ family class. Contract + supported schema: `docs/contracts/template-device.md`.
   and status. It takes the baud of the port it is added to (a sensor on COM3
   next to the other 19200 devices stays at 19200 8N1). `stopbits: 2` only if
   the 8N1 sweep missed it. Each writable setting carries the maker's `min`/`max`
-  in engineering units — the bridge ignores them; the flasher's MTD settings
-  window reads them as its write range.
+  in engineering units. Both the bridge and flasher enforce them; the bridge
+  validates the request and its Modbus-quantized value before writing.
 - `config-mp02-ahu.json` (`template: mp02-ahu`) — the CYNTRON **MP-02** PLC
   running its air-handling-unit (AHU / ПВУ) program, 24 controls. Authored by
   the MP-02 firmware team from their own register map, not a Wiren Board file
@@ -94,14 +94,31 @@ Only a `[A-Za-z0-9._-]+` name is accepted (no path separators, no traversal); a
 name that resolves to no file leaves that one device idle and logs an error —
 the rest of the fleet keeps polling.
 
-## Supported vs deferred (v1)
+## Supported vs deferred
 
 Supported: `reg_type` coil/discrete/input/holding; `format`
 u16/s16/u32/s32/float (32-bit honours `word_order`); `scale`/`offset`/`units`/
-`type`/`readonly`/`enabled`; `device.setup` holding writes; writable
-holding/coil channels. Block reads (`max_read_registers`, `max_reg_hole`,
+`type`/`readonly`/`enabled`; optional stable channel `id`, raw `error_value`,
+limits, numeric enum, and rounding step. Block reads (`max_read_registers`, `max_reg_hole`,
 `max_bit_hole` on the `device` object) are defined in
 `docs/contracts/template-device.md` §3.
+
+Writes require **explicit** `readonly:false`. Independently validate the
+optional `write_reg_type` and `write_address`. The bridge only writes a
+coil or one holding register with compatible scalar readback. A command
+does not become observed state until the corresponding read succeeds.
+Switch commands are literal `0` or `1`; a pushbutton takes only `1`,
+is written once and has no retained state echo. Unknown write semantics,
+write-only addresses without a read mapping, and multiword writes aren't
+enabled. If a previously imported template declares a different `id` and
+`name`, update consumers to the explicit `id`; the bridge does not add a
+second public write topic.
+
+`device.setup` supports explicit coils and one-word holding writes. The
+entire list is checked before performing any initialization. An invalid
+entry prevents all setup writes and disables interactive commands for
+that template. An I/O error stops the sequence; prior acknowledged setup
+writes are not rolled back. Polling remains enabled.
 
 Deferred — **skipped loudly** (a WARN per channel, never mis-polled): bitfield
 addresses (`reg:shift:width`), `bcd`/`string`/`u64`/`s64`/`u8`/`s8`,

@@ -22,6 +22,37 @@ def item(kind, instance, **extra):
     return dict(type=P + kind, mqtt="/devices/unit/controls/" + instance,
                 parameters=params, **extra)
 
+class MixedRosterRevisionTests(unittest.TestCase):
+    def test_old_alice_index_cannot_shadow_current_rules_guard(self):
+        from types import SimpleNamespace
+        led_alarm = "/devices/repeat/controls/ocp_r/on"
+        reader=capability_binding._roster_reader()
+        self.assertEqual(reader.FAMILY_GUARD_REVISION,6)
+        unsafe=lambda _topic: False
+        unsafe.refresh=lambda: ("legacy",)
+        old_inventory=SimpleNamespace(bridge_families=SimpleNamespace(merge_families=lambda *_: {}))
+        with tempfile.TemporaryDirectory() as under:
+            bridge=Path(under)/"bridge.yaml"
+            bridge.write_text("devices: [{id: repeat, type: template, address: 1}, "
+                              "{id: repeat, type: led, address: 1}, "
+                              "{id: healthy, type: template, address: 3}]")
+            with patch.object(capability_binding, "inventory",old_inventory), \
+                    patch.object(capability_binding,"led_readonly_source",lambda **_:unsafe), \
+                    patch.object(capability_binding,"source_paths",return_value=(bridge,)):
+                blocker=capability_binding.write_blocker()
+                self.assertEqual(blocker(led_alarm),"read_only")
+                self.assertEqual(blocker("/devices/healthy/controls/ocp_r/on"),"")
+
+    def test_protected_led_field_fails_closed_if_both_readers_are_legacy(self):
+        from types import SimpleNamespace
+        old_inventory=SimpleNamespace(bridge_families=SimpleNamespace(merge_families=lambda *_: {}))
+        old_reader=SimpleNamespace()
+        with patch.object(capability_binding,"inventory",old_inventory), \
+                patch.object(capability_binding,"_roster_reader",return_value=old_reader):
+            blocker=capability_binding.write_blocker()
+            self.assertEqual(blocker("/devices/unknown/controls/ocp_r/on"),"read_only")
+
+
 class TypedEquipment(unittest.TestCase):
     def test_triac_percent_binding_uses_same_inverse_and_read(self):
         binding = item("range", "fan_speed", range_scale=.1,
@@ -47,6 +78,7 @@ class TypedEquipment(unittest.TestCase):
             json.dump({"devices": [{"id": "unit", "capabilities": self.caps}]}, f)
         with patch.object(service, "ALICE_DEVICES", self.path):
             self.client = Mock()
+            self.client.publish.return_value = 0
             self.app = service.RulesApp(self.client, os.path.join(self.tmp.name, "rules.json"))
         self.client.reset_mock()
 
@@ -155,10 +187,14 @@ class TypedEquipment(unittest.TestCase):
                         family("led")
                         self.assertEqual(app.check_target("saved","on_off"), "read only")
                         bridge.write_text("devices: []")
+                    app._apply_message(topic, "1")
                     for device, cap in (("saved","on_off"), ("kitchen","ocp_r")):
                         self.assertIsNone(app.pub(device,cap,False))
                         self.client.publish.assert_called_with(topic+"/on","0",qos=1,retain=False)
-                        self.assertEqual(app.state[device][cap], False)
+                        self.assertEqual(app.state[device][cap], True)
+                    app._apply_message(topic, "0")
+                    self.assertEqual(app.state["saved"]["on_off"], False)
+                    self.assertEqual(app.state["kitchen"]["ocp_r"], False)
                 self.assertIsNone(app.pub("ordinary","ocp_r",True))
                 self.client.publish.assert_called_with("/devices/ordinary/controls/ocp_r/on","1",qos=1,retain=False)
 
@@ -602,6 +638,7 @@ class TypedEquipment(unittest.TestCase):
         self.app.engine.run_now("swing")
         self.assertEqual(self.on_writes(), [("/devices/unit/controls/oscillation/on", "1")])
         self.assertEqual(self.app.engine._scenario("swing")["last_error"], "")
+        self.app._apply_message("/devices/unit/controls/oscillation", "1")  # measured write-back
         self.client.reset_mock()
         self.app.engine.run_now("swing")
         self.assertEqual(self.on_writes(), [("/devices/unit/controls/oscillation/on", "0")])

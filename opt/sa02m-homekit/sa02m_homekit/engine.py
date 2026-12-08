@@ -28,7 +28,7 @@ from .aid_store import AidStore
 
 log = logging.getLogger("sa02m_homekit.engine")
 
-Publish = Callable[[str, str], bool]
+Publish = Callable[..., bool]
 # () → (skipped rows, known scene device ids, store readable) — the part of the
 # scene projection that is not a catalogue row (config/scene_devices.py
 # homekit_scene_state). None = no scenes at all.
@@ -61,7 +61,7 @@ _META_ERROR = "/meta/error"
 
 
 class WriteRefused(Exception):
-    """A HAP write that did not reach the broker. Raised inside the pyhap
+    """An unconfirmed HAP write. Raised inside the pyhap
     setter so HAP-python answers -70402 SERVICE_COMMUNICATION_FAILURE."""
 
 
@@ -76,10 +76,14 @@ def mqtt_device_of(topic: str) -> Optional[str]:
 
 class Engine:
     def __init__(self, registry: Any, aid_store: AidStore, publish: Publish,
-                 scene_state: Optional[SceneState] = None) -> None:
+                 scene_state: Optional[SceneState] = None, *,
+                 mqtt_ready: Optional[Callable[[], bool]] = None,
+                 command_epoch: Optional[Callable[[], Optional[int]]] = None) -> None:
         self.registry = registry
         self.aids = aid_store
         self._publish = publish
+        self._mqtt_ready = mqtt_ready or (lambda: True)
+        self._command_epoch = command_epoch
         self._scene_state = scene_state
         self._lock = threading.Lock()
         self._dirty: Set[str] = set()
@@ -347,6 +351,9 @@ class Engine:
             # engine's off verb — that switches off every output the scene set.
             return
         try:
+            epoch = self._command_epoch() if self._command_epoch is not None else None
+            if not self._mqtt_ready() or (self._command_epoch is not None and epoch is None):
+                raise WriteRefused("%s: MQTT subscriptions not acknowledged" % device_id)
             current_rgb = None
             if binding.rule in (P.RULE_HUE, P.RULE_SATURATION):
                 current_rgb = _color_rgb(self.registry.query_devices([device_id]))
@@ -354,8 +361,10 @@ class Engine:
             if cap is None:
                 raise WriteRefused("%s: characteristic %s is not writable with %r"
                                    % (device_id, binding.char, value))
-            results, publishes = self.registry.apply_actions(
-                [{"id": device_id, "capabilities": [cap]}])
+            # Plan without altering the observed registry: missing SUBACK,
+            # failed local publish and an actual relay response are distinct.
+            results, publishes = self.registry.apply_actions_tracked(
+                [{"id": device_id, "capabilities": [cap]}], update_cache=False)
             errors = [
                 str(c.get("error_code") or "")
                 for r in results for c in (r.get("capabilities") or [])
@@ -363,10 +372,11 @@ class Engine:
             ]
             if errors:
                 raise WriteRefused("%s: write refused (%s)" % (device_id, ",".join(errors)))
-            for topic, payload in publishes:
-                if not self._publish(topic, payload):
-                    raise WriteRefused("%s: broker not connected, %s not published"
-                                       % (device_id, topic))
+            for topic, payload, _key in publishes:
+                accepted = (self._publish(topic, payload, epoch=epoch)
+                            if self._command_epoch is not None else self._publish(topic, payload))
+                if not accepted:
+                    raise WriteRefused("%s: MQTT command outcome unconfirmed: %s" % (device_id, topic))
             log.info("HomeKit write %s %s=%r → %d publish(es)",
                      device_id, binding.char, value, len(publishes))
         except WriteRefused as exc:

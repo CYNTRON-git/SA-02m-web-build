@@ -37,6 +37,7 @@ class RecordingMqttClient:
 
     def publish(self, topic, payload, qos=0, retain=False):
         self.published.append((topic, payload, qos, retain))
+        return types.SimpleNamespace(rc=0)
 
     def connect(self, host, port, keepalive):
         self.connected_to = (host, port, keepalive)

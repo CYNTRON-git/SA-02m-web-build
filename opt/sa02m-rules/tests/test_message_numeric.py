@@ -35,6 +35,7 @@ class _Client:
 
     def publish(self, topic, payload, qos=1, retain=False):
         self.published.append((topic, payload))
+        return 0
 
     def subscribe(self, *_a, **_k):
         pass

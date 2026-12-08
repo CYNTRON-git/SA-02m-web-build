@@ -14,6 +14,7 @@ import os
 import queue
 import signal
 import sys
+import threading
 import time
 from typing import Any, Dict
 
@@ -42,6 +43,7 @@ from sa02m_rules.device_index import (  # noqa: F401
     DeviceIndex, cap_short, devices_path, load_index, load_mqtt_index, state_key)
 from sa02m_rules.engine import Engine, non_finite
 from sa02m_rules import capability_binding
+from sa02m_rules.mqtt_once import ACK, BLOCKED, send_once
 from sa02m_rules.store import CAP_RE, DEFAULT_PATH, ID_RE, load
 
 MQTT_HOST = os.environ.get("SA02M_MQTT_HOST", "127.0.0.1")
@@ -99,8 +101,7 @@ def _mark(client: Any, payload: str) -> None:
 
 
 def announce_online(client: Any) -> None:
-    """Clear the flag. Called AFTER `subscribe_all` on the same connection, so
-    a reader that sees it clear sends its command to a subscribed engine."""
+    """Clear the advisory flag after all current subscriptions are ACKed."""
     _mark(client, "")
 
 
@@ -111,6 +112,84 @@ def announce_offline(client: Any) -> None:
     discards the will."""
     _mark(client, OFFLINE)
 
+
+
+class CommandEpoch:
+    """Read connection + subscriptions; this client never publishes /on."""
+
+    def __init__(self, *, host=MQTT_HOST, port=MQTT_PORT, sender=send_once) -> None:
+        self.host, self.port, self.sender = host, port, sender
+        self.lock = threading.Lock()
+        self.ready = threading.Event()
+        self.generation = 0
+        self.has_connack = False
+        self.pending: dict[int, str] = {}
+        self.acked: set[str] = set()
+
+    def _reset(self):
+        self.generation += 1
+        self.ready.clear()
+        self.has_connack = False
+        self.acked.clear()
+        self.pending.clear()
+
+    def on_connect(self, client, _userdata, _flags, rc, *_):
+        with self.lock:
+            self._reset()
+            if rc != 0:
+                LOG.warning("rules MQTT CONNACK not accepted: rc=%s", rc)
+                return
+            self.has_connack = True
+            for topic in SUBSCRIPTIONS:
+                try:
+                    result, mid = client.subscribe(topic, qos=1)
+                except (ValueError, OSError, RuntimeError):
+                    LOG.warning("rules MQTT subscribe failed: %s", topic)
+                    continue
+                if result == 0 and type(mid) is int and mid > 0 and mid not in self.pending:
+                    self.pending[mid] = topic
+
+    def on_disconnect(self, *_):
+        with self.lock:
+            self._reset()
+
+    def on_subscribe(self, client, _userdata, mid, granted, *_):
+        with self.lock:
+            topic = self.pending.pop(mid, None)
+            if not self.has_connack or topic is None:
+                return
+            grant = (getattr(granted[0], "value", granted[0])
+                     if isinstance(granted, (tuple, list)) and len(granted) == 1 else None)
+            if type(grant) is int and grant == 1:
+                self.acked.add(topic)
+            if all(t in self.acked for t in SUBSCRIPTIONS):
+                announce_online(client)
+                self.ready.set()
+
+    def ticket(self, *, require_ready=True):
+        with self.lock:
+            if not self.has_connack or (require_ready and not self.ready.is_set()):
+                return None
+            return self.generation
+
+    def command(self, topic, payload, epoch):
+        def admitted():
+            return self.ready.is_set() and epoch == self.generation
+
+        def submit(send):
+            with self.lock:
+                return send() if admitted() else None
+
+        with self.lock:
+            if not admitted():
+                return "mqtt epoch not ready"
+        result = self.sender(self.host, self.port, topic, payload, submit=submit)
+        with self.lock:
+            if result == ACK and admitted():
+                return None
+        if result == BLOCKED:
+            return "mqtt command not admitted"
+        return "mqtt delivery unconfirmed"
 
 def _geo() -> tuple:
     for cand in ("/etc/sa02m-alice/location.json", "/etc/sa02m/location.json"):
@@ -124,8 +203,11 @@ def _geo() -> tuple:
 
 
 class RulesApp:
-    def __init__(self, client: Any, path: str = PATH, lat: float = LAT, lon: float = LON):
+    def __init__(self, client: Any, path: str = PATH, lat: float = LAT, lon: float = LON,
+                 *, command_epoch: CommandEpoch | None = None):
         self.client = client
+        self._command_epoch = command_epoch
+        self._source_epoch: int | None = None
         self.path = path
         self.lat, self.lon = lat, lon
         self._last_mtime = 0.0
@@ -203,11 +285,15 @@ class RulesApp:
         return "" if topic else reason.replace("_", " ")
 
     def pub(self, device: str, cap: str, value: Any, instance: str = "") -> Any:
-        """Publish a control write. Returns None, or a reason string when
-        the target cannot be resolved (the engine journals it as the run's
-        `last_error`)."""
+        """Queue a control write; None is local acceptance, not readback.
+        A refusal is returned as a reason for the scenario journal."""
         if not device or not cap:
             return None
+        epoch = self._source_epoch
+        if self._command_epoch is not None and epoch is None:
+            epoch = self._command_epoch.ticket()
+            if epoch is None:
+                return "mqtt epoch not ready"
         short = cap_short(cap)
         # Last line before the wire: both scenario paths (block actions and
         # the sandbox's Hub.set) end here, so this is where a name that
@@ -245,9 +331,10 @@ class RulesApp:
         reason = self._index.write_blocker(topic)
         if reason:
             return reason.replace("_", " ")
-        self._publish(topic + "/on", payload, retain=False)
-        self.state.setdefault(device, {})[key] = value
-        return None
+        if self._command_epoch is not None:
+            return self._command_epoch.command(topic + "/on", payload, epoch)
+        # Offline/injected clients exercise planning without any real broker.
+        return self._publish(topic + "/on", payload, retain=False)
 
     def pub_state(self, device: str, cap: str, value: Any) -> None:
         """State topic (retained) for our own virtual sa02m-rules-* devices —
@@ -262,14 +349,19 @@ class RulesApp:
         self._publish(topic, payload, retain=True)
         self.state.setdefault(device, {})[short] = value
 
-    def _publish(self, topic: str, payload: str, retain: bool) -> None:
-        # A publish must never escape on_boot()/tick(): one stored row with
-        # a topic paho refuses (a wildcard) would otherwise exit the process
-        # into Restart=on-failure and re-fire on every boot (verdict A2).
+    def _publish(self, topic: str, payload: str, retain: bool) -> str | None:
+        # A publish must never escape on_boot()/tick() and restart the unit.
         try:
-            self.client.publish(topic, payload, qos=1, retain=retain)
+            result = self.client.publish(topic, payload, qos=1, retain=retain)
         except Exception as exc:
-            LOG.warning("publish %s refused: %s", topic, exc)
+            LOG.warning("publish %s unconfirmed: %s", topic, exc)
+            return "mqtt publish unconfirmed"
+        rc = getattr(result, "rc", result)
+        if isinstance(rc, bool) or rc != 0:
+            # For QoS 1, even a refusal can leave Paho's outgoing queue
+            # involved during reconnect. Do not retry or assume it was lost.
+            return "mqtt publish unconfirmed"
+        return None
 
     def on_message(self, _c: Any, _u: Any, msg: Any) -> None:
         """paho network thread: enqueue only (see module docstring)."""
@@ -279,8 +371,13 @@ class RulesApp:
         # The retain flag travels with the message: the command branch must
         # tell a broker replay from a live publish (audit 2026-11-11 A5-02).
         retain = bool(getattr(msg, "retain", False))
+        epoch = None
+        if self._command_epoch is not None:
+            epoch = self._command_epoch.ticket(require_ready=topic.endswith("/on"))
+            if epoch is None:
+                return
         try:
-            self._inbox.put_nowait((topic, raw, retain))
+            self._inbox.put_nowait((topic, raw, retain, epoch))
         except queue.Full:
             self._dropped += 1
             if self._dropped == 1 or _sampled(self._dropped):
@@ -313,13 +410,18 @@ class RulesApp:
     def _drain_inbox(self) -> None:
         while True:
             try:
-                topic, raw, retain = self._inbox.get_nowait()
+                topic, raw, retain, epoch = self._inbox.get_nowait()
             except queue.Empty:
                 return
+            if self._command_epoch is not None:
+                current = self._command_epoch.ticket(require_ready=topic.endswith("/on"))
+                if current is None or epoch != current:
+                    continue
             # One bad message must not end the loop: a RETAINED payload that
             # raises would otherwise crash-loop the unit on every start.
             # Exception only — the SIGTERM SystemExit must still unwind.
             try:
+                self._source_epoch = epoch
                 self._apply_message(topic, raw, retain=retain)
             except Exception:
                 self._failed += 1
@@ -328,6 +430,8 @@ class RulesApp:
                 elif _sampled(self._failed):
                     LOG.warning("%d message(s) skipped after an error, "
                                 "latest on %r", self._failed, topic)
+            finally:
+                self._source_epoch = None
 
     def _scene_command(self, parts: list, raw: str, retain: bool = False) -> None:
         """`devices/sa02m-rules-<sid>/controls/run/on` → run / run_off.
@@ -487,21 +591,20 @@ def main() -> int:
     skip_boot = consume_skip_boot()
     lat, lon = _geo()
     client = mqtt.Client(client_id="sa02m-rules", clean_session=True)
-    app = RulesApp(client, PATH, lat, lon)
-
-    def on_connect(c, _u, _f, rc):
-        LOG.info("mqtt rc=%s", rc)
-        subscribe_all(c)
-        if int(getattr(rc, "value", rc) or 0) == 0:
-            announce_online(c)
-
-    client.on_connect = on_connect
+    command_epoch = CommandEpoch(host=MQTT_HOST, port=MQTT_PORT)
+    app = RulesApp(client, PATH, lat, lon, command_epoch=command_epoch)
+    client.on_connect = command_epoch.on_connect
+    client.on_disconnect = command_epoch.on_disconnect
+    client.on_subscribe = command_epoch.on_subscribe
     client.on_message = app.on_message
     arm_availability(client)
     client.connect(MQTT_HOST, MQTT_PORT, 30)
     client.loop_start()
     if not skip_boot:
-        app.boot()
+        if command_epoch.ready.wait(1.0):
+            app.boot()
+        else:
+            LOG.warning("explicit boot triggers not run: MQTT subscriptions unconfirmed")
     else:
         LOG.info("upgrade marker consumed: explicit boot triggers skipped once")
 

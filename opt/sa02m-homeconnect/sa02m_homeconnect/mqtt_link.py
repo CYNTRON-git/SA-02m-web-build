@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from . import constants as C
 
@@ -21,9 +21,9 @@ def _default_client_factory() -> Any:
     import paho.mqtt.client as mqtt  # type: ignore
 
     try:  # paho-mqtt 2.x keeps the 1.x callback signatures behind this flag
-        return mqtt.Client(mqtt.CallbackAPIVersion.VERSION1)  # type: ignore[attr-defined]
+        return mqtt.Client(mqtt.CallbackAPIVersion.VERSION1, client_id="sa02m-homeconnect")  # type: ignore[attr-defined]
     except AttributeError:
-        return mqtt.Client()
+        return mqtt.Client(client_id="sa02m-homeconnect")
 
 
 class MqttLink:
@@ -39,14 +39,44 @@ class MqttLink:
         self._port = port
         self._on_connected = on_connected
         self._connected = threading.Event()
-        self._client = (client_factory or _default_client_factory)()
-        self._client.on_connect = self._on_connect
-        self._client.on_disconnect = self._on_disconnect
+        self._factory = client_factory or _default_client_factory
+        self._client = self._new_client()
+
+    def _new_client(self):
+        client = self._factory()
+        client.on_connect = self._on_connect
+        client.on_disconnect = self._on_disconnect
+        return client
+
+    def reset_for_cleanup(self) -> None:
+        # Paho reconnects may resend queued packets even when publish() said
+        # not connected. Retire that producer before starting a retained
+        # deletion, and use the same client ID to fence any old broker session.
+        self.stop()
+        self._connected.clear()
+        self._client = self._new_client()
+        self.start()
+
+    def publish_deletions(self, topics: Iterable[str]) -> Optional[Callable[[], bool]]:
+        if not self._connected.is_set():
+            return None
+        receipts = []
+        for topic in topics:
+            if topic.endswith("/on"):
+                raise ValueError("read-only client: no command topics")
+            receipt = self._client.publish(topic, "", qos=C.MQTT_QOS, retain=True)
+            if receipt.rc != 0:
+                # Caller must start a clean producer epoch before any retry.
+                return None
+            receipts.append(receipt)
+        return lambda: all(info.is_published() for info in receipts)
 
     def set_on_connected(self, callback: Callable[[], Any]) -> None:
         self._on_connected = callback
 
     def _on_connect(self, client: Any, userdata: Any, flags: Any, rc: Any, *_: Any) -> None:
+        if client is not self._client:
+            return
         if rc not in (0, None) and str(rc) not in ("0", "Success"):
             log.error("MQTT connect refused: rc=%s", rc)
             return
@@ -59,6 +89,8 @@ class MqttLink:
                 log.exception("MQTT on_connected callback failed")
 
     def _on_disconnect(self, client: Any, userdata: Any, rc: Any, *_: Any) -> None:
+        if client is not self._client:
+            return
         self._connected.clear()
         if rc not in (0, None):
             log.warning("MQTT disconnected (rc=%s) — paho reconnects", rc)

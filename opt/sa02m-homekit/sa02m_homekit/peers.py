@@ -28,7 +28,7 @@ from typing import Iterable, List, Optional, Sequence, Tuple
 REQUIRED_PEER_SYMBOLS: Tuple[str, ...] = (
     "sa02m_alice.client.converters:BOOL_EVENT_VALUES",
     "sa02m_alice.client.device_registry:DeviceRegistry(profile)",
-    "sa02m_alice.client.device_registry:DeviceRegistry.apply_actions",
+    "sa02m_alice.client.device_registry:DeviceRegistry.apply_actions_tracked(update_cache)",
     "sa02m_alice.client.device_registry:DeviceRegistry.catalogue_items",
     "sa02m_alice.client.device_registry:DeviceRegistry.note_mqtt",
     "sa02m_alice.client.device_registry:DeviceRegistry.query_devices",

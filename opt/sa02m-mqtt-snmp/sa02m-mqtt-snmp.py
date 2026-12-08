@@ -152,9 +152,15 @@ class MQTTClient:
         self._client.loop_stop()
         self._client.disconnect()
 
-    def pub(self, topic: str, payload: str, retain: bool = True) -> None:
+    def pub(self, topic: str, payload: str, retain: bool = True) -> bool:
         with self._lock:
-            self._client.publish(topic, payload, qos=1, retain=retain)
+            try:
+                info = self._client.publish(topic, payload, qos=1, retain=retain)
+            except (OSError, RuntimeError, ValueError) as exc:
+                log.warning("MQTT publish for %s not accepted: %s", topic, exc)
+                return False
+        # A local enqueue receipt, not a broker PUBACK.
+        return info.rc == 0
 
     def pub_meta(self, dev_id: str, key: str, val: str) -> None:
         self.pub(f"{DEVICE_BASE}/{dev_id}/meta/{key}", val)
@@ -162,11 +168,11 @@ class MQTTClient:
     def pub_ctrl_meta(self, dev_id: str, ctrl: str, key: str, val: str) -> None:
         self.pub(f"{DEVICE_BASE}/{dev_id}/controls/{ctrl}/meta/{key}", val)
 
-    def pub_ctrl(self, dev_id: str, ctrl: str, val: str) -> None:
-        self.pub(f"{DEVICE_BASE}/{dev_id}/controls/{ctrl}", val, retain=False)
+    def pub_ctrl(self, dev_id: str, ctrl: str, val: str) -> bool:
+        return self.pub(f"{DEVICE_BASE}/{dev_id}/controls/{ctrl}", val, retain=False)
 
-    def pub_ctrl_error(self, dev_id: str, ctrl: str, err: str) -> None:
-        self.pub(f"{DEVICE_BASE}/{dev_id}/controls/{ctrl}/meta/error", err)
+    def pub_ctrl_error(self, dev_id: str, ctrl: str, err: str) -> bool:
+        return self.pub(f"{DEVICE_BASE}/{dev_id}/controls/{ctrl}/meta/error", err)
 
 
 # ── SNMP get (async wrapper) ───────────────────────────────────────────────────
@@ -200,6 +206,10 @@ def _snmp_get_sync(engine: SnmpEngine, community: str, mp_model: int,
 
 
 # ── SNMP device poller ─────────────────────────────────────────────────────────
+class UnsupportedSNMPVersion(ValueError):
+    """A config must not silently fall back from an unsupported SNMP version."""
+
+
 class SNMPDevice:
     def __init__(self, dcfg: dict, mqtt_client: MQTTClient,
                  max_unchanged_interval: int, debug: bool):
@@ -213,7 +223,11 @@ class SNMPDevice:
         self._name: str = dcfg.get("name", self._id)
         self._address: str = dcfg["address"]
         self._community: str = dcfg.get("community", "public")
-        self._version: str = str(dcfg.get("snmp_version", "2c"))
+        self._version = str(dcfg.get("snmp_version", "2c")).strip().lower()
+        if self._version not in ("1", "2c"):
+            # Do not echo arbitrary input from a configuration that may also
+            # hold credentials. SNMPv3 requires USM, not CommunityData.
+            raise UnsupportedSNMPVersion("snmp_version must be 1 or 2c; SNMPv3 is not supported")
         self._timeout: int = int(dcfg.get("snmp_timeout", 5))
         self._poll_ms: int = int(dcfg.get("poll_interval", 10000))
         self._oid_prefix: str = dcfg.get("oid_prefix", "")
@@ -222,6 +236,7 @@ class SNMPDevice:
         ]
         self._meta_published = False
         self._last_values: dict[str, str] = {}
+        self._read_failed: set[str] = set()
         self._last_pub_time: dict[str, float] = {}
         self._engine = SnmpEngine()
         self._mp_model = 1 if self._version == "2c" else 0
@@ -322,9 +337,16 @@ class SNMPDevice:
                 force = (self._max_unchanged >= 0 and
                          (now - last_t) >= self._max_unchanged)
 
-                if value != last or force:
-                    self._mqtt.pub_ctrl(self._id, ctrl, value)
-                    self._mqtt.pub_ctrl_error(self._id, ctrl, "")
+                # Recovery is a separate transition from a value change:
+                # a read may recover with exactly the last known value. Send
+                # the error clear before the new good sample (WB convention).
+                if value != last or force or ctrl in self._read_failed:
+                    cleared = self._mqtt.pub_ctrl_error(self._id, ctrl, "")
+                    if not cleared or not self._mqtt.pub_ctrl(self._id, ctrl, value):
+                        # Keep the prior sample/gap to reoffer on the next poll.
+                        self._read_failed.add(ctrl)
+                        continue
+                    self._read_failed.discard(ctrl)
                     self._last_values[ctrl] = value
                     self._last_pub_time[ctrl] = now
 
@@ -332,6 +354,7 @@ class SNMPDevice:
                     self._log.debug("%s = %s", ctrl, value)
 
             except Exception as e:
+                self._read_failed.add(ctrl)
                 self._log.warning("OID %s: %s", oid_str, e)
                 self._mqtt.pub_ctrl_error(self._id, ctrl, "r")
 
@@ -412,7 +435,11 @@ def main() -> None:
         cfg["debug"] = True
 
     mc = MQTTClient(cfg)
-    daemon = SNMPDaemon(cfg, mc)
+    try:
+        daemon = SNMPDaemon(cfg, mc)
+    except UnsupportedSNMPVersion as exc:
+        log.error("SNMP configuration refused: %s", exc)
+        sys.exit(6)
 
     def _sig(signum, frame):
         daemon.stop()
