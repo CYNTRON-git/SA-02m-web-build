@@ -24,10 +24,12 @@ import logging
 import os
 import re
 import socket
+import struct
 import threading
 import time
 
 import bridge_bus
+import bridge_dtv_identity
 import bridge_rtu_tcp
 import bridge_serial
 
@@ -42,6 +44,7 @@ _GW_TRANSPORTS = (
 
 _lock = threading.Lock()
 _holds: dict[tuple, int] = {}
+_dtv_epoch: dict[tuple, int] = {}
 
 
 def trace(msg: str) -> None:
@@ -212,6 +215,9 @@ def apply_hold(spec: dict) -> bool:
     with _lock:
         first = key not in _holds
         _holds[key] = _holds.get(key, 0) + 1
+        identity = bridge_dtv_identity.active
+        if first and identity is not None and spec.get("port") == identity.pin["port"]:
+            _dtv_epoch[key] = identity.pause()
     if not first:
         return True
     try:
@@ -235,7 +241,11 @@ def release_hold(spec: dict) -> None:
             _holds[key] = left
             return
         _holds.pop(key, None)
+        epoch = _dtv_epoch.pop(key, None)
     _resume(spec)
+    identity = bridge_dtv_identity.active
+    if epoch is not None and identity is not None:
+        identity.resume(epoch)
 
 
 def _readline(conn: socket.socket, limit: int = 1024) -> str:
@@ -261,6 +271,13 @@ def handle(conn: socket.socket) -> None:
             req = json.loads(_readline(conn) or "null")
         except (json.JSONDecodeError, UnicodeError, OSError):
             req = None
+        if req == bridge_dtv_identity.REQUEST:
+            # Existing socket is mode 0600; fail closed even if permissions drift.
+            _, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            identity = bridge_dtv_identity.active
+            _reply(conn, identity.report() if uid == 0 and identity is not None else
+                   {"ok": False, "error": "not_configured" if uid == 0 else "rejected"})
+            return
         spec = allow(req)
         if spec is None:
             _reply(conn, {"ok": False, "error": "rejected"})

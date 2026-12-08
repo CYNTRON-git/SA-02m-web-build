@@ -13,6 +13,7 @@ from bridge_serial import ScanHold
 
 import time
 
+import bridge_dtv_identity
 from bridge_dtv_catalog import DTV_REGS, DTV_COILS, POLL_DEFAULTS
 from bridge_device import DevicePoller
 from bridge_fmb import (CE_FMB_POWER_RANGE, CE_FMB_S32_FW, DTV_FMB_SAMPLER_FW,
@@ -746,6 +747,10 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
             flushed = True
         if flushed:
             DeviceLiveCache.flush_file(self.device_id)
+
+        identity = bridge_dtv_identity.active
+        if identity is not None and identity.poller is self:
+            identity.sample()
 
 
 # ── CE-02m-3 (3-phase energy meter) poller ────────────────────────────────────
