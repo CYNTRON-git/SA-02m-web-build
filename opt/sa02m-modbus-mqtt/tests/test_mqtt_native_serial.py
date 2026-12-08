@@ -81,7 +81,8 @@ class NativeSerialProfile(unittest.TestCase):
 
     def test_invalid_or_unknown_configuration_marks_serial_stale_without_probing(self):
         for opts in ([{"serial_word_order": value} for value in (None, "unknown", "", "auto", True, {})]
-                     + [{"expected_serial": value} for value in (None, True, 0, 0xffffffff, "235586394")]):
+                     + [{"expected_serial": value} for value in (None, True, 0, 0xffffffff, "235586394")]
+                     + [{"serial_word_order": "wb-high-low"}]):
             with self.subTest(opts=opts):
                 p, pub = self.load_poller(self.device(11, **opts))
                 with mock.patch.object(p, "read_input_registers") as read:
@@ -109,7 +110,7 @@ class NativeSerialProfile(unittest.TestCase):
         # The Paho client's transport is a recorder, not a broker/PUBACK.
         for kind in ("mr02m", "dtv", "ce02m3", "led"):
             with self.subTest(kind=kind):
-                cfg = self.device(12, serial_word_order="wb-high-low")
+                cfg = self.device(12, serial_word_order="wb-high-low", expected_serial=4265597582)
                 cfg.update(type=kind, id=f"fixture-{kind}")
                 p, _ = self.load_poller(cfg)
                 with mock.patch("bridge_mqtt.mqtt.Client") as client:

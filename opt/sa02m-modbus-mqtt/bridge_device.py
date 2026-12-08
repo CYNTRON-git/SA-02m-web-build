@@ -64,7 +64,7 @@ class DevicePoller:
             if order not in ("legacy-low-high", "wb-high-low"):
                 raise ValueError("unverified serial word order")
             expected = self.cfg.get("expected_serial")
-            if "expected_serial" in self.cfg and (
+            if (order == "wb-high-low" or "expected_serial" in self.cfg) and (
                 type(expected) is not int or not 0 < expected < 0xffffffff
             ):
                 raise ValueError("invalid serial pin")
