@@ -129,6 +129,34 @@ class Evidence(unittest.TestCase):
             self.assertEqual(di.query(path)["error"], "local_producer_unavailable")
 
 
+    @unittest.skipUnless(os.geteuid() == 0, "root/nonroot peer fixture")
+    def test_api_denies_nonroot_even_if_socket_mode_drifted(self):
+        import subprocess
+        import sys
+
+        self.track.sample()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(di, "active", self.track):
+            path = str(Path(tmp) / "producer.sock")
+            os.chmod(tmp, 0o755)
+            with socket.socket(socket.AF_UNIX) as server:
+                server.bind(path)
+                os.chmod(path, 0o777)
+                server.listen(1)
+                def receive():
+                    with server.accept()[0] as s:
+                        leases.handle(s)
+                t = threading.Thread(target=receive, daemon=True)
+                t.start()
+                argv = [sys.executable, "-B", str(Path(di.__file__))]
+                result = subprocess.run(argv, user=65534, group=65534, extra_groups=[],
+                                        env={**os.environ, "SA02M_MQTT_SCAN_LEASE_SOCK": path},
+                                        capture_output=True, timeout=3, check=False)
+                self.assertEqual(result.returncode, 3, msg=result.stderr)
+                self.assertEqual(json.loads(result.stdout), {"ok": False, "error": "rejected"})
+                t.join(2)
+                self.assertFalse(t.is_alive())
+
+
 class Route(unittest.TestCase):
     def test_duplicates_aliases_framing_and_default_route(self):
         row = dict(id=PIN["device_id"], port=PIN["port"], type="dtv",
@@ -160,6 +188,37 @@ class Route(unittest.TestCase):
             link.symlink_to(fp)
             with self.assertRaises(OSError):
                 di.load_pin(link)
+
+
+    @unittest.skipUnless(os.geteuid() == 0, "root-owned file fixture")
+    def test_configure_and_invalidate_receipt_on_real_config_and_pin_replacement(self):
+        row = dict(id=PIN["device_id"], port=PIN["port"], type="dtv",
+                   address=1, baudrate=9600, stopbits=2)
+        p = _dtv()
+        p.baudrate, p.stopbits, p._online = 9600, 2, True
+        p.get_port = Mock()
+        p.get_port.return_value.try_diagnostic_input_registers.return_value = [1, 0x80ff]
+        with tempfile.TemporaryDirectory() as d, patch.object(di, "port_identity", return_value=NODE), \
+                patch.object(di, "active", None):
+            cfg, pin = Path(d) / "bridge.yaml", Path(d) / "pin.json"
+            cfg.write_text("synthetic original")
+            pin.write_text(json.dumps(PIN))
+            token = di.config_stamp(cfg)
+            di.configure([row], [p], cfg, token, pin)
+            self.assertIsNotNone(di.active)
+            di.active.sample()
+            self.assertEqual(di.active.report()["serial"], PIN["expected_serial"])
+            cfg.write_text("synthetic changed")
+            self.assertEqual(di.active.report()["error"], "route_changed")
+            di.configure([row], [p], cfg, token, pin)
+            self.assertIsNone(di.active)  # refuses to bind older active config
+            di.configure([row], [p], cfg, di.config_stamp(cfg), pin)
+            di.active.sample()
+            self.assertTrue(di.active.report()["ok"])
+            replacement = Path(d) / "new.json"
+            replacement.write_text(json.dumps(PIN))
+            replacement.replace(pin)
+            self.assertEqual(di.active.report()["error"], "route_changed")
 
 
 class Wire(unittest.TestCase):
