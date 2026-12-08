@@ -615,6 +615,23 @@ class ModbusSerial:
                 return words_from_response(reply, count)
         return self._read_words(0x04, addr, start, count)
 
+    def try_diagnostic_input_registers(self, addr: int, start: int, count: int,
+                                       deadline: float) -> list[int]:
+        """Low-priority FC04; skip busy lines rather than queueing behind writes."""
+        with self._prio.lock:
+            if self._prio.waiting or not self._lock.acquire(blocking=False):
+                raise TimeoutError("RTU diagnostic deferred: line busy")
+        try:
+            if self._scan_hold.is_set():
+                raise ScanHold()
+            if self._ser is None or not self._ser.is_open:
+                raise TimeoutError("RTU diagnostic deferred: ordinary poller has not opened line")
+            reply = self._transact(build_request(addr, 4, start, count), 5 + count * 2,
+                                   deadline=deadline)
+            return words_from_response(reply, count)
+        finally:
+            self._lock.release()
+
     def write_coil(self, addr: int, coil: int, value: bool) -> None:
         with self._prio.writing():
             t0 = time.monotonic()

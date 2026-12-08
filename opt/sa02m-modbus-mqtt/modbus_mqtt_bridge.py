@@ -321,6 +321,9 @@ def main() -> None:
     signal.signal(signal.SIGTERM, signal_handler)
     signal.signal(signal.SIGINT,  signal_handler)
 
+    import bridge_dtv_identity
+
+    config_version = bridge_dtv_identity.config_stamp(CONFIG_PATH)
     cfg         = load_config()
     mqtt_cfg    = cfg.get("mqtt", {})
     devices_cfg = cfg.get("devices") or []
@@ -339,6 +342,8 @@ def main() -> None:
 
     by_port, fmb_ports, _ = compose_pollers(devices_cfg, pub)
     roster_devices = bridge_roster.project(p for group in by_port.values() for p in group)
+
+    bridge_dtv_identity.configure(devices_cfg, _pollers, CONFIG_PATH, config_version)
 
     # One thread per port — EVENTS+POLLING interleaved (wb-mqtt-serial).
     for port_key, pollers in by_port.items():
