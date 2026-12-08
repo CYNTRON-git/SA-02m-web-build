@@ -8,13 +8,17 @@ import unittest
 from unittest.mock import Mock, patch
 
 MODULE = Path(__file__).resolve().parents[3] / 'opt' / 'sa02m-modbus-mqtt'
-sys.path[:0] = [str(MODULE / 'tests'), str(MODULE)]
-from test_dtv_ce_channel_flags import _dtv
+sys.path.insert(0, str(MODULE))
+from bridge_dtv_ce import DTVPoller
 import bridge_mqtt as bm
 import mqtt_live_snapshot as snap
 
 ID = 'audit-fixture-dtv'
 PIN = 0x80ff0001
+
+
+def _dtv():
+    return DTVPoller({'id': ID, 'port': '/dev/COM4', 'address': 12, 'type': 'dtv'}, Mock())
 
 
 class BaselineEvidence(unittest.TestCase):
