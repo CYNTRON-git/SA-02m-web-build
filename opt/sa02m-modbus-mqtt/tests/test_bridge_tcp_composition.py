@@ -147,7 +147,13 @@ class TestCompose(_Isolated):
                 dict(kitchen, id=" kitchen ", address=3)]
         self.assertEqual([r["reason"] for r in self._compose(rows)[2]],
                          ["duplicate_mqtt_device_id"] * 2)
-        self.assertEqual(roster.admitted_families({"devices":rows}), {"kitchen":None," kitchen ":False})
+        evidence = roster.admitted_families({"devices": rows})
+        # Both duplicate physical registrations were rejected above; this
+        # family bit is an alarm guard, not an accepted poller. Leaving it
+        # None would preserve a stale False on a previously ordinary topic.
+        self.assertEqual(evidence, {"kitchen": True, " kitchen ": False})
+        self.assertEqual(roster.merge_families({"kitchen": False}, evidence),
+                         {"kitchen": True, " kitchen ": False})
 
     def test_family_evidence_matches_real_preparation_with_rejected_neighbours(self):
         from importlib.util import module_from_spec, spec_from_file_location
@@ -188,7 +194,13 @@ class TestCompose(_Isolated):
                          mock.patch("threading.Thread.start", side_effect=AssertionError("worker started")):
                         evidence = roster.admitted_families({"devices":rows})
                     self.assertIs(evidence["kitchen"], True)
-                    if rejected_id != "kitchen":
+                    if rejected_id == "ordinary" and bad["type"] == "led":
+                        # A rejected possible LED shares the exact topic ID
+                        # of a healthy non-LED. Protect it even if the cached
+                        # classification was non-LED; do not admit the row.
+                        self.assertIs(evidence[rejected_id], True)
+                        self.assertIs(roster.merge_families({rejected_id: False}, evidence)[rejected_id], True)
+                    elif rejected_id != "kitchen":
                         self.assertIsNone(evidence[rejected_id])
                     if rejected_id != "ordinary":
                         self.assertIs(evidence["ordinary"], False)
