@@ -58,18 +58,23 @@ def stopbits_of(value) -> int:
 class DevicePoller:
     @observed_method
     def _poll_cyntron_serial(self) -> None:
-        """Native MR/DTV/CE profile: FC04, 270 low word then 271 high word.
-
-        Other profiles must declare their own register table and word order;
-        never infer either from the returned number or silently fall back.
-        """
+        """Publish the explicitly configured native FC04 identity, never guess."""
         try:
+            order = self.cfg.get("serial_word_order", "legacy-low-high")
+            if order not in ("legacy-low-high", "wb-high-low"):
+                raise ValueError("unverified serial word order")
+            expected = self.cfg.get("expected_serial")
+            if "expected_serial" in self.cfg and (
+                type(expected) is not int or not 0 < expected < 0xffffffff
+            ):
+                raise ValueError("invalid serial pin")
             words = self.read_input_registers(self.address, 270, 2)
             if len(words) != 2 or any(type(w) is not int or not 0 <= w <= 0xffff for w in words):
                 raise ValueError("invalid serial register pair")
-            sn = words[0] | (words[1] << 16)
-            if sn in (0, 0xffffffff):
-                raise ValueError("blank serial register pair")
+            lo, hi = words if order == "legacy-low-high" else reversed(words)
+            sn = (hi << 16) | lo
+            if sn in (0, 0xffffffff) or (expected is not None and sn != expected):
+                raise ValueError("blank or mismatched serial")
         except bridge_serial.ScanHold:
             raise
         except Exception:
