@@ -403,6 +403,17 @@ def main() -> None:
     except Exception:
         log.exception("scan lease server did not start")
 
+    try:
+        import bridge_dtv_web_view
+
+        def dtv_receipt():
+            identity = bridge_dtv_identity.active
+            return identity.report() if identity is not None else {"ok": False}
+
+        bridge_dtv_web_view.serve_if_enabled(dtv_receipt)
+    except Exception:
+        log.exception("local DTV web receipt did not start")
+
     pid_jobs = None
     has_carel = any(p.cfg.get("type") == "carel" for p in _pollers)
     next_pid_start = 0
