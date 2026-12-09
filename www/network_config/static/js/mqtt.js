@@ -139,7 +139,7 @@ function scanShortName(scanDev, type) {
   if (type === 'dtv') return 'ДТВ-RS-485';
   if (type === 'ce02m3') return 'СЭ-02м-3';
   if (type === 'led') return 'LED';
-  if (type === 'template') return 'MTD262-MB';
+  if (type === 'template') return (scanDev.template && scanDev.type_name) || 'MTD262-MB';
   if (type === 'carel') {
     return scanDev.family === 'uaria' ? 'Carel uAria' : 'Carel c.pCOmini';
   }
@@ -3056,7 +3056,7 @@ function appendScanDevice(dev) {
     typeSelect.appendChild(ph);
   }
   for (const [val, lbl] of typeOptions) {
-    const opt = h('option', {value: val}, lbl);
+    const opt = h('option', {value: val}, val === 'template' && dev.type === 'template' ? (dev.type_name || lbl) : lbl);
     if (val === devType) opt.selected = true;
     typeSelect.appendChild(opt);
   }
@@ -3093,7 +3093,7 @@ function appendScanDevice(dev) {
         };
         return addBtn;
       })());
-  const sn = dev.fast_serial ?? dev.register_serial;
+  const sn = dev.identity_error ? null : (dev.fast_serial ?? dev.register_serial);
   const wireSn = scanSerialHex(sn);
   view.tbody.appendChild(h('tr', {},
     h('td', {'class': 'mono'}, String(dev.addr)),
@@ -3182,6 +3182,7 @@ async function postScanPhase(body, signal, onDevice, onProgress) {
 
 async function runScan() {
   const viaEl = document.getElementById('mqtt-scan-via');
+  const fastProfile = document.getElementById('mqtt-scan-fast-profile')?.value === 'legacy' ? 'legacy' : 'modern';
   const portEl  = document.getElementById('mqtt-scan-port');
   const baudEl  = document.getElementById('mqtt-scan-baud');
   const rangeEl = document.getElementById('mqtt-scan-range');
@@ -3243,7 +3244,7 @@ async function runScan() {
     // actionable until that information has been applied.
     const fastDevices = new Map();
     const fast = await postScanPhase(
-      Object.assign({}, base, {phase: 'fast'}), ac.signal,
+      Object.assign({}, base, {phase: 'fast', fast_profile: fastProfile}), ac.signal,
       (dev) => { if (dev) fastDevices.set(Number(dev.addr), dev); }, onProgress);
     if (!alive()) return;
     if (fast.error) {
@@ -3384,6 +3385,7 @@ function addGatewayDeviceFromScan(scanDev, type, name, gateway) {
 }
 
 function addDeviceFromScan(scanDev, type, name, port, baud, gateway) {
+  if (scanDev.identity_error) return;
   if (!type) {
     showToast('Выберите тип устройства', 'warn');
     return;

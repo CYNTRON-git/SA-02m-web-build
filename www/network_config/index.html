@@ -1487,6 +1487,13 @@
             <span class="gw-field-label">TCP-порт</span>
             <input id="mqtt-scan-tcp" class="gw-field-control" type="number" min="1" max="65535" value="4001">
           </label>
+          <label class="gw-field">
+            <span class="gw-field-label">Профиль быстрого поиска</span>
+            <select id="mqtt-scan-fast-profile" class="gw-field-control">
+              <option value="modern" selected>Fast Modbus (0x46)</option>
+              <option value="legacy">WB legacy (0x60)</option>
+            </select>
+          </label>
           <label class="gw-field gw-field--scan-range">
             <span class="gw-field-label">Адреса</span>
             <select id="mqtt-scan-range" class="gw-field-control">
@@ -1857,7 +1864,7 @@
   </div>
 </div>
 
-<script src="static/js/i18n.js?v=1.0.8.4&r=wbscan-f076efd2b52c"></script>
+<script src="static/js/i18n.js?v=1.0.8.4&r=wbscan-2c8342a9d4c6"></script>
 <script src="static/js/app.js?v=1.0.8.4&r=audio1"></script>
 <script src="static/js/app/status.js?v=1.0.8.4&r=ioquality1"></script>
 <script src="static/js/app/hw.js?v=1.0.8.4&r=ioquality1"></script>
@@ -1871,7 +1878,7 @@
 <script src="static/js/flasher/bridge-relink.js?v=1.0.8.4&r=mtd1"></script>
 <script src="static/js/flasher/mtd.js?v=1.0.8.4&r=mtd3"></script>
 <script src="static/js/flasher.js?v=1.0.8.4&r=fl2"></script>
-<script type="module" src="static/js/mqtt.js?v=1.0.8.4&r=wbscan-e2c150f12a47"></script>
+<script type="module" src="static/js/mqtt.js?v=1.0.8.4&r=wbscan-682994330347"></script>
 <script src="static/js/gateway.js?v=1.0.8.4&r=gwport2"></script>
 <script type="module" src="static/js/devices.js?v=1.0.8.4&r=presence83"></script>
 <script src="static/js/cloud.js?v=1.0.8.4&r=audit39a"></script>

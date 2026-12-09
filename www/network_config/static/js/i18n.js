@@ -1382,6 +1382,7 @@
     'IP шлюза': 'Gateway IP',
     'Укажите IP шлюза и TCP-порт': 'Enter the gateway IP and TCP port',
     'Поиск устройств через шлюз': 'Scanning devices through the gateway',
+    'Профиль быстрого поиска': 'Fast scan profile',
     'Быстрый поиск…': 'Fast search…',
     'Быстрый поиск: нет ответа.': 'Fast scan: no response.',
     'Быстрый поиск завершён не полностью.': 'Fast scan did not complete.',

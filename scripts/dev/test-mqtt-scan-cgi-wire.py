@@ -122,6 +122,8 @@ class WireCGI(unittest.TestCase):
                         # Respond to read-only identity probe only. No driver implementation reused.
                         if head[1] == 4 and req[2:6] == bytes.fromhex("00000001"):
                             inner.wfile.write(packet(bytes([head[0], 4, 2, 0, 15])))
+                        elif head[1] == 3 and req[2:6] == bytes.fromhex("0122000C"):
+                            inner.wfile.write(packet(bytes([head[0], 0x83, 2])))
                         elif head[1] not in (3, 4):
                             raise AssertionError("unexpected command " + req.hex())
 
@@ -143,7 +145,8 @@ class WireCGI(unittest.TestCase):
         self.assertEqual(leases, [{k: params[k] for k in ("via", "host", "tcp_port")}])
         self.assertEqual(trace, [
             packet(bytes([253, fc, 1 if i == 0 else 2])).hex() for i in range(len(sequence))
-        ] + [packet(bytes([a, 4, 0, 0, 0, 1])).hex() for a, _ in allowed])
+        ] + [packet(bytes([a, *probe])).hex() for a, _ in allowed
+             for probe in ((3, 1, 0x22, 0, 12), (4, 0, 0, 0, 1))])
         self.assertEqual([x.get("event") for x in rows].count("done"), 1)
         done = rows[-1]
         self.assertTrue(done["ok"])
