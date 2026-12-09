@@ -717,6 +717,197 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(manager.values['UnitFileState'], 'enabled-runtime')
         self.assertIn('enable --runtime', manager.calls)
 
+    def prepare_refresh(self, managed=False, legacy=False):
+        prefix = self.layout.nodes / self.package['node_version'] if managed else self.layout.local
+        self.npm = prefix / 'lib/node_modules/npm'
+        self.npm.mkdir(parents=True)
+        (self.npm / 'package.json').write_text('{"name":"npm","version":"1"}')
+        (self.npm / 'dependency').write_text('original')
+        self.custom = self.npm.parent / 'user-global'
+        self.custom.mkdir()
+        (self.custom / 'keep').write_text('user module')
+        executable = prefix / 'bin/node'
+        executable.parent.mkdir(parents=True)
+        executable.write_bytes(b'original ELF')
+        if managed:
+            self.layout.node_link.parent.mkdir(parents=True)
+            self.layout.node_link.symlink_to(executable)
+        self.manager = FakeManager(active=True, enabled='enabled')
+        self.manager.values['WorkingDirectory'] = str(self.user_dir)
+        self.patches.enter_context(mock.patch.object(vendor, 'trusted_file', side_effect=lambda path, _size: path.read_bytes()))
+        old = self.layout.target
+        (old / '.sa02m-inventory.json').write_text(json.dumps(vendor.tree_inventory(old)))
+        if legacy:
+            self.layout.legacy.parent.mkdir(parents=True, exist_ok=True)
+            old.rename(self.layout.legacy)
+        self.old_runtime = self.layout.legacy if legacy else old
+        self.layout.cache.mkdir(parents=True)
+        self.retired = self.layout.cache / 'released-old.tgz'
+        self.retired.write_bytes(b'authenticated previous archive')
+        self.unrelated = self.layout.cache / 'user-archive.tgz'
+        self.unrelated.write_bytes(b'unrelated bytes')
+        self.package['upgrade_from'] = [{'npm_tree_sha256': vendor.npm_tree_sha256(self.npm),
+            'runtime_inventory_sha256': vendor.digest(self.old_runtime / '.sa02m-inventory.json'),
+            'archives': [{'filename': self.retired.name, 'sha256': vendor.digest(self.retired)},
+                         {'filename': self.unrelated.name, 'sha256': '0' * 64}]}]
+        new = self.source / 'node-v22.23.5-linux-armv7l'
+        (new / 'bin').mkdir(parents=True)
+        shutil.copy2(executable, new / 'bin/node')
+        new_npm = new / 'lib/node_modules/npm'
+        shutil.copytree(self.npm, new_npm)
+        (new_npm / 'dependency').write_text('patched')
+        archive = self.source / 'new-node.tgz'
+        with tarfile.open(archive, 'w:gz') as tf:
+            tf.add(new, arcname=new.name)
+        self.package['node'] = {'filename': archive.name, 'root': new.name, 'size': archive.stat().st_size,
+                                'sha256': vendor.digest(archive), 'url': None}
+
+    def refresh(self):
+        return vendor.refresh(self.package, self.manager, self.source, self.layout)
+
+    def test_refresh_existing_local_node_with_old_cache_and_idempotent_retry(self):
+        self.prepare_refresh()
+        self.assertCountEqual(self.refresh()['updated'], ['runtime', 'local_npm'])
+        self.assertEqual(self.manager.calls, ['stop', 'start'])
+        self.assertEqual(self.manager.values['UnitFileState'], 'enabled')
+        self.assertEqual((self.npm / 'dependency').read_text(), 'patched')
+        self.assertEqual((self.old_runtime / 'red.js').read_text(), 'new runtime')
+        self.assertEqual(self.layout.node_link.read_bytes(), b'original ELF')
+        self.assertEqual((self.custom / 'keep').read_text(), 'user module')
+        self.assertTrue(self.unrelated.is_file())
+        self.assertFalse(self.retired.exists())
+        self.assert_preserved_data()
+        receipt = json.loads((self.layout.receipts / 'node-red.json').read_text())
+        for key in ('runtime', 'node'):
+            self.assertEqual(vendor.digest(self.layout.cache / self.package[key]['filename']), receipt[key + '_sha256'])
+            (self.source / self.package[key]['filename']).unlink()
+        self.assertEqual(self.refresh()['updated'], [])
+        self.assertEqual(self.manager.calls, ['stop', 'start'])
+
+    def test_refresh_inactive_legacy_and_versioned_node_preserves_symlink(self):
+        self.prepare_refresh(managed=True, legacy=True)
+        self.manager = FakeManager()
+        self.assertCountEqual(self.refresh()['updated'], ['legacy_runtime', 'managed_npm'])
+        self.assertEqual(self.manager.calls, [])
+        self.assertTrue(self.layout.node_link.is_symlink())
+        self.assertFalse(self.layout.target.exists())
+        self.assertEqual((self.old_runtime / 'red.js').read_text(), 'new runtime')
+        self.assertEqual(self.manager.values['UnitFileState'], 'disabled')
+        self.assert_preserved_data()
+
+    def test_refresh_rejects_locally_modified_global_npm_before_runtime_change(self):
+        self.prepare_refresh()
+        (self.npm / 'dependency').write_text('locally customized')
+        with self.assertRaisesRegex(vendor.InstallError, 'existing_tree_modified'):
+            self.refresh()
+        self.assertEqual(self.manager.calls, [])
+        self.assertEqual((self.old_runtime / 'red.js').read_text(), 'old runtime')
+        self.assertEqual((self.custom / 'keep').read_text(), 'user module')
+        self.assertTrue(self.retired.exists())
+
+    def test_refresh_rejects_locally_modified_node_red_even_with_known_inventory(self):
+        self.prepare_refresh()
+        (self.old_runtime / 'red.js').write_text('locally customized')
+        with self.assertRaisesRegex(vendor.InstallError, 'existing_tree_modified'):
+            self.refresh()
+        self.assertEqual((self.npm / 'dependency').read_text(), 'original')
+        self.assertEqual(self.manager.calls, [])
+
+    def test_refresh_rejects_incompatible_existing_node_before_install_mutations(self):
+        self.prepare_refresh()
+        with mock.patch.object(vendor, 'verify_node', side_effect=vendor.InstallError('node_upgrade_required')):
+            with self.assertRaisesRegex(vendor.InstallError, 'node_upgrade_required'):
+                self.refresh()
+        self.assertEqual(self.manager.calls, [])
+        self.assertEqual((self.npm / 'dependency').read_text(), 'original')
+        self.assertEqual((self.old_runtime / 'red.js').read_text(), 'old runtime')
+
+    def test_refresh_failed_health_rolls_back_every_tree_then_retries(self):
+        self.prepare_refresh()
+        self.manager.failure = 'runtime_health_failed'
+        with self.assertRaisesRegex(vendor.InstallError, 'runtime_health_failed'):
+            self.refresh()
+        self.assertEqual((self.npm / 'dependency').read_text(), 'original')
+        self.assertEqual((self.old_runtime / 'red.js').read_text(), 'old runtime')
+        self.assertEqual(self.manager.values['ActiveState'], 'active')
+        self.assertTrue(self.retired.exists())
+        self.assertEqual(len(self.refresh()['updated']), 2)
+        self.assert_preserved_data()
+
+    def test_refresh_recovers_interrupted_directory_swap_before_new_attempt(self):
+        self.prepare_refresh()
+        rename = Path.rename
+        def interrupt(path, dest):
+            if path.name == 'new' and dest == self.npm:
+                raise SystemExit('interrupted process')
+            return rename(path, dest)
+        with mock.patch.object(Path, 'rename', interrupt), self.assertRaises(SystemExit):
+            self.refresh()
+        self.assertFalse(self.npm.exists())
+        self.assertEqual(self.manager.values['ActiveState'], 'inactive')
+        self.assertCountEqual(self.refresh()['updated'], ['runtime', 'local_npm'])
+        self.assertFalse((self.layout.receipts / 'node-red-refresh.json').exists())
+        self.assertEqual(self.manager.values['ActiveState'], 'active')
+        self.assertEqual((self.npm / 'dependency').read_text(), 'patched')
+        self.assert_preserved_data()
+
+    def test_refresh_recovers_original_prefix_with_a_new_manifest_without_history(self):
+        self.prepare_refresh(managed=True)
+        rename = Path.rename
+        def interrupt(path, dest):
+            if path.name == 'new' and dest == self.npm:
+                raise SystemExit
+            return rename(path, dest)
+        with mock.patch.object(Path, 'rename', interrupt), self.assertRaises(SystemExit):
+            self.refresh()
+        self.package['node_version'] = '23.0.0'
+        self.package.pop('upgrade_from')
+        self.assertEqual(self.refresh()['updated'], [])
+        self.assertEqual((self.npm / 'dependency').read_text(), 'original')
+        self.assertEqual((self.old_runtime / 'red.js').read_text(), 'old runtime')
+        self.assertEqual(self.manager.values['ActiveState'], 'active')
+
+    def test_refresh_recovery_rejects_changed_service_identity_before_commands(self):
+        self.prepare_refresh()
+        rename = Path.rename
+        def interrupt(path, dest):
+            if path.name == 'new' and dest == self.npm:
+                raise SystemExit
+            return rename(path, dest)
+        with mock.patch.object(Path, 'rename', interrupt), self.assertRaises(SystemExit):
+            self.refresh()
+        count = len(self.manager.calls)
+        self.manager.unit_identity = lambda name: {'Id': name, 'LoadState': 'loaded', 'Names': name,
+                                                   'FragmentPath': '/etc/systemd/system/' + name}
+        with self.assertRaisesRegex(vendor.InstallError, 'service_identity_conflict'):
+            self.refresh()
+        self.assertTrue((self.layout.receipts / 'node-red-refresh.json').is_file())
+        self.assertEqual(len(self.manager.calls), count)
+
+    def test_refresh_reclaims_orphaned_extraction_only_if_owner_marker_matches(self):
+        self.prepare_refresh()
+        stage = self.layout.cache / '.sa02m-nodered-refresh-work'
+        stage.mkdir(mode=0o700)
+        (stage / 'foreign').write_text('user content')
+        with self.assertRaisesRegex(vendor.InstallError, 'refresh_staging_conflict'):
+            self.refresh()
+        self.assertEqual((stage / 'foreign').read_text(), 'user content')
+        (stage / 'owner').write_text('sa02m-vendor-refresh-v1\n')
+        self.assertEqual(len(self.refresh()['updated']), 2)
+        self.assertFalse(stage.exists())
+
+    def test_refresh_absent_only_updates_verified_offline_cache(self):
+        self.prepare_refresh()
+        shutil.rmtree(self.npm)
+        shutil.rmtree(self.old_runtime)
+        self.assertEqual(self.refresh()['updated'], [])
+        self.assertEqual(self.manager.calls, [])
+        self.assertFalse(self.old_runtime.exists())
+        self.assertFalse(self.npm.exists())
+        self.assertFalse((self.layout.receipts / 'node-red.json').exists())
+        self.assertTrue(self.unrelated.is_file())
+        self.assertFalse(self.retired.exists())
+
     def test_fresh_node_uses_verified_versioned_directory(self):
         root_name = 'node-v22.23.5-linux-armv7l'
         directory = self.source / root_name

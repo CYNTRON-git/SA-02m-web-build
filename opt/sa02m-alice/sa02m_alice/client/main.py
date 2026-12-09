@@ -611,13 +611,11 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
         except Exception:
             return
         retained = bool(getattr(msg, "retain", False))
-        # The retained burst on subscribe is CACHED (query serves state from
-        # the cache) but never reported as a change — see note_mqtt. Two
-        # windows feed it: the global one right after connect, and a per-topic
-        # grace for the topics a reload just added. Left-to-right short-circuit
-        # keeps the grace lock off the live (non-retained) path entirely.
-        suppress = retained and (ignore_retained["active"] or grace.suppress(topic))
-        if registry.note_mqtt(topic, payload, retained=suppress):
+        # The broker's RETAIN bit marks a replay even if delivery was delayed
+        # beyond the subscribe window. Keep its value available to queries.
+        if retained and not (ignore_retained["active"] or grace.suppress(topic)):
+            log.debug("received retained MQTT replay after the subscribe window")
+        if registry.note_mqtt(topic, payload, retained=retained):
             blocks = registry.state_blocks_for_topic(topic)
             if blocks and sender:
                 sender.offer(blocks)

@@ -16,6 +16,15 @@
     "qs": "6.17.1",
     "ip-address": "10.7.6",
     "i18next": "26.3.4",
-    "npm": "11.21.3"
+    "npm": "11.21.3",
+    "tar": "8.1.2",
+    "ws@7.5.13": "7.5.14"
+  },
+  "sa02mArchiveIntegration": {
+    "patch_sha256": "165956c7159abcaf066dd96d0b11ad4ea72a900015f9e60906dc7c84460d3ed4",
+    "bundled_npm_source_tar": "7.5.22"
+  },
+  "engines": {
+    "node": ">=22.9.0"
   }
 }

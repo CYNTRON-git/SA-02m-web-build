@@ -305,7 +305,13 @@ service_present() {
     _cands=$2
     case "$_sid" in
         codesys)
-            [ -x /etc/init.d/codesyscontrol ] && return 0
+            if command -v sa02m_stack_installed >/dev/null 2>&1; then
+                sa02m_stack_installed CODESYS
+            else
+                [ -x /opt/codesys/bin/codesyscontrol.bin ] ||
+                    [ "$(dpkg-query -W -f='${db:Status-Status}' codesyscontrol 2>/dev/null)" = installed ]
+            fi
+            return $?
             ;;
         docker)
             command -v docker >/dev/null 2>&1 && return 0

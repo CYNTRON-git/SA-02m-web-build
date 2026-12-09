@@ -72,6 +72,9 @@ class StateSender:
         self._clock = clock or time.monotonic
         self._lock = threading.RLock()
         self._last_sent: Dict[str, float] = {}
+        # Only actual MQTT readings consume the float budget in this session.
+        # A device that recovers can prove it immediately with its next reading.
+        self._live_float_at: Dict[str, Dict[str, float]] = {}
         # Last SENT capability value per (device, type, instance), normalised
         # exactly as it goes into the batch. A live change whose value differs
         # from it bypasses the per-instance budget (B4, 1.0.6.26): a snapshot
@@ -107,6 +110,7 @@ class StateSender:
     def stop(self) -> None:
         with self._lock:
             self._stopped = True
+            self._live_float_at.clear()
             self._pending.clear()
             self._hold_for_normal.clear()
             self._fast = False
@@ -128,11 +132,7 @@ class StateSender:
         self._ingest(devices, bypass_rate=False, origin=C.ORIGIN_LIVE)
 
     def offer_snapshot(self, devices: List[Dict[str, Any]]) -> None:
-        """Same merge as offer; skip the per-instance rate, still stamp last_sent.
-
-        The stamp is deliberate for properties (a float sits in its 300 s
-        window either way). For capabilities it no longer suppresses a CHANGED
-        value — see the change-bypass in _ingest.
+        """Same merge as offer, without consuming a fresh float measurement slot.
 
         Used after the MQTT retained-settle window and on the history cadence
         (`STATE_SNAPSHOT_S`) so reconnect and graphs both report the cache
@@ -158,6 +158,14 @@ class StateSender:
                     # A down-edge stub has no caps/props; dropping it (the
                     # pre-fix path) left the hub painting last-known °C
                     # until someone opened the widget and queried.
+                    self._live_float_at.pop(did, None)
+                    prior = self._pending.get(C.ORIGIN_LIVE, {}).pop(did, None)
+                    if prior:
+                        # Keep this device's previous event before its loss.
+                        # Neighbours keep their own normal and fast deadlines.
+                        for cap in prior.get("capabilities", []):
+                            self._hold_for_normal.discard(_cap_key(did, cap))
+                        self._emit_batch(C.ORIGIN_LIVE, [prior], int(time.time()))
                     pending[did] = {
                         "id": did,
                         "capabilities": [],
@@ -201,11 +209,17 @@ class StateSender:
                     ptype = str(prop.get("type") or "")
                     key = "p:%s:%s:%s" % (did, ptype, _instance_of(prop))
                     rate = self._rate_for("property", ptype)
-                    if not bypass_rate:
-                        last = self._last_sent.get(key, 0.0)
-                        if now - last < rate:
+                    if ptype == "devices.properties.float":
+                        if not bypass_rate:
+                            live = self._live_float_at.setdefault(did, {})
+                            last = live.get(key)
+                            if last is not None and now - last < rate:
+                                continue
+                            live[key] = now
+                    else:
+                        if not bypass_rate and now - self._last_sent.get(key, 0.0) < rate:
                             continue
-                    self._last_sent[key] = now
+                        self._last_sent[key] = now
                     allowed_props.append(prop)
                     if self._is_event(ptype):
                         self._fast = True
@@ -298,13 +312,16 @@ class StateSender:
         self._fast = False
         ts = int(time.time())
         for origin, devices in batches:
-            payload = {"ts": ts, "origin": origin, "payload": {"devices": devices}}
-            try:
-                self._emit(payload)
-            except Exception as exc:
-                # The emit callback already reports a dead socket; anything
-                # else here is a bug worth a line, never a silent drop.
-                log.error("device_state (%s, %d device(s)) emit failed: %s", origin, len(devices), exc)
+            self._emit_batch(origin, devices, ts)
+
+    def _emit_batch(self, origin: str, devices: List[Dict[str, Any]], ts: int) -> None:
+        payload = {"ts": ts, "origin": origin, "payload": {"devices": devices}}
+        try:
+            self._emit(payload)
+        except Exception as exc:
+            # The emit callback already reports a dead socket; anything
+            # else here is a bug worth a line, never a silent drop.
+            log.error("device_state (%s, %d device(s)) emit failed: %s", origin, len(devices), exc)
 
     def _tick(self) -> float:
         """One scheduler step (caller holds the lock): flush what is due and

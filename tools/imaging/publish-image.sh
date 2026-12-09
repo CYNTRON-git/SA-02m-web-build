@@ -43,21 +43,33 @@ case "$IMAGE" in
 esac
 
 SHA_FILE="${IMAGE}.sha256"
-if [ ! -f "$SHA_FILE" ]; then
-    echo "WARN: missing $SHA_FILE — computing" >&2
-    (cd "$(dirname "$IMAGE")" && sha256sum "$(basename "$IMAGE")" > "$(basename "$SHA_FILE")")
+BASE="$(basename "$IMAGE")"
+private=$(mktemp -d "${TMPDIR:-/tmp}/sa02m-publish.XXXXXXXX")
+stage=''
+trap 'rm -rf -- "$private"; if [ -n "$stage" ]; then rm -rf -- "$stage"; fi' EXIT
+cp -- "$IMAGE" "$private/$BASE"
+python3 -I -B "$SCRIPT_DIR/release_ticket_scan.py" --image "$private/$BASE"
+SHA=$(sha256sum < "$private/$BASE" | awk '{print $1}')
+if [ -f "$SHA_FILE" ]; then
+    expected=$(awk 'NR == 1 {print $1}' "$SHA_FILE")
+    [ "$expected" = "$SHA" ] || { echo 'ERROR: image checksum mismatch' >&2; exit 1; }
+else
+    printf '%s  %s\n' "$SHA" "$BASE" > "$SHA_FILE"
 fi
 
+# Publish the exact private copy that was inspected, including its dated name.
 mkdir -p "$DEST"
-BASE="$(basename "$IMAGE")"
-cp -f "$IMAGE" "$DEST/$BASE"
-SHA=$(awk '{print $1}' "$SHA_FILE")
-printf '%s  %s\n' "$SHA" "$BASE" > "$DEST/${BASE}.sha256"
-
-# Atomic-ish switch of current.*
-cp -f "$DEST/$BASE" "$DEST/current.img.xz.tmp"
-mv -f "$DEST/current.img.xz.tmp" "$DEST/current.img.xz"
-printf '%s  current.img.xz\n' "$SHA" > "$DEST/current.img.xz.sha256"
+stage=$(mktemp -d "$DEST/.publish-image.XXXXXXXX")
+cp -- "$private/$BASE" "$stage/$BASE"
+published_sha=$(sha256sum < "$stage/$BASE" | awk '{print $1}')
+[ "$SHA" = "$published_sha" ] || { echo 'ERROR: staged image checksum mismatch' >&2; exit 1; }
+cp -- "$stage/$BASE" "$stage/current-copy"
+printf '%s  %s\n' "$SHA" "$BASE" > "$stage/dated.sha256"
+printf '%s  current.img.xz\n' "$SHA" > "$stage/current.sha256"
+mv -f "$stage/$BASE" "$DEST/$BASE"
+mv -f "$stage/dated.sha256" "$DEST/${BASE}.sha256"
+mv -f "$stage/current-copy" "$DEST/current.img.xz"
+mv -f "$stage/current.sha256" "$DEST/current.img.xz.sha256"
 
 # Symlink convenience (may fail on FAT dest — ignore)
 ln -sfn "$BASE" "$DEST/current.img.xz.link" 2>/dev/null || true

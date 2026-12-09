@@ -86,6 +86,8 @@ _DST_PREFIX_RES = (
     # Exact path only (1.0.7.19): the static-IP watchdog; never the directory.
     re.compile(r"^/usr/local/bin/fix-eth\.sh$"),
     re.compile(r"^/usr/local/share/sa02m/(vendor-payloads\.json|nodered\.service)$"),
+    re.compile(r"^/etc/network/if-pre-up\.d/sa02m-ethernet-mac$"),
+    re.compile(r"^/etc/systemd/system/mplc4\.service\.d/sa02m-ethernet-identity\.conf$"),
     re.compile(r"^/etc/dhcp/dhclient-exit-hooks\.d/eth1-default-route$"),
 )
 

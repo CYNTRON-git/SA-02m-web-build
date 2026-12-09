@@ -22,11 +22,29 @@ WWW_DIR="$SCRIPT_DIR/../www/network_config"
 SYSTEMD_DIR="$ETC_DIR/systemd"
 
 # ── htpasswd ──────────────────────────────────────────────────────────────
-log INFO "Создание htpasswd"
 mkdir -p /etc/nginx
-HASHED=$(openssl passwd -apr1 "$ADMIN_PASS")
-echo "admin:$HASHED" > "$AUTH_FILE"
-chmod 600 "$AUTH_FILE"
+if [[ -L "$AUTH_FILE" || -e "$AUTH_FILE" && ! -f "$AUTH_FILE" ]]; then
+    log ERR "Недопустимый тип файла htpasswd"
+    exit 1
+fi
+if [[ "${SA02M_INSTALL_MODE:-full}" == refresh && "${SA02M_INSTALL_PASS_GIVEN:-0}" != 1 && -f "$AUTH_FILE" ]]; then
+    log INFO "Сохранены учётные записи nginx"
+else
+    log INFO "Создание htpasswd"
+    if ! HASHED=$(openssl passwd -apr1 "$ADMIN_PASS"); then
+        log ERR "Не удалось создать хеш nginx"
+        exit 1
+    fi
+    [ -n "$HASHED" ] || { log ERR "Пустой хеш nginx"; exit 1; }
+    _ht_tmp=$(mktemp "${AUTH_FILE}.XXXXXXXX") || exit 1
+    if ! printf 'admin:%s\n' "$HASHED" > "$_ht_tmp" ||
+       { [ -f "$AUTH_FILE" ] && ! chown --reference="$AUTH_FILE" "$_ht_tmp"; } ||
+       ! mv -f "$_ht_tmp" "$AUTH_FILE"; then
+        rm -f "$_ht_tmp"
+        log ERR "Не удалось записать htpasswd"
+        exit 1
+    fi
+fi
 
 # ── nginx site config ─────────────────────────────────────────────────────
 # The port is the SAVED one (/etc/sa02m_web_port.conf — install.sh --port), never

@@ -107,6 +107,46 @@ else
     ok "sweeping ${#FILES[@]} installer files (install.sh + scripts/*.sh)"
 fi
 
+# Exercise the actual legacy nginx credential block against a private directory.
+d=$(mktemp -d)
+legacy_block=$(sed -n '/^# ── htpasswd /,/^# ── nginx site config /p' "$WEBSRV" |
+    sed 's@mkdir -p /etc/nginx@mkdir -p "$(dirname "$AUTH_FILE")"@')
+if (
+    export AUTH_FILE="$d/htpasswd" SA02M_INSTALL_MODE=refresh SA02M_INSTALL_PASS_GIVEN=0
+    export ADMIN_PASS=initial-fixture
+    log() { :; }
+    eval "$legacy_block" || exit 1
+    first=$(cat "$AUTH_FILE")
+    [[ "$first" == admin:\$apr1\$* ]] || exit 1
+    printf 'existing:custom-hash\nsecond:retained\n' > "$AUTH_FILE"
+    cp "$AUTH_FILE" "$d/original"
+    eval "$legacy_block" && cmp -s "$AUTH_FILE" "$d/original" || exit 1
+    export SA02M_INSTALL_PASS_GIVEN=1 ADMIN_PASS=changed-fixture
+    eval "$legacy_block" && ! cmp -s "$AUTH_FILE" "$d/original" || exit 1
+    row=$(cat "$AUTH_FILE")
+    salt=${row#*\$apr1\$}; salt=${salt%%\$*}
+    [[ "$row" == "admin:$(openssl passwd -apr1 -salt "$salt" changed-fixture)" ]] || exit 1
+    cp "$AUTH_FILE" "$d/before-failure"
+    openssl() { printf 'partial-output\n'; return 1; }
+    ! (eval "$legacy_block") && cmp -s "$AUTH_FILE" "$d/before-failure" || exit 1
+    unset -f openssl
+    rm -f "$AUTH_FILE"
+    for given in 0 1; do
+        SA02M_INSTALL_PASS_GIVEN=$given
+        ln -s "$d/before-failure" "$AUTH_FILE" || exit 1
+        ! (eval "$legacy_block") && [[ -L "$AUTH_FILE" ]] || exit 1
+        rm "$AUTH_FILE"
+        mkfifo "$AUTH_FILE" || exit 1
+        ! (eval "$legacy_block") && [[ -p "$AUTH_FILE" ]] || exit 1
+        rm "$AUTH_FILE"
+    done
+); then
+    ok "legacy nginx credentials survive refresh, bootstrap and explicit replacement"
+else
+    bad "legacy nginx credential refresh, bootstrap or explicit replacement failed"
+fi
+rm -rf "$d"
+
 # ── A. allow-list over every line naming the secret ────────────────────────
 # Whitespace-normalised (runs of blanks -> one space, ends trimmed). Quoted
 # heredoc: the lines are literal shell text, nothing below expands.
@@ -119,7 +159,7 @@ done <<'EOF'
 export ADMIN_PASS="cyntron"
 --pass) ADMIN_PASS="$2"; _ARG_PASS_SET=1; shift 2 ;;
 : "${ADMIN_PASS:=cyntron}"
-HASHED=$(openssl passwd -apr1 "$ADMIN_PASS")
+if ! HASHED=$(openssl passwd -apr1 "$ADMIN_PASS"); then
 _bootstrap_hash=$(web_auth_hash "${ADMIN_PASS}")
 web_auth_write admin "${_bootstrap_hash:-$ADMIN_PASS}" > "$_web_env_tmp"
 printf "SA02M_WEB_USER='admin'\nSA02M_WEB_PASS='%s'\n" "$(printf '%s' "${ADMIN_PASS}" | sed "s/'/'\\\\''/g")" > "$_web_env_tmp"

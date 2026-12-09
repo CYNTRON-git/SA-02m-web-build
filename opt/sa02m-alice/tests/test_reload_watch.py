@@ -330,18 +330,15 @@ class TestApplyReload(_DevicesFileCase):
         self.assertEqual(mqtt.unsubscribed, [])
 
     def test_retained_value_on_a_reloaded_topic_is_cached_but_not_reported(self):
-        """End to end through the registry, exactly as main.py computes it:
-        `suppress = retained and (global_window or grace.suppress(topic))`."""
+        """A reload's retained burst fills the query cache only."""
         self.write(_doc([TOPIC_A]))
         registry = DeviceRegistry()
         self.write(_doc([TOPIC_A, TOPIC_B]))
         grace = RetainedGrace()
         apply_reload(registry, _FakeMqtt(), grace, window_s=5.0, log=self.log)
 
-        ignore_retained = {"active": False}  # steady state, as after connect
-        retained = True
-        suppress = retained and (ignore_retained["active"] or grace.suppress(TOPIC_B))
-        reported = registry.note_mqtt(TOPIC_B, "21.5", retained=suppress)
+        self.assertTrue(grace.suppress(TOPIC_B))
+        reported = registry.note_mqtt(TOPIC_B, "21.5", retained=True)
 
         self.assertFalse(reported, "a reload's retained burst must not be reported")
         self.assertEqual(

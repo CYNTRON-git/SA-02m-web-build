@@ -108,6 +108,14 @@ def import_socketio():
         ) from exc
 
 
+def _websocket_context():
+    from .tls_socket import WebSocketTLSSocket
+
+    context = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
+    context.sslsocket_class = WebSocketTLSSocket
+    return context
+
+
 def build_ssl_context(
     certfile: str = C.CERT_FILE,
     keyfile: str = C.KEY_FILE,
@@ -119,7 +127,7 @@ def build_ssl_context(
     system roots and breaks verification of the gateway's Let's Encrypt cert.
     Alice CA is for nginx client-verify on the server side only.
     """
-    ctx = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
+    ctx = _websocket_context()
     _ = cafile  # reserved; not used for server verification
     ctx.load_cert_chain(certfile=certfile, keyfile=keyfile)
     return ctx
@@ -341,7 +349,8 @@ class AliceSocketIO:
             wss, _token_url = cloud_control_urls()
             use_tls = wss.startswith("wss://") or wss.startswith("https://")
             url, engine_path = split_engine_url(wss)
-            return url, engine_path, use_tls, None
+            options = {"sslopt": {"context": _websocket_context()}} if use_tls else None
+            return url, engine_path, use_tls, options
         wss, _http, path = gateway_urls()
         # Lab: ws:// skips TLS (LAN smoke). Production uses wss:// + mTLS.
         use_tls = wss.startswith("wss://") or wss.startswith("https://")
@@ -355,13 +364,7 @@ class AliceSocketIO:
         ws_extra = None
         if use_tls:
             # Client cert for nginx mTLS; system CAs verify the LE server cert.
-            ws_extra = {
-                "sslopt": {
-                    "certfile": C.CERT_FILE,
-                    "keyfile": C.KEY_FILE,
-                    "cert_reqs": ssl.CERT_REQUIRED,
-                }
-            }
+            ws_extra = {"sslopt": {"context": build_ssl_context()}}
         # Normalize to host root + engine path "controller/socket.io".
         # python-socketio joins socketio_path from the host root, not from a
         # path prefix left in the URL — leaving "/controller" in the URL made

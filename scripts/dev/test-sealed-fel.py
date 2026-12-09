@@ -2,11 +2,14 @@
 # comment-mutation-proof-exempt: runs the actual sealed receiver with private, file-backed eMMC and proves written boundaries, command exits, hashes and boot decisions.
 """Linux regression for the sealed BusyBox-compatible FEL receiver."""
 import hashlib
+import json
+import runpy
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'tools/imaging/autorun-sealed.sh'
@@ -14,6 +17,48 @@ SOURCE = ROOT / 'tools/imaging/autorun-sealed.sh'
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+class AssemblerRelease(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.assembler = runpy.run_path(str(ROOT / 'tools/imaging/assemble-sealed-fel.py'))
+
+    def test_versioned_boot_reference_and_media_identity(self):
+        load = self.assembler['release_media']
+        for version, label in [('1.0.8.3', 'SA02M1083'), ('1.0.8.4', 'SA02M1084')]:
+            reference = ROOT / f'tools/imaging/sa02m-1eth-{version}-boot.json'
+            disk, volume, expected = load('sa02m-1eth', version, reference)
+            self.assertEqual(disk, f'SA-02m-1eth-{version}-USB.img')
+            self.assertEqual(volume, label)
+            self.assertEqual(expected, json.loads(reference.read_bytes()))
+        with self.assertRaises(ValueError):
+            load('sa02m-1eth', '1.0.8.5', reference)
+        with self.assertRaises(ValueError):
+            load('sa02m-2eth', '1.0.8.4', reference)
+
+    def test_wrong_or_incomplete_boot_reference_is_rejected(self):
+        load = self.assembler['release_media']
+        original = json.loads((ROOT / 'tools/imaging/sa02m-1eth-1.0.8.4-boot.json').read_bytes())
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = Path(tmp) / 'reference.json'
+            for bad in ({**original, 'zImage.rt': '0'*64},
+                        {k: v for k, v in original.items() if k != 'zImage.smp'},
+                        {**original, 'arbitrary': '0'*64}):
+                with self.subTest(keys=sorted(bad)):
+                    ref.write_text(json.dumps(bad))
+                    with self.assertRaises(ValueError):
+                        load('sa02m-1eth', '1.0.8.4', ref)
+
+    def test_packaged_version_comes_from_ext4(self):
+        verify = self.assembler['verify_payload_version']
+        with patch.dict(verify.__globals__, run=lambda _: b'# release version\n1.0.8.4\n'):
+            verify(Path('candidate.raw'), 123, '1.0.8.4')
+            with self.assertRaises(ValueError):
+                verify(Path('candidate.raw'), 123, '1.0.8.3')
+        with patch.dict(verify.__globals__, run=lambda _: b''):
+            with self.assertRaises(ValueError):
+                verify(Path('candidate.raw'), 123, '1.0.8.4')
 
 
 class SealedReceiver(unittest.TestCase):

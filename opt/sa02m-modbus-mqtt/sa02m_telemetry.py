@@ -37,6 +37,7 @@ import logging
 import ipaddress
 import subprocess
 import threading
+import tempfile
 from pathlib import Path
 
 try:
@@ -1457,7 +1458,25 @@ def rs485_stats(port_idx: int) -> dict:
 
 
 # ── MQTT client ───────────────────────────────────────────────────────────────
+def save_panel_readback(path: Path, boot_id: str, variant: str, levels: dict, result: str) -> None:
+    """Publish the existing bus read to the local dashboard, including failed attempts."""
+    sampled = int(time.clock_gettime(time.CLOCK_BOOTTIME))
+    values = [levels.get(channel, -1) for channel in ("do", "beeper", "alarm_led")]
+    row = " ".join(map(str, [boot_id, variant, sampled, int(time.time()), result, *values]))
+    # /run is root-owned, volatile, and local to this boot. Readers see one complete sample.
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stage:
+        try:
+            stage.write(row + "\n")
+            stage.flush()
+            os.fchmod(stage.fileno(), 0o644)
+            os.replace(stage.name, path)
+        finally:
+            Path(stage.name).unlink(missing_ok=True)
+
+
 class TelemetryClient:
+    panel_readback: Path | None = None
+
     def __init__(self):
         self._device_id, self._device_id_source = _resolve_device_id()
         # MQTT 3.1 caps the client id at 23 bytes and the id above may now be
@@ -1754,11 +1773,24 @@ class TelemetryClient:
         # a retained `1` came to mean "off" and the app showed the opposite of
         # the hardware. A channel we cannot read is left unpublished rather
         # than reported as 0.
+        levels = {}
+        why = ""
         if self._hw:
             levels, why = self._hw.read_channels(variant)
             self._hw.read_log.note(why)
             for ctrl, level in levels.items():
                 self._pub(f"controls/{ctrl}", str(level))
+
+        if getattr(self, "panel_readback", None) is not None:
+            result = "measured" if levels else getattr(self, "_panel_hw_unavailable", "no_channels")
+            if why == "the expander did not answer the read":
+                result = "no_reply"
+            elif why:
+                result = "read_unavailable"
+            try:
+                save_panel_readback(self.panel_readback, self.boot_id, variant, levels, result)
+            except OSError as exc:
+                log.warning("Cannot publish panel hardware readback: %s", exc)
 
         # RS-485 stats
         for i in range(SERIAL_COUNT):
@@ -1783,6 +1815,7 @@ class TelemetryClient:
 
     def init_hw(self) -> None:
         profile = HwProfile.load()
+        self._panel_hw_unavailable = "no_channels"
         # Backend is honoured, not assumed (1.0.6.42). `disabled` is what an
         # integrator sets to keep software off this expander; `gpio_sysfs`
         # routes these channels to sysfs pins, which this daemon does not
@@ -1807,6 +1840,7 @@ class TelemetryClient:
         hw = PCA9536Control(profile)
         usable, detail = hw.init()
         if not usable:
+            self._panel_hw_unavailable = "init_failed"
             log.warning("PCA9536 init failed — HW control disabled")
             self._hw = None
             return
@@ -1899,6 +1933,8 @@ def main() -> None:
     signal.signal(signal.SIGTERM, lambda s, f: _stop.set())
     signal.signal(signal.SIGINT, lambda s, f: _stop.set())
     client = TelemetryClient()
+    client.boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    client.panel_readback = Path("/run/sa02m-hw-telemetry.sample")
     client.run()
 
 

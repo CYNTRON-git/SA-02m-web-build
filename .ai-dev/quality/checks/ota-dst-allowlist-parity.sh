@@ -205,6 +205,8 @@ ACCEPT = [
     "/etc/sudoers.d/sa02m-www",
     "/etc/default/sa02m-watchdog",
     "/etc/sa02m-update/trusted-keys/release.pem",
+    "/etc/network/if-pre-up.d/sa02m-ethernet-mac",
+    "/etc/systemd/system/mplc4.service.d/sa02m-ethernet-identity.conf",
     "/etc/dhcp/dhclient-exit-hooks.d/eth1-default-route",
     "/usr/local/bin/fix-eth.sh",
 ]
@@ -221,6 +223,8 @@ REFUSE = [
     "/usr/local/bin/x/fix-eth.sh",
     "/opt/other/x",
     "/var/www/html/index.html",
+    "/etc/network/if-pre-up.d/sa02m-ethernet-mac.backup",
+    "/etc/systemd/system/mplc4.service.d/sa02m-ethernet-identity.conf.bak",
     "/etc/dhcp/dhclient-exit-hooks.d/eth1-default-route.bak",
     "/etc/sa02m_web.conf",
 ]

@@ -97,6 +97,7 @@ done
 SA02M_INSTALL_MODE="${SA02M_INSTALL_MODE:-full}"
 SA02M_WITH_OPTIONAL="${SA02M_WITH_OPTIONAL:-0}"
 export SA02M_INSTALL_MODE SA02M_WITH_OPTIONAL
+export SA02M_INSTALL_PASS_GIVEN="$_ARG_PASS_SET"
 
 # ── Init log ───────────────────────────────────────────────────────────────
 mkdir -p "$(dirname "$LOG_FILE")"
@@ -282,6 +283,9 @@ sa02m_run_module() {
     sync
     return "$rc"
 }
+if [ -e "$SCRIPT_DIR/vendor/homekit" ] || [ -L "$SCRIPT_DIR/vendor/homekit" ]; then
+    /usr/bin/python3 -I "$SCRIPT_DIR/scripts/stage-homekit-wheels.py"
+fi
 sa02m_run_module 01-system.sh
 sa02m_run_module 02-network.sh
 sa02m_run_module 03-webserver.sh
@@ -349,7 +353,17 @@ sync
 if [ "${SA02M_SKIP_HOMEKIT:-0}" != "1" ] && [ -f "$SCRIPT_DIR/scripts/06c-homekit.sh" ] \
    && { [ "${SA02M_WITH_HOMEKIT:-0}" = "1" ] || id -u sa02m-homekit >/dev/null 2>&1; }; then
     log INFO "──── Опциональный модуль: Apple HomeKit (sa02m-homekit) ────"
-    sa02m_run_module 06c-homekit.sh || log WARN "06c-homekit.sh завершился с ошибкой"
+    hk_existing=0
+    [ ! -x /opt/sa02m-homekit-venv/bin/python ] || hk_existing=1
+    hk_rc=0
+    sa02m_run_module 06c-homekit.sh || hk_rc=$?
+    if [ "$hk_rc" -ne 0 ]; then
+        if [ "$hk_existing" = 1 ]; then
+            log ERR "Обновление ранее установленного HomeKit прервано"
+            exit "$hk_rc"
+        fi
+        log WARN "06c-homekit.sh завершился с ошибкой"
+    fi
 fi
 # BSH Home Connect client — OPT-IN, read-only (Operator decisions Q-E/Q-G;
 # docs/contracts/home-connect.md), never in the factory image. Same gate shape
@@ -365,7 +379,13 @@ fi
 
 if [ "${SA02M_SKIP_NODERED:-0}" != "1" ] && [ -f "$SCRIPT_DIR/scripts/07-nodered.sh" ]; then
     log INFO "──── Опциональный стек: Node-RED ────"
-    sa02m_run_module 07-nodered.sh || log WARN "07-nodered.sh завершился с ошибкой"
+    sa02m_run_module 07-nodered.sh || {
+        if [ "$SA02M_INSTALL_MODE" = refresh ]; then
+            log ERR "Не удалось проверить или обновить установленные зависимости Node-RED"
+            exit 1
+        fi
+        log WARN "07-nodered.sh завершился с ошибкой"
+    }
 fi
 
 if [ "${SA02M_SKIP_CODESYS:-0}" != "1" ] && [ -f "$SCRIPT_DIR/scripts/08-codesys.sh" ]; then

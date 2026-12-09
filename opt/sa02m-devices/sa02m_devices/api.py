@@ -13,7 +13,7 @@
   GET  /api/devices/history/export
   GET  /api/health                   (БЕЗ авторизации — единственный такой маршрут)
 
-Auth (1.0.6.65): every route but health needs a live panel session (the same
+Auth (1.0.6.65): every public route but health needs a live panel session (the same
 store the CGIs and the flasher read — websession.py, row websession-parity);
 a miss is a real 401. Every POST additionally needs the panel's X-SA02M-CSRF
 token; a refusal is HTTP 200 + the CGI-shaped E_CSRF body so app.js's one
@@ -47,6 +47,7 @@ import socket
 import socketserver
 import sqlite3
 import stat
+import struct
 import sys
 import threading
 from pathlib import Path
@@ -83,6 +84,7 @@ _stop = threading.Event()
 # `auto` TCP-compat sniff below all name this string; gate devices-api-upstream
 # pins the three homes together.
 SOCKET_PATH_DEFAULT = "/run/sa02m-devices/api.sock"
+HOME_EVENTS_PATH = "/internal/home/events"
 SOCKET_UPSTREAM_MARK = "unix:" + SOCKET_PATH_DEFAULT
 NGINX_SITE_FILE_DEFAULT = "/etc/nginx/sites-available/network_config"
 SOCKET_GROUP = "www-data"  # nginx workers run as www-data on Debian/Armbian
@@ -223,6 +225,17 @@ def build_listeners(
 
 def _json_bytes(data: Any) -> bytes:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _root_unix_peer(connection) -> bool:
+    """The Home daemon reads via the archive owner inside its own strict sandbox."""
+    if not hasattr(socket, "SO_PEERCRED") or connection.family != socket.AF_UNIX:
+        return False
+    try:
+        credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        return struct.unpack("3i", credentials)[1] == 0
+    except (OSError, struct.error):
+        return False
 
 
 def _send_json(handler: BaseHTTPRequestHandler, data: Any, status: int = 200) -> None:
@@ -564,6 +577,11 @@ class DevicesAPIHandler(BaseHTTPRequestHandler):
                 self,
                 {"ok": True, "service": "sa02m-devices-api", "version": __version__},
             )
+        if path == HOME_EVENTS_PATH:
+            if not _root_unix_peer(self.connection):
+                return self._unauthorized()
+            data, status = handle_events(qs)
+            return _send_json(self, data, status)
         if not self._authorised():
             return self._unauthorized()
 

@@ -2,28 +2,52 @@
   "packages": {
     "node-red": {
       "architecture": "armv7l",
-      "inventory_sha256": "3e842f3f0d2b4c730afc1bf3c5680e766f0d36a9e038865da06ab86c12d8b614",
+      "inventory_sha256": "ba8f31480b370e42025bae456574761b0e3e967870e2bfd6c40f72febfb33e8b",
       "node": {
-        "filename": "node-v22.23.5-linux-armv7l-npm-11.21.3.tar.xz",
+        "filename": "node-v22.23.5-linux-armv7l-npm-11.21.3-4a9b4ecee44c.tar.xz",
         "root": "node-v22.23.5-linux-armv7l",
-        "sha256": "2a5ff29b1148dd508677143770660691af56a89ab5d74e07cef49edf9fcd173b",
-        "size": 26905228,
+        "sha256": "d6e75319965e5ff8c79030f5f07a33a09f4f9b11147b8f1e5386129458029351",
+        "size": 27068828,
         "url": null
       },
-      "node_engines": "^20.17.0 || >=22.9.0",
+      "node_engines": ">=22.9.0",
       "node_version": "22.23.5",
       "runtime": {
-        "filename": "node-red-4.1.13-947159fd23d7.tar.gz",
+        "filename": "node-red-4.1.13-4a9b4ecee44c.tar.gz",
         "root": "node-red",
-        "sha256": "4333a881637c7dc46fb7e5c9202f1da08fff0843dc1c8782707c0d8ebb85c081",
-        "size": 23228209,
+        "sha256": "c2738ae586b3a055babf7a59cfe25a6ac8ec9909bb46c0d24a3eea2a01080a27",
+        "size": 24070976,
         "url": null
       },
-      "source_lock_sha256": "947159fd23d7b5417a2e046999127cae1cc68189ba07eaab95f4eb633ab2e8e6",
-      "source_manifest_sha256": "242a851feeab244fe1c5c6d71db25d7c9c3643314f14279132b3a607857585b8",
+      "source_lock_sha256": "a5d0f83c2a41795df5e90abf9125a1b436e0ef1ed5367bacf420137576cca94d",
+      "source_manifest_sha256": "78cf0ca56d7ae991cc82e757643a28566193867bd438522dc608bf651e550c2a",
       "unit": {
         "sha256": "3a251a0fd39f0d58d423a5721c1b820e998883588e0029ea0dcb309ef3478a32"
       },
+      "upgrade_from": [
+        {
+          "archives": [
+            {
+              "filename": "node-red-4.1.13-947159fd23d7.tar.gz",
+              "sha256": "4333a881637c7dc46fb7e5c9202f1da08fff0843dc1c8782707c0d8ebb85c081"
+            },
+            {
+              "filename": "node-v22.23.5-linux-armv7l-npm-11.21.3.tar.xz",
+              "sha256": "2a5ff29b1148dd508677143770660691af56a89ab5d74e07cef49edf9fcd173b"
+            },
+            {
+              "filename": "node-red-4.1.13.tar.gz",
+              "sha256": "f901a3577075d03048b812b24e37df0bf3a8164569bbb714cf6e466fa9660948"
+            },
+            {
+              "filename": "node-v22.23.5-linux-armv7l.tar.xz",
+              "sha256": "1c3e15d38e4cafbbf74377ac070cd9d7e0418c673e1f6332f38f1d4762a699f9"
+            }
+          ],
+          "npm_tree_sha256": "13a13c3780f81902aa1a08a727b6ab47597890deb15543d27c34a450059b4a10",
+          "runtime_inventory_sha256": "3e842f3f0d2b4c730afc1bf3c5680e766f0d36a9e038865da06ab86c12d8b614"
+        }
+      ],
       "version": "4.1.13"
     }
   },

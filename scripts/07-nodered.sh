@@ -26,31 +26,35 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# Refresh never replaces or enables an optional third-party runtime.
-case "$(sa02m_stack_verdict NODERED)" in
-    skip-disabled) log INFO "Node-RED отключён оператором — пропуск"; exit 0 ;;
-    skip-absent) log INFO "refresh: Node-RED отсутствует — пропуск"; exit 0 ;;
-    overlay) log INFO "refresh: существующий Node-RED сохраняется; runtime обновляется только явной установкой"; exit 0 ;;
-esac
 if [ -n "${SA02M_ROOTFS_BUILD:-}" ]; then
     log INFO "Сборка rootfs: проверенный payload устанавливается на устройстве; службы не запускаются"
     exit 0
 fi
 HELPER=/usr/local/lib/sa02m-vendor-install.py
+NODERED_SRC="${SA02M_NODERED_DIR:-/opt/vendor-installers/nodered}"
+if [ -z "${SA02M_NODERED_DIR:-}" ] && [ -d "$BASE_DIR/vendor/nodered" ]; then
+    NODERED_SRC="$BASE_DIR/vendor/nodered"
+fi
+ACTION=install
+MODE=--preserve
+case "$(sa02m_stack_verdict NODERED)" in
+    overlay|skip-absent|skip-disabled) ACTION=refresh ;;
+    install)
+        sa02m_svc_capture nodered.service node-red.service
+        if [ "${SA02M_SVC_EN[nodered.service]-}" = absent ] && [ "$NO_START" = 0 ]; then
+            MODE=--activate
+        fi ;;
+    *) log ERR "Node-RED: неизвестная политика установки"; exit 1 ;;
+esac
 if [ ! -f "$HELPER" ]; then
+    if [ "$ACTION" = refresh ]; then
+        log ERR "Node-RED: отсутствует проверяющий установщик обновления"
+        exit 1
+    fi
     log WARN "Node-RED: отсутствует общий установщик; сначала выполните 03-webserver.sh"
     exit 0
 fi
-NODERED_SRC="${SA02M_NODERED_DIR:-/opt/vendor-installers/nodered}"
-if [ ! -d "$NODERED_SRC" ] && [ -d "$BASE_DIR/vendor/nodered" ]; then
-    NODERED_SRC="$BASE_DIR/vendor/nodered"
-fi
-sa02m_svc_capture nodered.service node-red.service
-MODE=--preserve
-if [ "${SA02M_SVC_EN[nodered.service]-}" = absent ] && [ "$NO_START" = 0 ]; then
-    MODE=--activate
-fi
-if OUT=$(/usr/bin/python3 -I "$HELPER" install node-red "$MODE" --user "$NODERED_USER" --port "$NODERED_PORT" --offline-dir "$NODERED_SRC" 2>>"$LOG_FILE"); then
+if OUT=$(/usr/bin/python3 -I "$HELPER" "$ACTION" node-red "$MODE" --user "$NODERED_USER" --port "$NODERED_PORT" --offline-dir "$NODERED_SRC" 2>>"$LOG_FILE"); then
     if ! printf '%s' "$OUT" | /usr/bin/python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") is True and d.get("id")=="node-red" else 1)'; then
         log ERR "Node-RED: установщик не подтвердил результат"
         exit 1
@@ -59,10 +63,18 @@ else
     ERROR=$(printf '%s' "$OUT" | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("error","install_failed"))' 2>/dev/null) || ERROR=install_failed
     case "$ERROR" in
         payload_unavailable|manifest_unavailable)
+            if [ "$ACTION" = refresh ]; then
+                log ERR "Node-RED: не удалось проверить зависимости обновления ($ERROR)"
+                exit 1
+            fi
             log WARN "Node-RED: проверенный payload недоступен ($ERROR); существующий runtime сохранён"
             exit 0 ;;
         *) log ERR "Node-RED: установка не выполнена ($ERROR); результат: $OUT"; exit 1 ;;
     esac
+fi
+if [ "$ACTION" = refresh ]; then
+    log OK "Node-RED: проверены установленные компоненты и офлайн-архивы ($OUT)"
+    exit 0
 fi
 # The helper already restarted a previously running service exactly once.
 # Its timestamp witness makes the canonical policy application a no-op restart.

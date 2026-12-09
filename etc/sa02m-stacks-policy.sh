@@ -119,6 +119,10 @@ _sa02m_stack_unit_file() {
     return 1
 }
 
+sa02m_codesys_package_installed() {
+    [ "$(dpkg-query -W -f='${db:Status-Status}' codesyscontrol 2>/dev/null)" = installed ]
+}
+
 # sa02m_stack_installed <ID> → 0 iff the stack is live on the box (installer-
 # side one home; the ctl's service_present keeps its own UI-oriented resolver —
 # an accepted, cross-referenced parallel: delegating it would break `list` on
@@ -132,8 +136,8 @@ sa02m_stack_installed() {
             command -v node-red >/dev/null 2>&1
             ;;
         CODESYS)
-            dpkg -s codesyscontrol >/dev/null 2>&1 && return 0
-            [ -x "$_si_r/etc/init.d/codesyscontrol" ]
+            [ -x "$_si_r/opt/codesys/bin/codesyscontrol.bin" ] && return 0
+            sa02m_codesys_package_installed
             ;;
         MPLC)
             # The runtime payload, not its wrappers: /etc/init.d/mplc4 and

@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from urllib.parse import urlencode
 
 from ..common.config_store import devices_lock, load_devices
 from ..config import api as config
-from .contract import APIError, encoded
+from .bridge import UnixConnection
+from .contract import APIError, MAX_RESPONSE, encoded
 
 
 class BoardAdapter:
@@ -20,7 +23,10 @@ class BoardAdapter:
         return config.listed_scenarios()
 
     def catalog(self, resource):
-        return load_devices().get(resource, [])
+        rows = load_devices().get(resource, [])
+        if resource == "devices":
+            return [{k: v for k, v in row.items() if k != "video_stream_url"} for row in rows]
+        return rows
 
     @contextmanager
     def consistent_read(self):
@@ -85,12 +91,18 @@ class BoardAdapter:
             if op == "device.rename":
                 out = config.rename_device(tid, data.get("name"))
             elif op == "device.upsert":
+                if "video_stream_url" in data:
+                    raise APIError(422, "configure_camera_source_in_panel")
                 if tid:
                     previous = next((d for d in load_devices().get("devices", []) if d.get("id") == tid), None)
                     if previous is None:
                         raise APIError(404, "device_not_found")
                     data = {**previous, **data}
+                    if data.get("type") != "devices.types.camera":
+                        data.pop("video_stream_url", None)
                 out = config.upsert_device(data)
+                if isinstance(out.get("device"), dict):
+                    out["device"].pop("video_stream_url", None)
             elif op == "device.delete":
                 out = config.delete_device(tid)
             elif kind in ("room", "group"):
@@ -160,7 +172,22 @@ class BoardAdapter:
             except ValueError as exc:
                 raise APIError(400, "invalid_range") from exc
             query.update(limit=[str(limit)], t0=[str(t0)], t1=[str(t1)])
-            body, status = archive.handle_events(query)
+            # The archive owner selects the active USB/eMMC backend and holds
+            # the journal guard in its own mount namespace.
+            connection = UnixConnection(archive.SOCKET_PATH_DEFAULT, timeout=35)
+            try:
+                connection.request("GET", "/internal/home/events?" + urlencode(query, doseq=True))
+                response = connection.getresponse()
+                raw = response.read(MAX_RESPONSE + 1)
+                if response.status not in (200, 400, 503) or len(raw) > MAX_RESPONSE:
+                    raise ValueError("invalid archive response")
+                body, status = json.loads(raw), response.status
+                if not isinstance(body, dict):
+                    raise ValueError("invalid archive response")
+            except (OSError, ValueError, http.client.HTTPException):
+                body, status = {"ok": False, "error": "journal_unavailable"}, 503
+            finally:
+                connection.close()
         else:
             if query.get("range", ["1h"])[0] not in ("1h", "6h", "24h", "7d", "30d"):
                 raise APIError(400, "invalid_range")

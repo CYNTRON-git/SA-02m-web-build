@@ -283,6 +283,23 @@ class _RunHarness(unittest.TestCase):
 
 
 class TestResubscribeThroughRun(_RunHarness):
+    def test_a_delayed_retained_delivery_never_supplies_a_live_observation(self):
+        offers = []
+        counts = []
+        def script(n, clock):
+            if n == 2:
+                self.paho().deliver(DO_TOPIC, "1", retain=True)
+                counts.append(len(offers))
+                self.paho().deliver(DO_TOPIC, "0", retain=False)
+                counts.append(len(offers))
+            elif n >= 3:
+                client_main._stop.set()
+
+        with mock.patch.object(client_main.RetainedGrace, "suppress", return_value=False), \
+                mock.patch.object(client_main.StateSender, "offer", side_effect=offers.append):
+            self.assertEqual(self.run_client(script), 0)
+        self.assertEqual(counts, [0, 1], "a delayed broker replay was offered as live")
+
     def test_a_broker_reconnect_resubscribes_the_current_set_at_qos1(self):
         """T2 — the defect. paho brings the socket back by itself; the
         subscriptions come back only if on_connect re-sends them."""

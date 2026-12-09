@@ -80,6 +80,19 @@ def main():
         package(fixture, version)
     package(external, '1.0.0', False)
 
+    target_version = package_manifest['node_version']
+    header_text = f"#define NODE_MAJOR_VERSION {target_version.split('.')[0]}\n".encode()
+    header_name = f'node-v{target_version}-headers.tar.gz'
+    header_data = io.BytesIO()
+    with tarfile.open(fileobj=header_data, mode='w:gz') as tf:
+        entry = tarfile.TarInfo(f'node-v{target_version}/include/node/node_version.h')
+        entry.size = len(header_text)
+        tf.addfile(entry, io.BytesIO(header_text))
+    header_archive = header_data.getvalue()
+    header_files = {f'v{target_version}/{header_name}': header_archive,
+                    f'v{target_version}/SHASUMS256.txt':
+                        (hashlib.sha256(header_archive).hexdigest() + '  ' + header_name + '\n').encode()}
+
     class Registry(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -87,7 +100,9 @@ def main():
         def do_GET(self):
             path = self.path.split('?')[0].strip('/')
             events.append({'method': 'GET', 'path': path})
-            if path.endswith('.tgz') and (out / path).is_file():
+            if path in header_files:
+                data, content_type = header_files[path], 'application/octet-stream'
+            elif path.endswith('.tgz') and (out / path).is_file():
                 data, content_type = (out / path).read_bytes(), 'application/octet-stream'
             elif path in packages:
                 versions = {}
@@ -182,6 +197,20 @@ def main():
     try:
         start()
         assert broker.poll() is None, 'MQTT fixture failed'
+        # Send a normal ping over the real editor upgrade route.
+        ws_probe = """const WS = require(process.argv[1]);
+const client = new WS(process.argv[2]);
+const timer = setTimeout(() => process.exit(1), 5000);
+client.once('open', () => client.ping('sa02m'));
+client.once('pong', data => {
+  if (data.toString() !== 'sa02m') process.exit(1);
+  clearTimeout(timer);
+  client.close();
+});
+client.on('error', () => process.exit(1));"""
+        subprocess.run([str(args.node), '-e', ws_probe, str(runtime / 'node_modules/ws'),
+                        f'ws://127.0.0.1:{port}/admin/comms'], check=True, timeout=10)
+        checks.append('editor WebSocket handshake and ping/pong')
         expect('POST', '/admin/nodes', {'module': fixture, 'version': '1.0.0', 'url': registry_url + '/' + packages[fixture]['1.0.0'][1].name})
         checks.append('palette URL install with real packaged npm')
         assert expect('GET', '/admin/nodes/' + fixture)['version'] == '1.0.0'
@@ -225,6 +254,50 @@ def main():
         expect('POST', '/admin/nodes', {'module': fixture, 'version': '1.0.0', 'url': str(packages[fixture]['1.0.0'][1])})
         expect('DELETE', '/admin/nodes/' + fixture, status=204)
         checks.append('failed registry install, successful retry, local tar install and remove')
+        # This exercises the editor's upload endpoint and its own tar reader.
+        upload = packages[fixture]['1.0.1'][1]
+        boundary = 'sa02m-palette-local-fixture'
+        multipart = (f'--{boundary}\r\n'
+                     f'Content-Disposition: form-data; name="tarball"; filename="{upload.name}"\r\n'
+                     'Content-Type: application/gzip\r\n\r\n').encode()
+        req = urllib.request.Request(f'http://127.0.0.1:{port}/admin/nodes',
+            data=multipart + upload.read_bytes() + f'\r\n--{boundary}--\r\n'.encode(),
+            headers={'Content-Type': 'multipart/form-data; boundary=' + boundary, 'Accept': 'application/json'})
+        with urllib.request.urlopen(req, timeout=45) as response:
+            assert response.status == 200 and fixture in response.read().decode()
+        expect('DELETE', '/admin/nodes/' + fixture, status=204)
+        checks.append('editor multipart palette upload, unpack, install and removal')
+
+        cli = [str(args.node), str(runtime / 'node_modules/npm/bin/npm-cli.js')]
+        work = out / 'npm-offline'
+        work.mkdir()
+        (work / 'package.json').write_text('{"name":"sa02m-offline-pack","version":"1.0.0","main":"index.js"}')
+        (work / 'index.js').write_text('module.exports = 42\n')
+        env = {**os.environ, 'npm_config_offline': 'true', 'npm_config_audit': 'false',
+               'npm_config_cache': str(out / 'npm-cache'), 'npm_config_fund': 'false'}
+        packed = subprocess.check_output([*cli, 'pack', '--json', '--ignore-scripts'], cwd=work, env=env, timeout=30)
+        packed = json.loads(packed)[0]
+        assert {f['path'] for f in packed['files']} == {'index.js', 'package.json'}
+        consumer = out / 'npm-consumer'
+        consumer.mkdir()
+        (consumer / 'package.json').write_text('{"name":"sa02m-local-consumer","version":"1.0.0","private":true}')
+        subprocess.run([*cli, 'install', '--ignore-scripts', str(work / packed['filename'])],
+                       cwd=consumer, env=env, check=True, capture_output=True, timeout=30)
+        assert subprocess.check_output([str(args.node), '-p', "require('sa02m-offline-pack')"],
+                                       cwd=consumer, text=True).strip() == '42'
+        diff = subprocess.check_output([*cli, 'diff', '--diff', str(packages[fixture]['1.0.0'][1]),
+                                        '--diff', str(upload)], cwd=consumer, env=env, text=True, timeout=30)
+        assert 'index.js' in diff and '1.0.1' in diff
+        checks.append('offline packaged npm pack, local installation, module readback and archive diff')
+
+        gyp = runtime / 'node_modules/npm/node_modules/node-gyp/bin/node-gyp.js'
+        headers = out / 'node-headers'
+        subprocess.run([str(args.node), str(gyp), 'install', '--target=' + target_version,
+                        '--devdir=' + str(headers), '--dist-url=' + registry_url],
+                       check=True, capture_output=True, timeout=30)
+        assert (headers / target_version / 'include/node/node_version.h').read_bytes() == header_text
+        checks.append('node-gyp streamed and verified synthetic headers from the loopback registry')
+
         trace = '\n'.join(p.read_text() for p in out.glob('runtime-*.log'))
         assert str(runtime / 'node_modules/npm/bin/npm-cli.js') in trace
         assert 'allow-remote' not in trace

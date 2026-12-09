@@ -649,8 +649,11 @@ sa02m_hw_gpio_state() {
         return
     fi
     if [ -r "/sys/class/gpio/gpio${n}/value" ]; then
-        IFS= read -r v < "/sys/class/gpio/gpio${n}/value"
-        printf '%s\n' "${v:-0}"
+        if IFS= read -r v < "/sys/class/gpio/gpio${n}/value" && [[ "$v" == 0 || "$v" == 1 ]]; then
+            printf '%s\n' "$v"
+        else
+            echo -1
+        fi
     else
         echo -1
     fi
@@ -758,6 +761,113 @@ sa02m_hw_detect_channel_pins() {
 SA02M_HW_METRICS_CACHE="${SA02M_HW_METRICS_CACHE:-/tmp/sa02m_status_cache/hw_metrics.snapshot}"
 SA02M_HW_METRICS_CACHE_TTL="${SA02M_HW_METRICS_CACHE_TTL:-15}"
 
+# Accept the argument vectors actually launched by sa02m-usb-power.sh and the
+# boot unit. A saved PID or state file alone does not prove the line is held.
+sa02m_hw_holder_level() {
+    local chip=$1 line=$2
+    shift 2
+    [[ "${1##*/}" == gpioset ]] || return 1
+    shift
+    case "$1" in
+        -m)
+            case "${2:-}" in
+                signal|wait) shift 2 ;;
+                time)
+                    shift 2
+                    case "$1" in
+                        -s) [[ "$2" == 604800 ]] || return 1; shift 2 ;;
+                        --usec=604800000000) shift ;;
+                        *) return 1 ;;
+                    esac ;;
+                *) return 1 ;;
+            esac ;;
+    esac
+    [[ $# == 2 && "$1" == "$chip" ]] || return 1
+    case "$2" in
+        "$line=0") sa02m_hw_usb_line_to_user_logical 0 ;;
+        "$line=1") sa02m_hw_usb_line_to_user_logical 1 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Only a successful manual operation, or an explicit readback, snapshots the
+# existing sysfs value attributes. Never export a GPIO, change its direction,
+# or request an I2C/gpiod line here. A failed read stays unknown.
+sa02m_hw_panel_capture_sysfs() {
+    local out beep led usb=-1
+    out=-1
+    if sa02m_hw_channel_supported do; then out=$(sa02m_hw_gpio_state "$SA02M_GPIO_DO"); fi
+    beep=$(sa02m_hw_gpio_state "$SA02M_GPIO_BEEPER")
+    led=$(sa02m_hw_gpio_state "$SA02M_GPIO_ALARM_LED")
+    if ! sa02m_hw_usb_power_use_gpiod; then
+        usb=$(sa02m_hw_gpio_state "$SA02M_GPIO_USB_POWER")
+        case "$usb" in 0|1) usb=$(sa02m_hw_usb_line_to_user_logical "$usb") ;; esac
+    fi
+    sa02m_hw_panel_save_sysfs "$out" "$beep" "$led" "$usb"
+}
+
+sa02m_hw_panel_save_sysfs() {
+    local out=$1 beep=$2 led=$3 usb=$4
+    local sample="${SA02M_HW_METRICS_CACHE}.gpio" tmp boot uptime state=gpio_unavailable
+    local variant=${SA02M_HW_VARIANT_SNAPSHOT:-$(sa02m_hw_variant)}
+    IFS= read -r boot < /proc/sys/kernel/random/boot_id && read -r uptime _ < /proc/uptime || return 1
+    # A hidden DO in the 2ETH wire schema is null; the on-disk unknown value is -1.
+    [[ "$out" == 0 || "$out" == 1 ]] || out=-1
+    if sa02m_hw_usb_power_use_gpiod; then usb=-1; fi
+    if [[ "$out" != -1 || "$beep" != -1 || "$led" != -1 || "$usb" != -1 ]]; then state=measured_gpio; fi
+    sa02m_hw_metrics_cache_ensure_dir
+    tmp=$(mktemp "${sample}.XXXXXXXX") || return 1
+    if printf '%s %s %s %s %s %s %s %s %s\n' "$boot" "$variant" "${uptime%.*}" "$EPOCHSECONDS" "$state" "$out" "$beep" "$led" "$usb" > "$tmp" &&
+       chmod 644 "$tmp" && mv -f "$tmp" "$sample"; then return 0; fi
+    rm -f "$tmp"
+    return 1
+}
+
+# The periodic dashboard reads only records. No I2C, gpioget or gpio exports.
+sa02m_hw_panel_readback() {
+    local sample=${SA02M_HW_PANEL_SAMPLE:-/run/sa02m-hw-telemetry.sample} source=telemetry
+    local boot variant tick stamp state out beep led usb extra current uptime
+    HW_SAMPLE_STATE=waiting HW_SAMPLE_UPTIME=null HW_SAMPLE_TIME=null HW_USB_SOURCE=unknown HW_USB_UPTIME=null
+    HW_DO=-1 HW_BEEP=-1 HW_LED=-1 HW_USB=-1
+    if [[ "$HW_BACKEND" == gpio_sysfs ]]; then
+        sample="${SA02M_HW_METRICS_CACHE}.gpio"
+        source=gpio
+        HW_SAMPLE_STATE=gpio_waiting
+    fi
+    if [ -r "$sample" ] && IFS=' ' read -r boot variant tick stamp state out beep led usb extra < "$sample" &&
+       IFS= read -r current < /proc/sys/kernel/random/boot_id && read -r uptime _ < /proc/uptime &&
+       [[ "$boot" == "$current" && "$variant" == "$SA02M_HW_VARIANT_SNAPSHOT" && -z "$extra" &&
+          "$tick" =~ ^(0|[1-9][0-9]{0,9})$ && "$stamp" =~ ^[1-9][0-9]{0,10}$ &&
+          "$out $beep $led" =~ ^(-1|0|1)\ (-1|0|1)\ (-1|0|1)$ ]] &&
+       { [[ "$source" == telemetry && -z "$usb" && "$state" =~ ^(measured|no_channels|no_reply|read_unavailable|init_failed)$ ]] ||
+         [[ "$source" == gpio && "$usb" =~ ^(-1|0|1)$ && "$state" =~ ^(measured_gpio|gpio_unavailable)$ ]]; } &&
+       (( tick <= ${uptime%.*} )); then
+        HW_SAMPLE_STATE=$state
+        if [[ "$state" == measured || "$state" == measured_gpio ]]; then
+            HW_SAMPLE_TIME=$stamp HW_SAMPLE_UPTIME=$tick
+            HW_DO=$out HW_BEEP=$beep HW_LED=$led
+            if [[ "$source" == gpio && "$usb" != -1 ]] && ! sa02m_hw_usb_power_use_gpiod; then
+                HW_USB=$usb HW_USB_SOURCE=gpio_sysfs HW_USB_UPTIME=$tick
+            fi
+        fi
+    fi
+    if sa02m_hw_usb_power_use_gpiod; then
+        local pid value chip
+        local -a argv
+        chip=$(sa02m_hw_usb_gpiod_chip)
+        for pid in $(pgrep -u 0 -x gpioset 2>/dev/null); do
+            if [ -r "/proc/$pid/cmdline" ] &&
+               mapfile -d '' -t argv 2>/dev/null < "/proc/$pid/cmdline" &&
+               value=$(sa02m_hw_holder_level "$chip" "$SA02M_GPIO_USB_GPIOD_LINE" "${argv[@]}"); then
+                HW_USB=$value HW_USB_SOURCE=gpio_holder
+                if read -r uptime _ < /proc/uptime; then HW_USB_UPTIME=${uptime%.*}; fi
+                break
+            fi
+        done
+    fi
+    sa02m_hw_normalize_capabilities
+}
+
 sa02m_hw_metrics_cache_dir() {
     dirname "$SA02M_HW_METRICS_CACHE"
 }
@@ -854,6 +964,7 @@ sa02m_hw_metrics_cache_patch_channel() {
     [ "$val" = "0" ] || [ "$val" = "1" ] || return 1
     sa02m_hw_metrics_cache_ensure_dir
     HW_BACKEND=$(sa02m_hw_backend)
+    if [ "$HW_BACKEND" = gpio_sysfs ]; then sa02m_hw_panel_capture_sysfs || true; fi
     sa02m_hw_detect_channel_pins
     if ! sa02m_hw_metrics_cache_load 2>/dev/null; then
         sa02m_hw_collect_metrics

@@ -102,15 +102,59 @@ VERIFY_OWNER_START=$(awk '{print $22}' "/proc/$$/stat")
 LANIP=$(ip -4 addr show scope global 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)
 echo "== board $(hostname) ${LANIP:-<no LAN address>} — verifying $VER =="
 
-# 1 web version: VERSION == APP_VERSION == every ?v= in the served markup
+# 1 web version: VERSION, APP_VERSION and the local assets loaded by both pages.
 V=$(tr -d '\r' < "$WEB_ROOT/VERSION" 2>/dev/null | grep -E '^[0-9]+(\.[0-9]+){1,3}$' | head -1)
 A=$(grep -oE "APP_VERSION *= *['\"][0-9.]+" "$WEB_ROOT/static/js/app.js" 2>/dev/null | grep -oE '[0-9.]+$')
-SKEW=$(grep -hoE '\?v=[0-9.]+' "$WEB_ROOT/index.html" "$WEB_ROOT/login.html" 2>/dev/null \
-       | grep -v "?v=$VER" | sort -u | head -3)
-if [ "$V" = "$VER" ] && [ "$A" = "$VER" ] && [ -z "$SKEW" ]; then
-    ok "1 web version $VER (VERSION + APP_VERSION + every ?v=)"
+if ASSETS=$(python3 -I -S -B - "$VER" "$WEB_ROOT/index.html" "$WEB_ROOT/login.html" <<'ASSET_VERSIONS'
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+import sys
+
+class LocalAssets(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.count = 0
+
+    def handle_starttag(self, tag, pairs):
+        attrs = dict(pairs)
+        if tag in ("script", "img"):
+            url = attrs.get("src")
+        elif tag == "link":
+            rel = set((attrs.get("rel") or "").lower().split())
+            if not rel.intersection({"stylesheet", "icon", "apple-touch-icon", "mask-icon",
+                                     "preload", "modulepreload", "prefetch", "manifest"}):
+                return
+            url = attrs.get("href")
+        else:
+            return
+        if not url:
+            return
+        asset = urlsplit(url)
+        if asset.scheme or asset.netloc or not asset.path:
+            return
+        if parse_qs(asset.query, keep_blank_values=True).get("v") != [sys.argv[1]]:
+            raise ValueError(f"wrong or missing version for {asset.path}")
+        self.count += 1
+
+total = 0
+for path in map(Path, sys.argv[2:]):
+    parser = LocalAssets()
+    try:
+        parser.feed(path.read_text(encoding="utf-8"))
+        parser.close()
+        if not parser.count:
+            raise ValueError("no local assets found")
+    except (OSError, ValueError) as err:
+        print(f"{path.name}: {err}")
+        sys.exit(1)
+    total += parser.count
+print(f"{total} local assets")
+ASSET_VERSIONS
+) && [ "$V" = "$VER" ] && [ "$A" = "$VER" ]; then
+    ok "1 web version $VER (VERSION + APP_VERSION + $ASSETS)"
 else
-    no "1 web version: VERSION=$V APP_VERSION=$A skew='$SKEW'"
+    no "1 web version: VERSION=$V APP_VERSION=$A assets='$ASSETS'"
 fi
 
 # 2 core units active. A unit the board does not ship is not a failure — only a

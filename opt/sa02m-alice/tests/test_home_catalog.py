@@ -71,6 +71,20 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(after["vendor_extension"], {"version": 7})
         self.assertEqual(after["capabilities"][0]["vendor_binding"], 42)
 
+    def test_camera_source_is_panel_owned_and_not_in_home_responses(self):
+        url = "https://media.example.org/pattern/index.m3u8"
+        doc = json.loads(self.catalog.read_text())
+        doc["devices"][0].update(type="devices.types.camera", video_stream_url=url)
+        self.catalog.write_text(json.dumps(doc))
+        self.assertNotIn(url, json.dumps(self.adapter.catalog("devices")))
+        updated = self.adapter.configure(self.command("device.upsert", {"device_id": "lamp"}, {"name": "Camera"}))
+        self.assertNotIn(url, json.dumps(updated))
+        self.assertEqual(json.loads(self.catalog.read_text())["devices"][0]["video_stream_url"], url)
+        with self.assertRaises(APIError):
+            self.adapter.configure(self.command("device.upsert", {"device_id": "lamp"}, {"video_stream_url": ""}))
+        self.adapter.configure(self.command("device.upsert", {"device_id": "lamp"}, {"type": "devices.types.light"}))
+        self.assertNotIn("video_stream_url", json.loads(self.catalog.read_text())["devices"][0])
+
     def test_full_get_upsert_preserves_nested_extensions_and_empty_code(self):
         doc = store.load(self.path)
         row = doc["scenarios"][0]

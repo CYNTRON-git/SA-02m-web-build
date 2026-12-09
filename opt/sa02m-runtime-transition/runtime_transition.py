@@ -14,6 +14,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from files import ACTIVE, CACHE, HEX, MANAGER, STATE, boot, bounded_command, directory, optional, read, release_groups, source_id, sync, write_json
 import image_epoch
+import retirement
 from units import before_images, discover, install, restore, rollback_dropins, stop, validate_journal, verify_dropins, verify_processes
 
 EPOCH = STATE / 'epoch.json'
@@ -51,8 +52,16 @@ def exclusive(path):
         os.close(fd)
 
 
+class ServiceOperationsPending(BlockingIOError):
+    """The cache fenced new registrations while a validated service operation finishes."""
+
+
 def cache(action):
-    run(['/bin/sh', str(CACHE), action])
+    result = bounded_command(['/bin/sh', str(CACHE), action], 20)
+    if action == '--pause-epoch' and result.returncode == 76:
+        raise ServiceOperationsPending('service_operations_pending')
+    if result.returncode:
+        raise ValueError('failed:sh:' + str(result.returncode))
 
 
 def verify_admission():
@@ -128,6 +137,16 @@ def status(phase, reason, source, **extra):
     return entry
 
 
+def installed_receipt(info, current_boot):
+    if (not info or (info.get('phase'), info.get('reason')) not in
+            (('complete', 'verified'), ('pending', 'service_operations_pending'), ('failed', 'service_operations_timeout'))
+            or info.get('boot_id') != current_boot or not isinstance(info.get('source'), str)
+            or not HEX.fullmatch(info['source']) or not isinstance(info.get('runtime'), dict)):
+        return False
+    return (optional(ACTIVE) == info['runtime'] and optional(EPOCH) ==
+            {'schema': 1, 'phase': 'owned', 'boot_id': current_boot, 'source': info['source']})
+
+
 def public_status():
     pending = {'schema': 1, 'phase': 'pending', 'reason': 'activation_unverified'}
     if os.path.lexists(image_epoch.CAPTURE):
@@ -141,11 +160,7 @@ def public_status():
             or not isinstance(info.get('reason'), str) or len(info['reason']) > 64):
         raise ValueError('invalid_activation_status')
     if info['phase'] == 'complete':
-        runtime_receipt = optional(ACTIVE)
-        epoch = optional(EPOCH)
-        if (not isinstance(info.get('source'), str) or not HEX.fullmatch(info['source'])
-                or not isinstance(runtime_receipt, dict) or runtime_receipt != info.get('runtime')
-                or epoch != {'schema': 1, 'phase': 'owned', 'source': info['source'], 'boot_id': current_boot}
+        if (not installed_receipt(info, current_boot)
                 or not OWNED.exists() or read(OWNED, 37).decode().strip() != current_boot):
             return pending
     return info
@@ -249,16 +264,16 @@ def activate(identity, current_boot):
     if old_tx is not None:
         rollback(old_tx)
     previous = optional(STATUS)
-    if (previous and previous.get('phase') == 'complete' and previous.get('source') == identity
-            and previous.get('boot_id') == current_boot and previous.get('runtime') == optional(ACTIVE)
-            and isinstance(previous.get('runtime'), dict)):
+    if installed_receipt(previous, current_boot) and previous['source'] == identity:
         if runtime('verify', previous['runtime']['release_id']) != previous['runtime']:
             raise ValueError('unstable_published_runtime')
         services, _ = discover()
         verify_dropins(services)
         verify_processes(services, previous['runtime']['release_id'])
         cache('--open-epoch')
-        return previous
+        if previous['phase'] == 'complete':
+            return previous
+        return status('complete', 'verified', identity, runtime=previous['runtime'])
     candidate = runtime('prepare')
     if runtime('verify', candidate['release_id']) != candidate:
         raise ValueError('unstable_staged_runtime')
@@ -315,7 +330,7 @@ def main():
         print(json.dumps(info))
         return 0
     release = len(sys.argv) == 3 and sys.argv[1] == 'release-capture'
-    if (not release and sys.argv[1:] not in (['activate'],['capture-receipt'])) or os.geteuid() != 0 or not sys.flags.isolated or not sys.flags.no_site:
+    if (not release and sys.argv[1:] not in (['activate'],['activate-final-poll'],['capture-receipt'])) or os.geteuid() != 0 or not sys.flags.isolated or not sys.flags.no_site:
         return 1
     verify_admission()
     directory(STATE, create=True)
@@ -332,7 +347,19 @@ def main():
             return 75
         try:
             had_marker = os.path.lexists(OWNED)
-            cache('--pause-epoch')
+            try:
+                cache('--pause-epoch')
+            except ServiceOperationsPending:
+                previous = optional(STATUS) if not image_epoch.pending() else None
+                receipt = {}
+                if installed_receipt(previous, boot()):
+                    identity = previous['source']
+                    receipt['runtime'] = previous['runtime']
+                if sys.argv[1] == 'activate-final-poll':
+                    print(json.dumps(status('failed', 'service_operations_timeout', identity, **receipt)))
+                    return 1
+                print(json.dumps(status('pending', 'service_operations_pending', identity, **receipt)))
+                return 77
             if delivery_busy():
                 print(json.dumps(status('pending', 'delivery_incomplete', None)))
                 return 75
@@ -354,7 +381,10 @@ def main():
                 print(json.dumps(status('pending', 'ordinary_reboot_required', identity)))
                 return 75
             try:
-                result = activate(identity, boot())
+                current_boot = boot()
+                previous_epoch = optional(EPOCH)
+                result = activate(identity, current_boot)
+                retirement.retire(previous_epoch, result, current_boot)
             except (ValueError, OSError, subprocess.SubprocessError):
                 if JOURNAL.exists():
                     rollback(optional(JOURNAL))

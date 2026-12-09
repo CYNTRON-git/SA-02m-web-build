@@ -21,7 +21,7 @@ REQUIRED = frozenset({
     'opt/sa02m-devices/sa02m_devices/stand_devices.py', 'opt/sa02m-devices/sa02m_devices/devices_widgets.py',
     *('www/network_config/' + name for name in ('cgi-bin/status.cgi', 'cgi-bin/cmd_exec.cgi', 'static/js/app/rs485.js',
                                                 'static/js/devices.js', 'static/js/i18n.js','index.html')),
-    *(TRANSITION + name for name in ('files.py','units.py','image_epoch.py','runtime_transition.py')),
+    *(TRANSITION + name for name in ('files.py','units.py','image_epoch.py','retirement.py','runtime_transition.py')),
     *(MANAGER + name for name in ('runtime.py','consumers.json','launch.py','runtime.json','bridge.json',
                                    'integrity.py','native_guard.py','probe.py','home.lock','gateway.lock','mqtt.lock','opcua.lock','snmp.lock')),
     *('opt/sa02m-rs485-roster/' + name for name in ('model_alias.py','devices_tables.py','roster_files.py',

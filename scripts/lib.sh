@@ -530,7 +530,7 @@ sa02m_install_web_control() {
         /opt/sa02m-runtime-transition /opt/sa02m-python-manager/wheelhouse /opt/sa02m-mqtt-opcua /etc/systemd/system || return 1
     sa02m_atomic_install -m 0644 -o root -g root "$tree/opt/sa02m-mqtt-opcua/sa02m-mqtt-opcua-managed.py" \
         /opt/sa02m-mqtt-opcua/sa02m-mqtt-opcua-managed.py || return 1
-    for name in files.py units.py image_epoch.py runtime_transition.py; do
+    for name in files.py units.py image_epoch.py retirement.py runtime_transition.py; do
         sa02m_atomic_install -m 0644 -o root -g root "$tree/opt/sa02m-runtime-transition/$name" "/opt/sa02m-runtime-transition/$name" || return 1
     done
     local manager="$tree/opt/sa02m-python-manager" file wheelset
@@ -1208,10 +1208,14 @@ sa02m_pip_install() {
 # interpreter derives its prefix from its own location; nothing here uses
 # the console-script shebangs). Returns 0 iff <venv> is current; never aborts.
 sa02m_venv_install_locked() {
-    local venv=$1 lock=$2 probe=$3 wheelhouse=${4:-}
+    local venv=$1 lock=$2 probe=$3 wheelhouse=${4:-} product_wheels=${5:-}
     local sec=${SA02M_PIP_TIMEOUT_SEC:-600}
     local new="$venv.sa02m-new" old="$venv.sa02m-old" want have=""
     local -a src=()
+    local -a probe_command=(-I -c "import $probe")
+    if (( $# > 5 )); then
+        probe_command=(-I "${@:6}")
+    fi
     if [ ! -f "$lock" ]; then
         log WARN "lock-файл $lock не найден — зависимости $venv не установлены"
         return 1
@@ -1225,7 +1229,7 @@ sa02m_venv_install_locked() {
     if [ -x "$venv/bin/python" ] && [ -f "$venv/.sa02m-lock.sha256" ]; then
         have=$(head -c 128 "$venv/.sa02m-lock.sha256" 2>/dev/null) || have=""
         have=${have%%[[:space:]]*}
-        if [ "$have" = "$want" ] && "$venv/bin/python" -c "import $probe" >/dev/null 2>&1; then
+        if [ "$have" = "$want" ] && "$venv/bin/python" "${probe_command[@]}" >/dev/null 2>&1; then
             log INFO "venv $venv уже соответствует $(basename "$lock") — без изменений"
             return 0
         fi
@@ -1239,6 +1243,9 @@ sa02m_venv_install_locked() {
         log WARN "ОФФЛАЙН и нет wheelhouse${wheelhouse:+ ($wheelhouse)}: зависимости $venv не установлены"
         return 1
     fi
+    if [ -n "$product_wheels" ] && [ -d "$product_wheels" ]; then
+        src+=(--find-links "$product_wheels")
+    fi
     rm -rf -- "$new" "$old" 2>/dev/null || true
     if ! timeout "$sec" python3 -m venv --system-site-packages "$new" >>"$LOG_FILE" 2>&1; then
         rm -rf -- "$new" 2>/dev/null || true
@@ -1246,13 +1253,13 @@ sa02m_venv_install_locked() {
         return 1
     fi
     if ! timeout "$sec" "$new/bin/python" -m pip install --quiet --no-cache-dir \
-            --disable-pip-version-check --require-hashes --no-deps --only-binary=:all: \
+            --disable-pip-version-check --ignore-installed --require-hashes --no-deps --only-binary=:all: \
             "${src[@]}" -r "$lock" >>"$LOG_FILE" 2>&1; then
         rm -rf -- "$new" 2>/dev/null || true
         log WARN "установка колёс по $(basename "$lock") не удалась/таймаут — живой $venv не тронут (см. $LOG_FILE)"
         return 1
     fi
-    if ! "$new/bin/python" -c "import $probe" >>"$LOG_FILE" 2>&1; then
+    if ! "$new/bin/python" "${probe_command[@]}" >>"$LOG_FILE" 2>&1; then
         rm -rf -- "$new" 2>/dev/null || true
         log WARN "новый venv не импортирует $probe — живой $venv не тронут"
         return 1

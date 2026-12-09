@@ -89,7 +89,8 @@ class TestHandshakeSelection(unittest.TestCase):
         self.assertEqual(url, "wss://cloud.cyntron.ru")
         self.assertEqual(engine_path, "control/socket.io")
         self.assertTrue(use_tls)
-        self.assertIsNone(ws_extra)  # no sslopt certfile/keyfile → no client cert
+        self.assertEqual(set(ws_extra["sslopt"]), {"context"})
+        self.assertTrue(ws_extra["sslopt"]["context"].check_hostname)
 
     def test_cloud_target_does_not_require_the_alice_cert(self):
         # The Yandex profile raises FileNotFoundError without a cert; the

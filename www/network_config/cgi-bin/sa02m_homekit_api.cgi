@@ -92,7 +92,28 @@ if [ ! -f "$HK_ROOT/sa02m_homekit/api.py" ]; then
     exit 0
 fi
 
+# A web-only refresh can leave the old dispatch installed. Prevent it from
+# committing a toggle before the matching PID 1 worker has been delivered.
+if [ "$METHOD" = POST ] && ! grep -Fxq 'PANEL_TOGGLE_PROTOCOL = 2' "$HK_ROOT/sa02m_homekit/api.py"; then
+    kind=$(printf '%s' "$BODY" | timeout 4 python3 -I -c '
+import json, sys
+try:
+    body = json.load(sys.stdin)
+except ValueError:
+    body = None
+print("toggle" if isinstance(body, dict) and body.get("action") in ("enable", "disable") else "other")') || kind=unknown
+    if [ "$kind" != other ]; then echo '{"ok":false,"error":"full_update_required"}'; exit 0; fi
+fi
+# A settings write and the worker must not rewrite the same config concurrently.
+# Release the lock before sudo: reset/unlink/restart take it in the privileged helper.
+lock=/usr/local/sbin/sa02m-homekit-web-trigger.sh
+if [ "$METHOD" = POST ] && [ -f "$lock" ]; then
+    if ! exec 7<"$lock" || ! flock -w 1 7; then
+        echo '{"ok":false,"error":"busy"}'; exit 0
+    fi
+fi
 OUT=$(printf '%s' "$BODY" | PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HK_ROOT" timeout 8 python3 -m sa02m_homekit.api "$METHOD") || OUT=""
+exec 7<&-
 RESULT="" VERB=""
 { IFS= read -r RESULT || true; IFS= read -r VERB || true; } <<<"$OUT"
 case "$RESULT" in
@@ -125,6 +146,13 @@ if [ "$METHOD" = "POST" ]; then
     esac
 fi
 
+if [ "$METHOD" = POST ] && { [ "$VERB" = enable ] || [ "$VERB" = disable ]; } && [ "$TRIGGER" = ok ] && [[ $TRIG_OUT = *'"queued":true'* ]]; then
+    TRIGGER=queued
+fi
+if [ "$METHOD" = POST ] && { [ "$VERB" = enable ] || [ "$VERB" = disable ]; } && [ "$TRIGGER" != queued ]; then
+    printf '{"ok":false,"error":"transition_unavailable","trigger":"%s"}\n' "$TRIGGER"
+    exit 0
+fi
 if [ "$TRIGGER" = none ]; then
     printf '%s\n' "$RESULT"
 elif [ -n "$TRIGGER_ERROR" ]; then

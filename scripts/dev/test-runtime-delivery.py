@@ -139,7 +139,7 @@ class RuntimeDelivery(unittest.TestCase):
         for rel in self.files:
             self.assertTrue(any(pack.path_matches(rel,p) for p in patterns),rel)
         payload, size = pack.make_payload_tar_gz(self.overlay,self.files)
-        mf = pack.build_manifest(version='1.0.8.3',commit='1'*40,key_id='release-fixture',
+        mf = pack.build_manifest(version=pack.read_version(),commit='1'*40,key_id='release-fixture',
                                  payload_gz=payload,uncompressed_size=size,deploy=deploy,min_updater='1.0.8.3')
         keys = self.base/'keys'
         keys.mkdir()

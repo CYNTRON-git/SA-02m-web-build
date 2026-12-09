@@ -1,12 +1,12 @@
 /* SA-02m MQTT tab — v1.0 */
 
-import { AI_SENSOR_LABELS } from './ai-sensors.js?v=1.0.8.3';
+import { AI_SENSOR_LABELS } from './ai-sensors.js?v=1.0.8.5';
 
 // The add-device dialog's Modbus TCP rules and wording (pure, unit-tested).
 import {
   makeTcpDeviceId as tcpDeviceId, typeOptionAllowed, dialogRows, addrMax,
   buildTcpEntry, saveRefusalText, probeResultView,
-} from './mqtt/tcp-dialog.js?v=1.0.8.3&r=spodes1';
+} from './mqtt/tcp-dialog.js?v=1.0.8.5&r=spodes1';
 
 function uiT(s) {
   return window.sa02mI18n ? window.sa02mI18n.t(String(s)) : String(s);
@@ -139,7 +139,7 @@ function scanShortName(scanDev, type) {
   if (type === 'dtv') return 'ДТВ-RS-485';
   if (type === 'ce02m3') return 'СЭ-02м-3';
   if (type === 'led') return 'LED';
-  if (type === 'template') return 'MTD262-MB';
+  if (type === 'template') return (scanDev.template && scanDev.type_name) || 'MTD262-MB';
   if (type === 'carel') {
     return scanDev.family === 'uaria' ? 'Carel uAria' : 'Carel c.pCOmini';
   }
@@ -2957,7 +2957,8 @@ function refreshScanAddAll() {
     const sel = tr && tr.querySelector('select');
     return !!(sel && sel.value);
   };
-  const newCount = view.devices.filter((d, i) => !already(d) && typed(i)).length;
+  const blocked = (d) => view.blocked.has(Number(d.addr));
+  const newCount = view.devices.filter((d, i) => !blocked(d) && !already(d) && typed(i)).length;
   if (newCount <= 0) {
     if (view.addAllBtn) view.addAllBtn.remove();
     view.addAllBtn = null;
@@ -2969,7 +2970,7 @@ function refreshScanAddAll() {
     addAllBtn.onclick = () => {
       const rows = view.tbody.querySelectorAll('tr');
       view.devices.forEach((d, i) => {
-        if (already(d)) return;
+        if (blocked(d) || already(d)) return;
         const tr = rows[i];
         if (!tr) return;
         const sel = tr.querySelector('select');
@@ -3004,23 +3005,49 @@ function beginScanResults(target) {
   table.appendChild(tbody);
   el.appendChild(table);
   _scanView = {
-    el, tbody, target, seen: new Set(), devices: [], addAllBtn: null,
+    el, tbody, target, seen: new Set(), blocked: new Set(), devices: [], addAllBtn: null,
   };
   return _scanView;
+}
+
+function scanSerialHex(serial) {
+  if (!Number.isInteger(serial) || serial < 0 || serial > 0xffffffff) return '';
+  return '0x' + serial.toString(16).toUpperCase().padStart(8, '0');
+}
+
+function showScanAddressConflicts(conflicts) {
+  const view = _scanView;
+  if (!view || !Array.isArray(conflicts)) return;
+  const lines = [];
+  for (const item of conflicts) {
+    if (!item || !Number.isInteger(item.addr) || item.addr < 1 || item.addr > 247
+        || !Array.isArray(item.serials)) continue;
+    const serials = [...new Set(item.serials.filter(
+      (sn) => Number.isInteger(sn) && sn >= 0 && sn <= 0xffffffff))];
+    if (serials.length < 2) continue;
+    view.blocked.add(item.addr);
+    lines.push(h('li', {}, String(item.addr) + ': '
+      + serials.map(scanSerialHex).join(', ')));
+  }
+  if (!lines.length) return;
+  view.el.appendChild(h('div', {'role': 'alert'},
+    h('p', {}, uiT('Конфликт адресов Modbus. Эти адреса не опрашиваются и не добавляются.')),
+    h('ul', {}, ...lines)));
 }
 
 function appendScanDevice(dev) {
   const view = _scanView;
   if (!view || !dev) return;
   const addr = Number(dev.addr);
-  if (!Number.isInteger(addr) || view.seen.has(addr)) return;
+  if (!Number.isInteger(addr) || view.seen.has(addr) || view.blocked.has(addr)) return;
   view.seen.add(addr);
   view.devices.push(dev);
   const target = view.target;
   const gateway = target.via === 'gateway';
   const port = target.port;
   const baud = target.baud;
-  const typeOptions = scanTypeOptions(gateway);
+  if (dev.identity_error) view.blocked.add(addr);
+  const typeOptions = dev.identity_error ? [] : scanTypeOptions(gateway);
   const devType = scanPreselectType(dev, typeOptions);
   const typeSelect = h('select', {'class': 'mqtt-select-small'});
   if (!devType) {
@@ -3029,7 +3056,7 @@ function appendScanDevice(dev) {
     typeSelect.appendChild(ph);
   }
   for (const [val, lbl] of typeOptions) {
-    const opt = h('option', {value: val}, lbl);
+    const opt = h('option', {value: val}, val === 'template' && dev.type === 'template' ? (dev.type_name || lbl) : lbl);
     if (val === devType) opt.selected = true;
     typeSelect.appendChild(opt);
   }
@@ -3059,16 +3086,20 @@ function appendScanDevice(dev) {
         addBtn = h('button', {'class': 'btn btn-primary btn-sm'}, uiT('+ Добавить'));
         addBtn.disabled = !typeSelect.value;
         addBtn.onclick = () => {
-          if (!typeSelect.value) return;
+          if (!typeSelect.value || view.blocked.has(addr)) return;
           addDeviceFromScan(dev, typeSelect.value, nameInput.value, port, baud, gateway ? target : null);
           addBtn.replaceWith(scanListedCheck());
           refreshScanAddAll();
         };
         return addBtn;
       })());
+  const sn = dev.identity_error ? null : (dev.fast_serial ?? dev.register_serial);
+  const wireSn = scanSerialHex(sn);
   view.tbody.appendChild(h('tr', {},
     h('td', {'class': 'mono'}, String(dev.addr)),
-    h('td', {'class': 'mqtt-scan-sig'}, scanTypeHint(dev)),
+    h('td', {'class': 'mqtt-scan-sig'}, scanTypeHint(dev)
+      + (wireSn ? ' · SN ' + wireSn + ' (' + sn + ')' : '')
+      + (dev.identity_error ? ' · ' + uiT('Идентификация не подтверждена') : '')),
     h('td', {}, typeSelect),
     h('td', {}, nameInput),
     actionCell
@@ -3145,12 +3176,13 @@ async function postScanPhase(body, signal, onDevice, onProgress) {
     buf += dec.decode();
     if (buf.trim()) apply(buf, acc);
   }
-  if (!acc.saw) return {error: {ok: false, error: 'invalid_response'}};
+  if (!acc.done && !acc.error) return {error: {ok: false, error: 'invalid_response'}};
   return {error: acc.error, done: acc.done};
 }
 
 async function runScan() {
   const viaEl = document.getElementById('mqtt-scan-via');
+  const fastProfile = document.getElementById('mqtt-scan-fast-profile')?.value === 'legacy' ? 'legacy' : 'modern';
   const portEl  = document.getElementById('mqtt-scan-port');
   const baudEl  = document.getElementById('mqtt-scan-baud');
   const rangeEl = document.getElementById('mqtt-scan-range');
@@ -3208,18 +3240,35 @@ async function runScan() {
   const finishBar = () => { if (alive()) setScanProgress(100, true); };
 
   try {
+    // Address-conflict information is terminal. Do not make a fast row
+    // actionable until that information has been applied.
+    const fastDevices = new Map();
     const fast = await postScanPhase(
-      Object.assign({}, base, {phase: 'fast'}), ac.signal, onDevice, onProgress);
+      Object.assign({}, base, {phase: 'fast', fast_profile: fastProfile}), ac.signal,
+      (dev) => { if (dev) fastDevices.set(Number(dev.addr), dev); }, onProgress);
     if (!alive()) return;
     if (fast.error) {
       showError(fast.error);
       finishBar();
       return;
     }
+    const fastReport = fast.done && fast.done.fast_scan;
+    const fastStatus = fastReport && fastReport.status;
+    showScanAddressConflicts(fastReport && fastReport.address_conflicts);
+    if ((fast.done && fast.done.cancelled) || fastStatus === 'cancelled') {
+      setScanStatus(uiT('Сканирование отменено'), false);
+      return;
+    }
+    fastDevices.forEach(onDevice);
+    const fastWarning = fastStatus === 'timeout'
+      ? uiT('Быстрый поиск: нет ответа.')
+      : fastStatus === 'partial' ? uiT('Быстрый поиск завершён не полностью.') : '';
+    const finishStatus = (message) => setScanStatus(
+      fastWarning ? message + ' ' + fastWarning : message, false);
     setScanProgress(SCAN_FAST_PCT, true);
     _scanStdProgress = true;
     setScanStatus(uiT('Обычный опрос…'), true);
-    const known = _scanView ? Array.from(_scanView.seen) : [];
+    const known = _scanView ? [...new Set([..._scanView.seen, ..._scanView.blocked])] : [];
     const windows = scanAddrWindows(range);
     for (let wi = 0; wi < windows.length; wi++) {
       const win = windows[wi];
@@ -3238,6 +3287,10 @@ async function runScan() {
         finishBar();
         return;
       }
+      if (std.done && std.done.cancelled) {
+        setScanStatus(uiT('Сканирование отменено'), false);
+        return;
+      }
       if (_scanView) {
         _scanView.seen.forEach((addr) => {
           if (known.indexOf(addr) < 0) known.push(addr);
@@ -3250,18 +3303,21 @@ async function runScan() {
     finishBar();
     const n = _scanView ? _scanView.devices.length : 0;
     if (n === 0) {
-      setScanStatus(via === 'gateway'
+      if (_scanView && _scanView.blocked.size > 0) {
+        finishStatus(uiT('Нет устройств с уникальными адресами для добавления.'));
+        return;
+      }
+      finishStatus(via === 'gateway'
         ? uiT('Устройства не найдены. Проверьте IP шлюза, TCP-порт и линию RS-485.')
-        : 'Устройства не найдены. Проверьте порт, скорость и подключение.', false);
+        : 'Устройства не найдены. Проверьте порт, скорость и подключение.');
       return;
     }
     if (via === 'gateway') {
-      setScanStatus(
-        uiT('Найдено устройств через шлюз') + ': ' + n + ' (' + host + ':' + tcp + ')',
-        false);
+      finishStatus(
+        uiT('Найдено устройств через шлюз') + ': ' + n + ' (' + host + ':' + tcp + ')');
       return;
     }
-    setScanStatus('Найдено: ' + n + '. Проверьте имя и добавьте нужные.', false);
+    finishStatus('Найдено: ' + n + '. Проверьте имя и добавьте нужные.');
   } catch (e) {
     if (!alive() || (e && e.name === 'AbortError')) return;
     showError({error: String(e)});
@@ -3329,6 +3385,7 @@ function addGatewayDeviceFromScan(scanDev, type, name, gateway) {
 }
 
 function addDeviceFromScan(scanDev, type, name, port, baud, gateway) {
+  if (scanDev.identity_error) return;
   if (!type) {
     showToast('Выберите тип устройства', 'warn');
     return;

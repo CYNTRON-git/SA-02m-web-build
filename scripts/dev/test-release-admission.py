@@ -74,7 +74,7 @@ class AdmissionTests(unittest.TestCase):
         digest = policy["homekit_review_sha256"]
         approved, = homekit_review.reviewed_findings(result, review, net, digest)
         self.assertEqual(approved["levels"], ["HIGH"])
-        self.assertFalse(release.blocks_finding("homekit", approved, policy))
+        self.assertTrue(release.blocks_finding("homekit", approved, policy))
         self.assertTrue(release.blocks_finding("homekit", dict(approved, review_sha256="other"), policy))
         self.assertTrue(release.blocks_finding("homekit", dict(approved, locations=["another wheel"]), policy))
         self.assertTrue(release.blocks_finding("opcua-native", approved, policy))
@@ -128,20 +128,17 @@ class AdmissionTests(unittest.TestCase):
                 path = root / name
                 path.write_text(generation + name)
                 return sha(path)
-            profiles = {}
-            for generation in ("capture_1164445", "qualified_51d45e"):
-                profiles[generation] = {name:write_recipe(generation, name) for name in homekit_review.INSTALL_RECIPES}
+            generation = "pyca_51_0_1"
+            profiles = {generation:{name:write_recipe(generation, name) for name in homekit_review.INSTALL_RECIPES}}
             homekit_review.verify_installation(Inventory(), root, profiles)
-            for name in homekit_review.INSTALL_RECIPES:
-                write_recipe("capture_1164445", name)
-            homekit_review.verify_installation(Inventory(), root, profiles)
-            write_recipe("qualified_51d45e", "scripts/06b-rules.sh")
+            write_recipe("previous_release", "scripts/06b-rules.sh")
             with self.assertRaisesRegex(ValueError, "combination changed"):
                 homekit_review.verify_installation(Inventory(), root, profiles)
+            write_recipe(generation, "scripts/06b-rules.sh")
             write_recipe("unreviewed", "scripts/lib.sh")
             with self.assertRaisesRegex(ValueError, "combination changed"):
                 homekit_review.verify_installation(Inventory(), root, profiles)
-            del profiles["qualified_51d45e"]["scripts/lib.sh"]
+            del profiles[generation]["scripts/lib.sh"]
             with self.assertRaisesRegex(ValueError, "incomplete HomeKit installation recipe"):
                 homekit_review.verify_installation(Inventory(), root, profiles)
 
@@ -199,6 +196,24 @@ assert reader.PRODUCER == root / 'sa02m-modbus-mqtt/modbus_mqtt_bridge.py'
             self.assertTrue(result["gaps"])
             self.assertTrue(release.blocks_finding("homekit",result["findings"][0],policy))
             with self.assertRaises(ValueError):openssl.homekit(component,path,"0"*64,transport,matches,cvss)
+    def test_openssl_ranges_replayed_for_old_and_corrected_wheel(self):
+        ranges = {"0":{"id":"CVE-2026-120665", "expression":">=4.0.0 <4.0.4"}}
+        other = [{"id":"CVE-2000-0001", "range":{"version":"0.9.8a"}}]
+        inputs = {"compared_semver_ranges":1, "legacy_ranges":1, "legacy_rows_sha256":openssl.legacy_digest(other)}
+        def compare(cases, version):
+            self.assertEqual(cases, [{"id":"0", "vulnerable_versions":">=4.0.0 <4.0.4"}])
+            return {("openssl",version,"0"):version == "4.0.3"}
+        row = {"id":"CVE-2026-120665"}
+        openssl.verify_range_evidence(ranges, other, inputs, [], "4.1.1", compare)
+        openssl.verify_range_evidence(ranges, other, inputs, [row], "4.0.3", compare)
+        for version, records in [("4.0.3", []), ("4.1.1", [row]), ("4.0.3", [row,row])]:
+            with self.assertRaisesRegex(ValueError,"membership"):
+                openssl.verify_range_evidence(ranges, other, inputs, records, version, compare)
+        with self.assertRaisesRegex(ValueError,"coverage"):
+            openssl.verify_range_evidence(ranges, other, dict(inputs,legacy_rows_sha256="0"*64), [], "4.1.1", compare)
+        with self.assertRaisesRegex(ValueError,"incomplete"):
+            openssl.verify_range_evidence(ranges, other, inputs, [], "4.1.1", lambda *_:{})
+
     def test_independent_applicability_scope_and_invalidation(self):
         identifier="CVE-2026-10000"
         url="https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/2026/10xxx/"+identifier+".json"
@@ -219,7 +234,7 @@ assert reader.PRODUCER == root / 'sa02m-modbus-mqtt/modbus_mqtt_bridge.py'
             if changed=="receipt": inv.devices={"board":{}}
             (finding,),gaps=openssl.evaluate(bundle,transport,inv)
             self.assertEqual(bool(gaps),changed is not None)
-            self.assertEqual(release.blocks_finding("opcua-native",finding,policy),changed is not None)
+            self.assertTrue(release.blocks_finding("opcua-native",finding,policy))
             self.assertTrue(release.blocks_finding("homekit",finding,policy))
             self.assertTrue(release.blocks_finding("opcua-native",dict(finding,review_sha256="other"),policy))
 

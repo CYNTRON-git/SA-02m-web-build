@@ -66,7 +66,7 @@ class SavedMqttState(unittest.TestCase):
         self.version = '1.0.7.33'
         (self.web / 'static/js/app.js').write_text('APP_VERSION="' + self.version + '"')
         for name in ('index.html', 'login.html'):
-            (self.web / name).write_text('?v=' + self.version)
+            (self.web / name).write_text('<link rel="stylesheet" href="static/site.css?v=' + self.version + '">')
         name = 'install-offline-' + self.version
         self.baseline = self.root / (name + '.svc-before')
         self.baseline.write_text('nginx active\nsa02m-modbus-mqtt inactive\n')
@@ -121,6 +121,30 @@ log() { printf '[08:03:02] [%s] %s\\n' "$1" "$2"; }
     def run_check(self, *args, **states):
         env = {**os.environ, 'PATH': str(self.root) + ':' + os.environ['PATH'], **states}
         return subprocess.run(['bash', self.script, self.version, *args], env=env, capture_output=True, text=True)
+
+    def test_web_version_checks_local_asset_urls_only(self):
+        page = self.web / 'index.html'
+        good = page.read_text()
+        note = '<p data-hint="?v=1.">Пример ?v=1.</p>'
+        remote = '<script src="https://cdn.example/app.js?v=24"></script>'
+        remote += '<link rel="stylesheet" href="//cdn.example/site.css?v=2">'
+        page.write_text(good + note + remote + '<script>const hint = "?v=7";</script>')
+        flag = '--preserve-mqtt-state'
+        self.assertIn('PASS 1 web version', self.run_check(flag).stdout)
+        for asset in (
+            '<script src="/static/loaded.js?r=test&amp;v=1.0.7.330"></script>',
+            '<link rel="stylesheet" href="static/site.css?v=1x0x7x33">',
+            '<script src="/static/loaded.js?v=' + self.version + '&amp;v=wrong"></script>',
+            '<script src="/static/loaded.js"></script>',
+            '<img src="/static/logo.svg?v=1.0.7.32">',
+        ):
+            with self.subTest(asset=asset):
+                page.write_text(good + note + asset)
+                self.assertIn('FAIL 1 web version', self.run_check(flag).stdout)
+        page.write_text(note + remote)
+        self.assertIn('FAIL 1 web version', self.run_check(flag).stdout)
+        page.unlink()
+        self.assertIn('FAIL 1 web version', self.run_check(flag).stdout)
 
     def test_current_successful_baseline_exempts_only_inactive_mqtt_when_requested(self):
         self.assertIn('FAIL 2 core units:', self.run_check().stdout)

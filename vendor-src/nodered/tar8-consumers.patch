@@ -1,0 +1,286 @@
+--- a/@node-red/registry/lib/installer.js
++++ b/@node-red/registry/lib/installer.js
+@@ -475,30 +475,12 @@
+ 
+ async function getTarballModuleInfo(tarball) {
+     const tarballDir = fs.mkdtempSync(path.join(os.tmpdir(),"nr-tarball-"));
+-    const removeExtractedTar = function(done) {
+-        fs.remove(tarballDir, err => {
+-            done();
+-        })
+-    }
+-    return new Promise((resolve,reject) => {
+-        var writeStream = tar.x({
+-            cwd: tarballDir
+-        }).on('error', err => {
+-            reject(err);
+-        }).on('finish', () => {
+-            try {
+-                let moduleInfo = checkModulePath(path.join(tarballDir,"package"));
+-                removeExtractedTar(err => {
+-                    resolve(moduleInfo);
+-                })
+-            } catch(err) {
+-                removeExtractedTar(() => {
+-                    reject(err);
+-                });
+-            }
+-        });
+-        writeStream.end(tarball);
+-    });
++    try {
++        await tar.extract({cwd: tarballDir, input: tarball});
++        return checkModulePath(path.join(tarballDir,"package"));
++    } finally {
++        await fs.remove(tarballDir);
++    }
+ }
+ 
+ function uninstallModule(module) {
+--- a/npm/lib/commands/stage/download.js
++++ b/npm/lib/commands/stage/download.js
+@@ -45,21 +45,14 @@
+ 
+   async #readManifestFromTarball (tarballData) {
+     let manifestJson
+-    const stream = tar.t({
+-      onentry (entry) {
++    await tar.list({
++      input: tarballData,
++      async onEntry (entry) {
+         if (entry.path === 'package/package.json') {
+-          const chunks = []
+-          entry.on('data', c => chunks.push(c))
+-          entry.on('end', () => {
+-            manifestJson = JSON.parse(Buffer.concat(chunks).toString())
+-          })
+-        } else {
+-          entry.resume()
++          manifestJson = JSON.parse(await entry.text())
+         }
+       },
+     })
+-    // node-tar uses Minipass which processes synchronously on .end()
+-    stream.end(tarballData)
+     if (!manifestJson) {
+       throw new Error('Could not read package.json from tarball')
+     }
+--- a/npm/lib/utils/tar.js
++++ b/npm/lib/utils/tar.js
+@@ -54,8 +54,9 @@
+   let totalEntrySize = 0
+ 
+   // reads contents of tarball
+-  const stream = tar.t({
+-    onentry (entry) {
++  await tar.list({
++    input: tarball,
++    onEntry (entry) {
+       totalEntries++
+       totalEntrySize += entry.size
+       const p = entry.path
+@@ -70,7 +71,6 @@
+       })
+     },
+   })
+-  stream.end(tarball)
+ 
+   const integrity = ssri.fromData(tarball, {
+     algorithms: ['sha1', 'sha512'],
+--- a/npm/node_modules/libnpmdiff/lib/tarball.js
++++ b/npm/node_modules/libnpmdiff/lib/tarball.js
+@@ -15,7 +15,7 @@
+       files.map(file => relative(manifest._resolved, file))
+     )
+     .then(files =>
+-      tar.c(tarCreateOptions(manifest), files).concat()
++      new Response(tar.create(tarCreateOptions(manifest), files)).arrayBuffer().then(b => Buffer.from(b))
+     )
+ 
+ const tarball = (manifest, opts) => {
+--- a/npm/node_modules/libnpmdiff/lib/untar.js
++++ b/npm/node_modules/libnpmdiff/lib/untar.js
+@@ -8,8 +8,10 @@
+ // files and refs are mutating params
+ // filterFiles, item, prefix and opts are read-only options
+ const untar = ({ files, refs }, { filterFiles, item, prefix }) => {
+-  tar.list({
+-    filter: (path, entry) => {
++  tar.listSync({
++    input: item,
++    onEntry: entry => {
++      const path = entry.path
+       const fileMatch = () =>
+         (!filterFiles.length ||
+           filterFiles.some(f => {
+@@ -37,7 +39,7 @@
+         // should skip reading file when using --name-only option
+         let content
+         try {
+-          content = entry.concat()
++          content = Buffer.from(entry.bytes())
+         } catch (e) {
+           /* istanbul ignore next */
+           throw Object.assign(
+@@ -54,10 +56,6 @@
+       }
+     },
+   })
+-    .on('error', /* istanbul ignore next */ e => {
+-      throw e
+-    })
+-    .end(item)
+ }
+ 
+ const readTarballs = async (tarballs, opts = {}) => {
+--- a/npm/node_modules/node-gyp/lib/install.js
++++ b/npm/node_modules/node-gyp/lib/install.js
+@@ -231,7 +231,8 @@
+                 contentShasums[filename] = checksum
+                 log.verbose('content checksum', filename, checksum)
+               }),
+-              tar.extract({
++              input => tar.extract({
++                input,
+                 strip: 1,
+                 cwd: tarExtractDir,
+                 filter: isValid,
+--- a/npm/node_modules/pacote/lib/dir.js
++++ b/npm/node_modules/pacote/lib/dir.js
+@@ -1,4 +1,5 @@
+ const { resolve } = require('node:path')
++const { pipeline } = require('node:stream/promises')
+ const packlist = require('npm-packlist')
+ const runScript = require('@npmcli/run-script')
+ const tar = require('tar')
+@@ -78,8 +79,7 @@
+         }
+         return packlist(this.tree, { path: this.resolved, prefix, workspaces })
+       })
+-      .then(files => tar.c(tarCreateOptions(this.package), files)
+-        .on('error', er => stream.emit('error', er)).pipe(stream))
++      .then(files => pipeline(tar.create(tarCreateOptions(this.package), files), stream))
+       .catch(er => stream.emit('error', er))
+     return stream
+   }
+--- a/npm/node_modules/pacote/lib/fetcher.js
++++ b/npm/node_modules/pacote/lib/fetcher.js
+@@ -381,28 +381,19 @@
+     return this.#toFile(dest)
+   }
+ 
+-  #extract (dest, tarball) {
+-    const extractor = tar.x(this.#tarxOptions({ cwd: dest }))
+-    const p = new Promise((resolve, reject) => {
+-      extractor.on('end', () => {
+-        resolve({
+-          resolved: this.resolved,
+-          integrity: this.integrity && String(this.integrity),
+-          from: this.from,
+-        })
+-      })
+-
+-      extractor.on('error', er => {
+-        log.warn('tar', er.message)
+-        log.silly('tar', er)
+-        reject(er)
+-      })
+-
+-      tarball.on('error', er => reject(er))
+-    })
+-
+-    tarball.pipe(extractor)
+-    return p
++  async #extract (dest, tarball) {
++    try {
++      await tar.extract({ ...this.#tarxOptions({ cwd: dest }), input: tarball })
++    } catch (er) {
++      log.warn('tar', er.message)
++      log.silly('tar', er)
++      throw er
++    }
++    return {
++      resolved: this.resolved,
++      integrity: this.integrity && String(this.integrity),
++      from: this.from,
++    }
+   }
+ 
+   // always ensure that entries are at least as permissive as our configured
+--- a/@node-red/editor-api/package.json
++++ b/@node-red/editor-api/package.json
+@@ -32,7 +32,7 @@
+         "passport-http-bearer": "1.0.1",
+         "passport-oauth2-client-password": "0.1.2",
+         "passport": "0.7.0",
+-        "ws": "7.5.13"
++        "ws": "7.5.14"
+     },
+     "optionalDependencies": {
+         "@node-rs/bcrypt": "1.10.7"
+--- a/@node-red/nodes/package.json
++++ b/@node-red/nodes/package.json
+@@ -42,7 +42,7 @@
+         "on-headers": "1.1.0",
+         "raw-body": "3.0.0",
+         "tough-cookie": "5.1.2",
+-        "ws": "7.5.13",
++        "ws": "7.5.14",
+         "xml2js": "0.6.2",
+         "iconv-lite": "0.7.3"
+     }
+--- a/@node-red/registry/package.json
++++ b/@node-red/registry/package.json
+@@ -21,7 +21,7 @@
+         "fs-extra": "11.4.0",
+         "npm": "^10.9.9",
+         "semver": "7.8.5",
+-        "tar": "7.5.22",
++        "tar": "8.1.2",
+         "uglify-js": "3.19.3",
+         "validate-npm-package-name": "7.0.2"
+     }
+--- a/npm/package.json
++++ b/npm/package.json
+@@ -110,7 +110,7 @@
+     "spdx-expression-parse": "^4.0.0",
+     "ssri": "^13.0.1",
+     "supports-color": "^10.2.2",
+-    "tar": "^7.5.22",
++    "tar": "8.1.2",
+     "text-table": "~0.2.0",
+     "tiny-relative-date": "^2.0.2",
+     "treeverse": "^3.0.0",
+--- a/npm/node_modules/libnpmdiff/package.json
++++ b/npm/node_modules/libnpmdiff/package.json
+@@ -54,7 +54,7 @@
+     "minimatch": "^10.0.3",
+     "npm-package-arg": "^13.0.0",
+     "pacote": "^21.0.2",
+-    "tar": "^7.5.1"
++    "tar": "8.1.2"
+   },
+   "templateOSS": {
+     "//@npmcli/template-oss": "This file is partially managed by @npmcli/template-oss. Edits may be overwritten.",
+--- a/npm/node_modules/node-gyp/package.json
++++ b/npm/node_modules/node-gyp/package.json
+@@ -28,7 +28,7 @@
+     "nopt": "^9.0.0",
+     "proc-log": "^6.0.0",
+     "semver": "^7.3.5",
+-    "tar": "^7.5.4",
++    "tar": "8.1.2",
+     "tinyglobby": "^0.2.12",
+     "undici": "^6.25.0",
+     "which": "^6.0.0"
+--- a/npm/node_modules/pacote/package.json
++++ b/npm/node_modules/pacote/package.json
+@@ -62,7 +62,7 @@
+     "proc-log": "^6.0.0",
+     "sigstore": "^4.0.0",
+     "ssri": "^13.0.0",
+-    "tar": "^7.4.3"
++    "tar": "8.1.2"
+   },
+   "engines": {
+     "node": "^20.17.0 || >=22.9.0"

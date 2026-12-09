@@ -14,8 +14,8 @@
     "lock": "vendor-src/nodered/package-lock.json",
     "release_manifest": "etc/vendor-payloads.json",
     "inventory": "runtime-packages.json",
-    "runtime_copies": 416,
-    "lock_copies": 437
+    "runtime_copies": 411,
+    "lock_copies": 432
   },
   "unscanned": [
     "Python runtime dependencies",

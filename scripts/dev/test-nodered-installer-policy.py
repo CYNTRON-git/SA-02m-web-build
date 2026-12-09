@@ -49,12 +49,30 @@ class InstallerPolicyTests(unittest.TestCase):
             args = json.loads((directory / 'args').read_text()) if (directory / 'args').exists() else None
             return result.returncode, args, calls
 
-    def test_refresh_and_disabled_skip_before_helper(self):
+    def test_refresh_checks_owned_dependencies_without_touching_stack_policy(self):
         for verdict in ('overlay', 'skip-absent', 'skip-disabled'):
             with self.subTest(verdict=verdict):
                 rc, args, calls = self.run_case(VERDICT=verdict)
-                self.assertEqual(rc, 0); self.assertIsNone(args)
+                self.assertEqual(rc, 0); self.assertEqual(args[:3], ['refresh', 'node-red', '--preserve'])
                 self.assertNotIn('apply ', calls); self.assertNotIn('policy ', calls)
+
+    def test_main_refresh_propagates_failure_but_full_install_remains_optional(self):
+        source = (ROOT / 'install.sh').read_text()
+        start = source.index('    sa02m_run_module 07-nodered.sh')
+        end = source.index('\nfi', start)
+        block = source[start:end]
+        prefix = 'sa02m_run_module() { return 1; }; log() { :; }; '
+        for mode, expected in [('refresh', 1), ('full', 0)]:
+            with self.subTest(mode=mode):
+                result = subprocess.run(['bash', '-c', prefix + block], env=dict(os.environ, SA02M_INSTALL_MODE=mode))
+                self.assertEqual(result.returncode, expected)
+
+    def test_missing_refresh_archives_is_a_failure(self):
+        rc, _, calls = self.run_case(VERDICT='overlay', HELPER_EXIT='1',
+                                    HELPER_RESULT='{"ok":false,"error":"payload_unavailable"}')
+        self.assertNotEqual(rc, 0)
+        self.assertNotIn('apply ', calls)
+        self.assertNotIn('policy ', calls)
 
     def test_first_install_activates_once_through_helper(self):
         rc, args, calls = self.run_case()

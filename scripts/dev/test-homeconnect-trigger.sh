@@ -22,7 +22,7 @@
 #   D  disable: stop + disable, all bounded; a pending link.json removed; a
 #      link.json SYMLINK removed without its target being touched; no status
 #      file written (the dispatch answers `disabled` from the conf)
-#   E  enable: unmask + enable + restart, all bounded
+#   E  enable: unmask + enable + start, all bounded
 #   F  restart: conf enabled ⇒ restart; conf disabled ⇒ `skipped`, no restart;
 #      an `enabled = true` OUTSIDE [account] does not count
 #   G  unlink: removes EXACTLY tokens.json + .hc-*.tmp (+ link.json);
@@ -226,10 +226,10 @@ reset_tree true
 run_trigger enable
 total_sysctl=$((total_sysctl + $(n_calls)))
 if [ "$RC" -eq 0 ] && [ "$(calls_of unmask)" -eq 1 ] && [ "$(calls_of enable)" -eq 1 ] \
-   && [ "$(calls_of restart)" -eq 1 ] && [ "$(unbounded)" -eq 0 ] && out_has '"action":"enable"'; then
-    ok "E enable: unmask + enable + restart, all bounded"
+   && [ "$(calls_of start)" -eq 1 ] && [ "$(unbounded)" -eq 0 ] && out_has '"action":"enable"'; then
+    ok "E enable: unmask + enable + start, all bounded"
 else
-    bad "E enable: rc=$RC unmask=$(calls_of unmask) enable=$(calls_of enable) restart=$(calls_of restart) unbounded=$(unbounded)"
+    bad "E enable: rc=$RC unmask=$(calls_of unmask) enable=$(calls_of enable) start=$(calls_of start) unbounded=$(unbounded)"
 fi
 
 echo "F. restart"

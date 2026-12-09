@@ -27,7 +27,7 @@
 #      D9 a fallback that fails (a directory at status.json → EISDIR) logs
 #      the exception text via logger, stdout stays the JSON answer, no temp
 #      left (RED on the pre-fix `2>/dev/null`: the cause was dropped)
-#   E  enable: unmask + enable + restart, all bounded
+#   E  enable: unmask + enable + start, all bounded
 #   F  restart: conf enabled ⇒ restart; conf disabled ⇒ `skipped`, no restart;
 #      an `enabled = true` OUTSIDE [bridge] does not count; `ENABLED = true`
 #      does (configparser lower-cases keys)
@@ -296,10 +296,10 @@ reset_tree true
 run_trigger enable
 total_sysctl=$((total_sysctl + $(n_calls)))
 if [ "$RC" -eq 0 ] && [ "$(calls_of unmask)" -eq 1 ] && [ "$(calls_of enable)" -eq 1 ] \
-   && [ "$(calls_of restart)" -eq 1 ] && [ "$(unbounded)" -eq 0 ] && out_has '"action":"enable"'; then
-    ok "E enable: unmask + enable + restart, all bounded"
+   && [ "$(calls_of start)" -eq 1 ] && [ "$(unbounded)" -eq 0 ] && out_has '"action":"enable"'; then
+    ok "E enable: unmask + enable + start, all bounded"
 else
-    bad "E enable: rc=$RC unmask=$(calls_of unmask) enable=$(calls_of enable) restart=$(calls_of restart) unbounded=$(unbounded)"
+    bad "E enable: rc=$RC unmask=$(calls_of unmask) enable=$(calls_of enable) start=$(calls_of start) unbounded=$(unbounded)"
 fi
 
 echo "F. restart"

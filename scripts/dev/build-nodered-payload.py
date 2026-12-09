@@ -57,6 +57,30 @@ def inventory(root):
     return entries, packages
 
 
+def apply_archive_integration(source, modules, manifest, lock):
+    integration = manifest['sa02mArchiveIntegration']
+    patch = source / 'tar8-consumers.patch'
+    if sha(patch) != integration['patch_sha256']:
+        raise ValueError('Unreviewed tar consumer integration')
+    fixed = modules / 'tar'
+    bundled = modules / 'npm/node_modules/tar'
+    fixed_meta = json.loads((fixed / 'package.json').read_text())
+    bundled_meta = json.loads((bundled / 'package.json').read_text())
+    required = manifest['overrides']['tar']
+    if (fixed_meta['name'], fixed_meta['version']) != ('tar', required):
+        raise ValueError('Incorrect top-level tar release')
+    if lock['packages']['node_modules/npm/node_modules/tar']['integrity'] != lock['packages']['node_modules/tar']['integrity']:
+        raise ValueError('Unexpected bundled tar input integrity')
+    if bundled_meta['name'] != 'tar' or bundled_meta['version'] not in (integration['bundled_npm_source_tar'], required):
+        raise ValueError('Unexpected bundled npm tar release')
+    # npm ci can unpack the old vendored contents from the verified npm
+    # archive. Replace the entire subtree with the exact fixed registry package.
+    shutil.rmtree(bundled)
+    shutil.copytree(fixed, bundled, symlinks=True)
+    subprocess.run(['patch', '-p1', '-F', '0', '-i', str(patch)], check=True,
+                   cwd=modules, stdin=subprocess.DEVNULL)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
@@ -109,15 +133,17 @@ def main():
             new_target = '../../' + os.readlink(self_link)[len('../node-red/'):]
             self_link.unlink()
             self_link.symlink_to(new_target)
+    apply_archive_integration(source, nested, manifest, lock)
     for path in [runtime, *runtime.rglob('*')]:
         if not path.is_symlink():
             path.chmod(0o755 if path.is_dir() or path.stat().st_mode & 0o111 else 0o644)
-    node_engines = json.loads((nested / 'npm/package.json').read_text())['engines']['node']
+    node_engines = manifest['engines']['node']
     provenance = {'source_lock_sha256': sha(source / 'package-lock.json'), 'source_manifest_sha256': sha(source / 'package.json'), 'node_engines': node_engines}
     write_json(runtime / '.sa02m-build.json', provenance)
     entries, packages = inventory(runtime)
     write_json(runtime / '.sa02m-inventory.json', entries)
-    archive = out / f'node-red-{version}-{provenance["source_lock_sha256"][:12]}.tar.gz'
+    payload_id = sha(runtime / '.sa02m-build.json')[:12]
+    archive = out / f'node-red-{version}-{payload_id}.tar.gz'
     with archive.open('wb') as stream, gzip.GzipFile(filename='', mode='wb', fileobj=stream, mtime=0) as gz, tarfile.open(fileobj=gz, mode='w', format=tarfile.PAX_FORMAT) as tf:
         for path in [runtime, *sorted(runtime.rglob('*'))]:
             info = tf.gettarinfo(str(path), arcname=str(path.relative_to(build)))
@@ -142,7 +168,7 @@ def main():
                 dst.write(chunk)
     npm_version = json.loads((nested/'npm/package.json').read_bytes())['version']
     node_root = f'node-v{NODE_VERSION}-linux-armv7l'
-    node_archive = out / f'{node_root}-npm-{npm_version}.tar.xz'
+    node_archive = out / f'{node_root}-npm-{npm_version}-{payload_id}.tar.xz'
     node_digest = derive(upstream_node,NODE_SHA256,archive,sha(archive),node_root,npm_version,node_archive)
     shutil.copyfile(repo / 'etc/systemd/system/nodered.service', out / 'nodered.service')
     def entry(path, root, url):
@@ -152,6 +178,7 @@ def main():
                'node': entry(node_archive, node_root, None),
                'unit': {'sha256': sha(out / 'nodered.service')},
                'inventory_sha256': sha(runtime / '.sa02m-inventory.json')}
+    package['upgrade_from'] = json.loads((source / 'upgrade-from.json').read_text())
     write_json(out / 'vendor-payloads.json', {'schema': 1, 'packages': {'node-red': package}})
     write_json(out / 'runtime-packages.json', packages)
     write_json(out / 'build-receipt.json', {'build_arch': platform.machine(), 'build_node': NODE_VERSION, 'build_npm': BUILD_NPM_VERSION, 'native_addons': [], 'package_copies': len(packages), 'archive_sha256': sha(archive), 'native_node': {'upstream_url':NODE_URL,'upstream_sha256':NODE_SHA256,'bundled_npm':npm_version,'derived_sha256':node_digest}, **provenance})

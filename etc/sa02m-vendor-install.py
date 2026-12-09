@@ -107,7 +107,7 @@ def load_manifest(path: Path = MANIFEST) -> dict:
         raise InstallError('manifest_invalid', 'root schema')
     p = data['packages']['node-red']
     keys = {'version', 'architecture', 'node_version', 'node_engines', 'runtime', 'node', 'unit', 'inventory_sha256', 'source_lock_sha256', 'source_manifest_sha256'}
-    if not isinstance(p, dict) or set(p) != keys or p['architecture'] != 'armv7l':
+    if not isinstance(p, dict) or set(p) - {'upgrade_from'} != keys or p['architecture'] != 'armv7l':
         raise InstallError('manifest_invalid', 'package schema')
     for k in ('version', 'node_version'):
         if not isinstance(p[k], str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', p[k]):
@@ -117,6 +117,21 @@ def load_manifest(path: Path = MANIFEST) -> dict:
             raise InstallError('manifest_invalid', k)
     if not isinstance(p['node_engines'], str) or len(p['node_engines']) > 150:
         raise InstallError('manifest_invalid', 'node engines')
+    histories = p.get('upgrade_from', [])
+    if not isinstance(histories, list) or len(histories) > 32:
+        raise InstallError('manifest_invalid', 'upgrade history')
+    for old in histories:
+        if (not isinstance(old, dict) or set(old) != {'runtime_inventory_sha256', 'npm_tree_sha256', 'archives'}
+                or not all(isinstance(old[k], str) and re.fullmatch(r'[0-9a-f]{64}', old[k])
+                           for k in ('runtime_inventory_sha256', 'npm_tree_sha256'))
+                or not isinstance(old['archives'], list) or len(old['archives']) > 8):
+            raise InstallError('manifest_invalid', 'previous package')
+        for archive in old['archives']:
+            if (not isinstance(archive, dict) or set(archive) != {'filename', 'sha256'}
+                    or not isinstance(archive['filename'], str)
+                    or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{1,150}', archive['filename'])
+                    or not isinstance(archive['sha256'], str) or not re.fullmatch(r'[0-9a-f]{64}', archive['sha256'])):
+                raise InstallError('manifest_invalid', 'previous archive')
     validate_entry(p['runtime'])
     validate_entry(p['node'])
     if p['runtime']['root'] != 'node-red' or p['node']['root'] != 'node-v' + p['node_version'] + '-linux-armv7l':
@@ -712,6 +727,8 @@ class Layout:
     def __init__(self, root=None):
         def path(value):
             return Path(value) if root is None else root / value.lstrip('/')
+        self.cache = path(str(STAGING))
+        self.local = path('/usr/local')
         self.target = TARGET if root is None else path(str(TARGET))
         self.legacy = path('/usr/local/lib/node_modules/node-red')
         self.template = path('/usr/local/share/sa02m/nodered.service')
@@ -722,8 +739,272 @@ class Layout:
         self.receipts = path('/var/lib/sa02m/vendor')
 
 
-def install(package, activate, user, port, system, source_dir=STAGING, layout=None):
-    layout = layout or Layout()
+def npm_tree_sha256(root):
+    data = json.dumps(tree_inventory(root), ensure_ascii=True, sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def atomic_json(path, value):
+    fd, temporary = tempfile.mkstemp(prefix='.sa02m-json-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(value, stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        sync_directory(path.parent)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def refresh_work(cache):
+    # A forced reboot can outlive TemporaryDirectory. Reclaim only our marked scratch tree.
+    work = cache / '.sa02m-nodered-refresh-work'
+    marker = work / 'owner'
+    if work.is_symlink():
+        raise InstallError('refresh_staging_conflict', str(work))
+    if work.exists():
+        trusted_directory(work)
+        if marker.is_file() and trusted_file(marker, 64) == b'sa02m-vendor-refresh-v1\n':
+            shutil.rmtree(work)
+        else:
+            try:
+                work.rmdir()
+            except OSError as exc:
+                raise InstallError('refresh_staging_conflict', str(work)) from exc
+    work.mkdir(mode=0o700)
+    try:
+        with marker.open('xb') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(b'sa02m-vendor-refresh-v1\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        sync_directory(work)
+        sync_directory(cache)
+        yield work
+    finally:
+        shutil.rmtree(work)
+        sync_directory(cache)
+
+
+class RefreshJournal:
+    """Persist the original service state and each same-filesystem swap across power loss."""
+    def __init__(self, layout, paths):
+        self.layout = layout
+        self.file = layout.receipts / 'node-red-refresh.json'
+        self.paths = paths
+
+    def stage(self, target):
+        return target.parent / ('.sa02m-refresh-' + target.name)
+
+    def recover(self, system):
+        if not self.file.exists():
+            return
+        saved = json.loads(trusted_file(self.file, 16384))
+        if (not isinstance(saved, dict) or set(saved) != {'paths', 'node_version', 'service', 'running', 'directory', 'committed', 'applying'}
+                or type(saved['applying']) is not bool or type(saved['running']) is not bool or type(saved['committed']) is not bool
+                or not isinstance(saved['node_version'], str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', saved['node_version'])
+                or not isinstance(saved['directory'], str) or not isinstance(saved['paths'], list)
+                or not isinstance(saved['service'], dict) or set(saved['service']) != {'Id', 'FragmentPath'}
+                or any(key not in self.paths for key in saved['paths'])):
+            raise InstallError('refresh_journal_invalid')
+        recovery_paths = dict(self.paths, managed_npm=self.layout.nodes / saved['node_version'] / 'lib/node_modules/npm')
+        targets = [recovery_paths[key] for key in saved['paths']]
+        for target in targets:
+            trusted_directory(target.parent)
+            stage = self.stage(target)
+            if stage.is_symlink() or (stage.exists() and not stage.is_dir()):
+                raise InstallError('refresh_staging_conflict', str(stage))
+        if saved['applying'] and not saved['committed']:
+            if saved['running']:
+                guard_unit_identity(system)
+                identity = system.unit_identity(UNIT)
+                if (identity['LoadState'] != 'loaded' or any(identity[k] != v for k, v in saved['service'].items())
+                        or system.terminal().get('WorkingDirectory') != saved['directory']):
+                    raise InstallError('service_identity_conflict')
+                if system.terminal()['ActiveState'] == 'active':
+                    system.service('stop', 'inactive')
+            for target in reversed(targets):
+                stage = self.stage(target)
+                old = stage / 'old'
+                if old.is_dir():
+                    if target.exists():
+                        target.rename(stage / 'rejected')
+                    old.rename(target)
+                    sync_directory(target.parent)
+            if saved['running']:
+                since = time.time()
+                system.service('start', 'active')
+                system.healthy(existing_node(), Path(saved['directory']), since)
+        for target in targets:
+            stage = self.stage(target)
+            if stage.exists():
+                shutil.rmtree(stage)
+                sync_directory(target.parent)
+        self.file.unlink()
+        sync_directory(self.file.parent)
+
+    def apply(self, updates, system):
+        if not updates:
+            return
+        guard_unit_identity(system)
+        state = system.terminal()
+        running = state['ActiveState'] == 'active' and any(key in ('runtime', 'legacy_runtime') for key in updates)
+        directory = state.get('WorkingDirectory', '')
+        if running and not Path(directory).is_absolute():
+            raise InstallError('runtime_health_failed', 'service working directory')
+        for key in updates:
+            target = self.paths[key]
+            trusted_directory(target.parent)
+            if self.stage(target).exists() or self.stage(target).is_symlink():
+                raise InstallError('refresh_staging_conflict', str(target))
+        identity = system.unit_identity(UNIT)
+        saved = {'paths': list(updates), 'node_version': self.paths['managed_npm'].parents[2].name,
+                 'service': {k: identity[k] for k in ('Id', 'FragmentPath')}, 'running': running,
+                 'directory': directory, 'committed': False, 'applying': False}
+        trusted_directory(self.file.parent)
+        atomic_json(self.file, saved)
+        try:
+            for key, source in updates.items():
+                stage = self.stage(self.paths[key])
+                stage.mkdir(mode=0o700)
+                shutil.copytree(source, stage / 'new', symlinks=True)
+                if tree_inventory(stage / 'new') != tree_inventory(source):
+                    raise InstallError('payload_inventory_mismatch')
+                if system.run(['/bin/sync', '-f', str(stage)], timeout=30).returncode:
+                    raise InstallError('payload_sync_failed')
+            saved['applying'] = True
+            atomic_json(self.file, saved)
+            if running:
+                system.service('stop', 'inactive')
+            for key in updates:
+                target = self.paths[key]
+                stage = self.stage(target)
+                target.rename(stage / 'old')
+                sync_directory(stage)
+                sync_directory(target.parent)
+                (stage / 'new').rename(target)
+                sync_directory(target.parent)
+            if running:
+                since = time.time()
+                system.service('start', 'active')
+                system.healthy(existing_node(), Path(directory), since)
+            saved['committed'] = True
+            atomic_json(self.file, saved)
+        except Exception:
+            try:
+                self.recover(system)
+            except Exception as rollback:
+                raise InstallError('rollback_failed', str(self.file)) from rollback
+            raise
+        self.recover(system)
+
+
+def refresh(package, system, source, layout, installing=False):
+    """Upgrade only authenticated vendor trees, and retain all other global packages."""
+    result = {'ok': True, 'id': 'node-red', 'version': package['version'], 'updated': []}
+    paths = {'runtime': layout.target, 'legacy_runtime': layout.legacy,
+             'local_npm': layout.local / 'lib/node_modules/npm',
+             'managed_npm': layout.nodes / package['node_version'] / 'lib/node_modules/npm'}
+    journal = RefreshJournal(layout, paths)
+    journal.recover(system)
+    history = package.get('upgrade_from')
+    if not history:
+        return result
+    trusted_directory(layout.cache)
+    old_files = {(a['filename'], a['sha256']) for previous in history for a in previous['archives']}
+    current_names = {package[key]['filename'] for key in ('node', 'runtime')}
+    deadline = min(system.deadline - 110, time.monotonic() + 365)
+    with refresh_work(layout.cache) as work:
+        archives = {}
+        for key in ('node', 'runtime'):
+            entry = package[key]
+            archive = work / entry['filename']
+            cache = layout.cache / entry['filename']
+            if cache.is_symlink() or (cache.exists() and (not cache.is_file() or digest(cache) != entry['sha256'])):
+                raise InstallError('cache_path_conflict', cache.name)
+            if not cache.exists():
+                verified_archive(entry, source, archive, deadline)
+                archive.chmod(0o644)
+            archives[key] = cache
+        for key, cache in archives.items():
+            incoming = work / package[key]['filename']
+            if incoming.exists():
+                incoming.replace(cache)
+                sync_directory(layout.cache)
+        updates = {}
+        present = {key: target for key, target in paths.items() if target.exists() or target.is_symlink()}
+        if present:
+            for target in present.values():
+                trusted_directory(target.parent)
+                if target.is_symlink() or not target.is_dir():
+                    raise InstallError('existing_tree_unmanaged', str(target))
+            # Expand in private staging; safe_unpack writes its bounded raw tar beside the input.
+            for key, archive in archives.items():
+                os.link(archive, work / key)
+            runtime = safe_unpack(work / 'runtime', work / 'runtime-tree', package['runtime']['root'], deadline)
+            node = safe_unpack(work / 'node', work / 'node-tree', package['node']['root'], deadline)
+            verify_runtime(runtime, package)
+            npm = node / 'lib/node_modules/npm'
+            npm_sha = npm_tree_sha256(npm)
+            if not (npm / 'package.json').is_file():
+                raise InstallError('payload_invalid', 'missing bundled npm')
+            previous_npm = {p['npm_tree_sha256'] for p in history}
+            previous_runtime = {p['runtime_inventory_sha256'] for p in history}
+            for key, target in present.items():
+                if key in ('runtime', 'legacy_runtime'):
+                    inv = target / '.sa02m-inventory.json'
+                    if not inv.is_file() or inv.is_symlink():
+                        raise InstallError('existing_tree_unmanaged', str(target))
+                    fingerprint = digest(inv)
+                    if (fingerprint not in previous_runtime | {package['inventory_sha256']}
+                            or json.loads(inv.read_text()) != tree_inventory(target)):
+                        raise InstallError('existing_tree_modified', str(target))
+                    if fingerprint != package['inventory_sha256']:
+                        updates[key] = runtime
+                else:
+                    prefix = target.parents[2]
+                    elf = prefix / 'bin/node'
+                    if not elf.is_file() or digest(elf) != digest(node / 'bin/node'):
+                        raise InstallError('existing_node_unmanaged', str(elf))
+                    fingerprint = npm_tree_sha256(target)
+                    if fingerprint not in previous_npm | {npm_sha}:
+                        raise InstallError('existing_tree_modified', str(target))
+                    if fingerprint != npm_sha:
+                        updates[key] = npm
+            if 'runtime' in updates or 'legacy_runtime' in updates:
+                node_binary = layout.node_link if layout.node_link.is_file() else existing_node()
+                if not node_binary:
+                    raise InstallError('node_upgrade_required')
+                work.chmod(0o755)
+                runtime.parent.chmod(0o755)
+                verify_node(node_binary, runtime, package, system, False)
+            # The explicit install transaction validates and replaces the canonical runtime itself.
+            deferred = installing and 'runtime' in updates
+            if deferred:
+                del updates['runtime']
+            journal.apply(updates, system)
+            result['updated'] = list(updates)
+            if not deferred and any(key in present for key in ('runtime', 'legacy_runtime')):
+                trusted_directory(layout.receipts)
+                receipt = layout.receipts / 'node-red.json'
+                prior = json.loads(trusted_file(receipt, 65536)) if receipt.exists() else {}
+                data = dict(prior)
+                data.update({'ok': True, 'id': 'node-red', 'version': package['version'],
+                             'inventory_sha256': package['inventory_sha256'],
+                             'runtime_sha256': package['runtime']['sha256'], 'node_sha256': package['node']['sha256']})
+                if data != prior:
+                    atomic_json(receipt, data)
+        for filename, sha256 in old_files:
+            old = layout.cache / filename
+            if filename not in current_names and not old.is_symlink() and old.is_file() and digest(old) == sha256:
+                old.unlink()
+                sync_directory(layout.cache)
+    return result
+
+
+def install_policy(system, user, port):
     guard_unit_identity(system)
     original = system.terminal()
     if original['LoadState'] == 'masked' or original['UnitFileState'].startswith('masked'):
@@ -731,6 +1012,12 @@ def install(package, activate, user, port, system, source_dir=STAGING, layout=No
     account_info(user)
     if not 1 <= port <= 65535:
         raise InstallError('port_invalid')
+    return original
+
+
+def install(package, activate, user, port, system, source_dir=STAGING, layout=None):
+    layout = layout or Layout()
+    original = install_policy(system, user, port)
     for existing in (layout.target, layout.legacy):
         metadata = existing / 'package.json'
         if metadata.is_file():
@@ -889,7 +1176,7 @@ def install(package, activate, user, port, system, source_dir=STAGING, layout=No
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['install'])
+    parser.add_argument('action', choices=['install', 'refresh'])
     parser.add_argument('package', choices=['node-red'])
     policy = parser.add_mutually_exclusive_group(required=True)
     policy.add_argument('--activate', action='store_true')
@@ -906,7 +1193,15 @@ def main() -> int:
             raise InstallError('payload_arch_mismatch')
         deadline = time.monotonic() + 540
         with install_lock(deadline):
-            result = install(package, args.activate, args.user, args.port, System(deadline), args.offline_dir)
+            system = System(deadline)
+            if args.action == 'refresh':
+                if args.activate:
+                    raise InstallError('refresh_policy_invalid')
+                result = refresh(package, system, args.offline_dir, Layout())
+            else:
+                install_policy(system, args.user, args.port)
+                refresh(package, system, args.offline_dir, Layout(), installing=True)
+                result = install(package, args.activate, args.user, args.port, system, args.offline_dir)
         print(json.dumps(result))
         return 0
     except (InstallError, OSError, ValueError, tarfile.TarError) as e:

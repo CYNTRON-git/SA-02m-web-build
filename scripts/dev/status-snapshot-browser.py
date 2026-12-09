@@ -30,6 +30,7 @@ def packet():
                              ram_used_kb=131072, ram_free_kb=393216, ram_pct=25, swap_total_kb=0,
                              disk_total_kb=8000000, disk_used_kb=2000000, disk_free_kb=6000000, disk_pct=25)
     parts['network'].update(eth0_ip='192.0.2.135', eth0_operstate='up', eth0_mac='02:00:00:00:00:01')
+    parts['hardware'].update(hw_configured=1, hw_poll_disabled=0)
     parts['coordinator'] = {'port_coordinator': {'available': True, 'leases': [], 'services': {}},
                             '_status_meta': {'measured_at': measured, 'age_s': 0, 'ttl_s': 6, 'sample_started_uptime': measured}}
     if state['warming']:

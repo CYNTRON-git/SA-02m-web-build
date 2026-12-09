@@ -4,7 +4,7 @@ import json
 import re
 
 from .inventory import normalize
-from .openssl import cve_url
+from .openssl import cve_url, legacy_digest
 from .providers import canonical, require
 
 
@@ -21,7 +21,7 @@ def verified_file(inv, label, path, digest):
 
 
 def verify_installation(inv, repo, profiles):
-    require(isinstance(profiles, dict) and set(profiles) == {"capture_1164445", "qualified_51d45e"},
+    require(isinstance(profiles, dict) and set(profiles) == {"pyca_51_0_1"},
             "incomplete HomeKit installation profiles")
     for profile in profiles.values():
         require(isinstance(profile, dict) and set(profile) == set(INSTALL_RECIPES)
@@ -79,10 +79,8 @@ def reviewed_findings(result, review, net, review_digest):
             and result["compared_semver_ranges"] == review["upstream_compared_semver_ranges"], "HomeKit artifact or catalogue changed")
     other = result["uncategorized_ranges"]
     legacy = review["legacy_ranges"]
-    def encode(value):
-        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     require(len(other) == legacy["count"] and len({r["id"] for r in other}) == legacy["distinct_cves"]
-            and hashlib.sha256(encode(sorted(other, key=encode))).hexdigest() == legacy["rows_sha256"]
+            and legacy_digest(other) == legacy["rows_sha256"]
             and result["gaps"] == [f"{len(other)} upstream custom or non-semver OpenSSL ranges require provider assessment"],
             "HomeKit upstream coverage differs from review")
     reviewed = {r["id"]: r for r in review["records"]}

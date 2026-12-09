@@ -1311,6 +1311,19 @@ class TestTheReadPath(LockTestCase):
         for ctrl in ("do", "beeper", "alarm_led"):
             self.assertEqual(states.get(f"controls/{ctrl}"), "0")
 
+    def test_panel_and_mqtt_receive_the_same_single_bus_read(self):
+        stub = self.ready_client()
+        with tempfile.TemporaryDirectory() as directory:
+            stub.panel_readback = Path(directory) / "panel.sample"
+            stub.boot_id = "test-boot"
+            with mock.patch.object(tel.time, "CLOCK_BOOTTIME", 7, create=True), \
+                 mock.patch.object(tel.time, "clock_gettime", return_value=123.8):
+                tel.TelemetryClient._publish_metrics(stub)
+            row = stub.panel_readback.read_text().split()
+            self.assertEqual(row[:3], ["test-boot", "sa02m-1eth", "123"])
+            self.assertEqual(row[4:], ["measured", "0", "0", "0"])
+            self.assertEqual(len(self.exp.reads), 1)
+
     def test_a_locked_out_read_publishes_nothing_and_says_so(self):
         """Silence beats a fabricated reading; a silent skip beats neither."""
         stub = self.ready_client(lock_wait="0.2")

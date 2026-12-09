@@ -309,7 +309,11 @@ class TestManifestAndPackage(unittest.TestCase):
         # dropped with a stderr note naming the file and the threshold.
         pack = self._load_packer()
         self.assertEqual(pack.FIX_ETH_OTA_SINCE, "1.0.7.19")
-        self.assertEqual(pack.TIERED_DSTS, {"/usr/local/bin/fix-eth.sh": pack.FIX_ETH_OTA_SINCE})
+        self.assertEqual(pack.TIERED_DSTS, {
+            "/usr/local/bin/fix-eth.sh": "1.0.7.19",
+            "/etc/network/if-pre-up.d/sa02m-ethernet-mac": "1.0.8.4",
+            "/etc/systemd/system/mplc4.service.d/sa02m-ethernet-identity.conf": "1.0.8.4",
+        })
         mapping = pack.load_deploy_map()
         entry = pack.map_deploy_entry("etc/fix-eth.sh", mapping)
         self.assertIsNotNone(entry)
@@ -341,6 +345,32 @@ class TestManifestAndPackage(unittest.TestCase):
             default = pack.build_deploy_list(files, mapping)
         tier_on = pack.semver_key(pack.MIN_UPDATER) >= pack.semver_key(pack.FIX_ETH_OTA_SINCE)
         self.assertEqual("/usr/local/bin/fix-eth.sh" in [d["dst"] for d in default], tier_on)
+
+    def test_packer_includes_ethernet_identity_hooks_from_1_0_8_4(self) -> None:
+        pack = self._load_packer()
+        mapping = pack.load_deploy_map()
+        hooks = {
+            "etc/network/if-pre-up.d/sa02m-ethernet-mac": "0755",
+            "etc/systemd/system/mplc4.service.d/sa02m-ethernet-identity.conf": "0644",
+        }
+        files = ["etc/fix-eth.sh", *hooks, "www/network_config/VERSION"]
+        for version, carries_hooks in (("1.0.8.3", False), ("1.0.8.4", True), ("1.0.8.5", True)):
+            with self.subTest(min_updater=version):
+                warnings = io.StringIO()
+                with contextlib.redirect_stderr(warnings):
+                    entries = pack.build_deploy_list(files, mapping, min_updater=version)
+                by_dst = {entry["dst"]: entry for entry in entries}
+                expected = {"/usr/local/bin/fix-eth.sh", "/var/www/network_config/VERSION"}
+                if carries_hooks:
+                    expected.update("/" + source for source in hooks)
+                self.assertEqual(set(by_dst), expected)
+                for source, mode in hooks.items():
+                    if carries_hooks:
+                        self.assertEqual(by_dst["/" + source]["mode"], mode)
+                        self.assertEqual(by_dst["/" + source]["owner"], "root:root")
+                        self.assertNotIn(source, warnings.getvalue())
+                    else:
+                        self.assertIn(f"{source} -> /{source} dropped: min_updater={version} < 1.0.8.4", warnings.getvalue())
 
     def test_template_dependencies_in_tracked_release_payload(self) -> None:
         pack = self._load_packer()

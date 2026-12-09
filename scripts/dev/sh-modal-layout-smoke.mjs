@@ -1152,6 +1152,11 @@ async function runPhase3Editor(browser, base, theme, vp) {
     if (/format=inventory/.test(url)) {
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(P3_INVENTORY) });
     }
+    const camera = saved.filter(d => d.name === 'Camera HIL').at(-1);
+    if (camera && /sa02m_alice_api\.cgi/.test(url)) {
+      return r.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({
+        ...ALICE, devices: {rooms: ROOMS, devices: [...DEVICES, {...camera, id: 'camera-hil'}]}})});
+    }
     if (/sa02m_alice_api\.cgi/.test(url) && saved.some(d => d.name.startsWith('triac_'))) {
       const extras = saved.filter(d => d.name.startsWith('triac_')).map(d => ({...d, id: d.name}));
       return r.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({...ALICE, devices: {rooms: ROOMS, devices: [...DEVICES, ...extras]}})});
@@ -1292,6 +1297,66 @@ async function runPhase3Editor(browser, base, theme, vp) {
     const kind = await kindOf(1);
     check(kind === (instance === 'fan_speed' ? 'triac_fan' : 'triac_brightness'), `${tag}: ${preset} retains its scale on edit`);
   }
+
+  await page.evaluate(() => window.shCancelEdit());
+  await page.selectOption('#sh-dev-type', 'devices.types.sensor.smoke_co');
+  const contacts = page.locator('#sh-rows .sh-row-kind');
+  check(await contacts.count() === 2 && await kindOf(0) === 'smoke' && await kindOf(1) === 'gas',
+    tag + ': the combined detector starts with two independent contacts');
+  await page.selectOption('#sh-dev-type', 'devices.types.smart_meter.gas');
+  check(await contacts.count() === 1 && await kindOf(0) === 'gas_meter',
+    tag + ': unused combined profile can change to a gas volume meter');
+  await setKind(0, 'water_meter');
+  await page.selectOption('#sh-dev-type', 'devices.types.sensor.pm25');
+  check(await kindOf(0) === 'water_meter', tag + ': a manually chosen binding is preserved');
+
+  for (const [type, instance, unit, local] of [
+    ['sensor.pm25', 'pm2.5_density', 'unit.density.mcg_m3', false],
+    ['smart_meter', 'meter', undefined, false],
+    ['smart_meter.hot_water', 'water_meter', 'unit.cubic_meter', false],
+    ['smart_meter.heat', 'heat_meter', 'unit.gigacalorie', false],
+    ['sensor.flow', 'flow_rate', 'unit.cubic_meter_per_hour', true],
+    ['sensor.carbon_monoxide', 'carbon_monoxide', 'unit.ppm', true],
+    ['sensor.rain', 'rain', undefined, true],
+  ]) {
+    await page.evaluate(() => window.shCancelEdit());
+    await page.selectOption('#sh-dev-type', 'devices.types.' + type);
+    await page.evaluate(() => {
+      document.querySelector('#sh-rows .sh-row-topic').value = '/devices/bench/controls/reading';
+    });
+    await page.fill('#sh-dev-name', 'Sensor');
+    const expected = saved.length + 1;
+    await page.click('#sh-dev-save');
+    const submitted = await waitSave(expected);
+    const property = submitted && saved[expected - 1].properties[0];
+    check(property && property.parameters.instance === instance && property.parameters.unit === unit
+      && Boolean(property.cloud_only) === local, tag + ': saved real MQTT binding for ' + type
+        + ' (' + JSON.stringify(property) + ')');
+    if (submitted) {
+      await page.waitForFunction(() => document.getElementById('sh-dev-name').value === '');
+    }
+  }
+
+  await page.evaluate(() => window.shCancelEdit());
+  await page.selectOption('#sh-dev-type', 'devices.types.camera');
+  check(await page.locator('#sh-video-url').isVisible(), tag + ': the camera accepts an optional HLS source');
+  await page.fill('#sh-dev-name', 'Camera HIL');
+  const playlist = 'https://media.example.org/test-pattern/index.m3u8?v=2';
+  await page.fill('#sh-video-url', playlist + '&token=private');
+  const beforeCamera = saved.length;
+  await page.click('#sh-dev-save');
+  check(saved.length === beforeCamera && await page.locator('#sh-dev-bind-msg, #sh-bind-msg').first().textContent()
+    .then(t => t.includes('HTTPS')), tag + ': an unsupported source query is explained');
+  await page.fill('#sh-video-url', playlist);
+  await page.click('#sh-dev-save');
+  check(await waitSave(beforeCamera + 1) && saved.at(-1).video_stream_url === playlist
+    && !saved.at(-1).properties.length, tag + ': a stream-only camera submits without an invented MQTT channel');
+  await page.locator('.sh-dev-row[data-id="camera-hil"] [data-act=edit]').click();
+  check(await page.locator('#sh-video-url').inputValue() === playlist, tag + ': reopening retains the URL');
+  await page.fill('#sh-video-url', '');
+  await page.click('#sh-dev-save');
+  check(await waitSave(beforeCamera + 2) && !Object.hasOwn(saved.at(-1), 'video_stream_url'),
+    tag + ': clearing removes the source from the saved camera');
 
   check(errors.length === 0, `${tag}: no page errors (${errors.join(' | ')})`);
   await ctx.close();

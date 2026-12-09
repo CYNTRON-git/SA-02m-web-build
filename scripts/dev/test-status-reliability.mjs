@@ -9,8 +9,8 @@ const source = readFileSync(new URL('www/network_config/static/js/app/status.js'
 function world(fetcher=fetch, overrides={}) {
  const elements = new Map();
  for(const part of ['priority','network','storage','services','uptime','system','hardware','rs485','load','time']) elements.set('card-'+part,{dataset:{statusParts:part},title:'',querySelector(){return null;}});
- const document={getElementById(id){ if(!elements.has(id)) elements.set(id,{style:{},textContent:'',dataset:{}}); return elements.get(id); },querySelectorAll(selector){return selector==='#tab-dashboard [data-status-parts]' ? [...elements.entries()].filter(([id])=>id.startsWith('card-')).map(([,el])=>el) : [];}};
- const c=vm.createContext(Object.assign({fetch:fetcher,AbortController,DOMException,setTimeout,clearTimeout,setInterval,clearInterval,Date,document,window:{},console},overrides));
+ const document={getElementById(id){ if(!elements.has(id)) elements.set(id,{style:{},textContent:'',dataset:{},setAttribute(k,v){this[k]=v;}}); return elements.get(id); },querySelectorAll(selector){return selector==='#tab-dashboard [data-status-parts]' ? [...elements.entries()].filter(([id])=>id.startsWith('card-')).map(([,el])=>el) : [];}};
+ const c=vm.createContext(Object.assign({fetch:fetcher,AbortController,DOMException,setTimeout,clearTimeout,setInterval,clearInterval,Date,document,window:{},console,renderHardwareReadings(){}},overrides));
  vm.runInContext(source.slice(0,source.indexOf('function cssVar')),c);
  return {c,elements,run:s=>vm.runInContext(s,c)};
 }
@@ -51,14 +51,14 @@ test('storage auto-format markup starts disabled and does not claim an unknown v
  assert.equal(label[1],'Нет данных');
  assert.match(label[0],/data-i18n="Нет данных"/);
 });
-test('storage auto-format sends no command until a complete valid status enables it',()=>{
+test('storage auto-format sends no command until a complete valid status enables it',async()=>{
  const {c,run}=world();const requests=[];
  const button={disabled:true,dataset:{storageReady:'0'},className:'',title:''};
  const label={dataset:{},textContent:''};
  c.document.getElementById=id=>id==='storage-format-toggle'?button:id==='storage-format-toggle-label'?label:null;
  c.uiT=String;c.setText=()=>{};c.updateCpuProfileTile=()=>{};c.withCsrfHeaders=x=>x;c.toast=()=>{};
- c.fetchWithTimeout=(url,options)=>{requests.push({url,options});return new Promise(()=>{});};
- for(const name of ['applySystemStatus','toggleStorageAutoFormat','setStorageAutoFormat']) vm.runInContext(extract(source,name),c);
+ c.fetchWithTimeout=(url,options)=>{requests.push({url,options});return Promise.resolve({json:async()=>({ok:true,storage_auto_format:Number(options.body.slice(-1))})});};
+ for(const name of ['applyStorageAutoFormat','applySystemStatus','toggleStorageAutoFormat','setStorageAutoFormat']) vm.runInContext(extract(source,name),c);
  run('setStorageAutoFormat(1);toggleStorageAutoFormat()');
  assert.equal(requests.length,0,'even a direct shared setter must respect unknown readiness');
  for(const status of [{},{storage_mount_installed:1},{storage_mount_installed:'1',storage_auto_format:1}]) {
@@ -66,15 +66,46 @@ test('storage auto-format sends no command until a complete valid status enables
   assert.equal(button.disabled,true);assert.equal(requests.length,0);assert.equal(label.textContent,'Нет данных');
  }
  run('applySystemStatus({storage_mount_installed:1,storage_auto_format:0});toggleStorageAutoFormat()');
- assert.equal(button.disabled,false);assert.equal(label.textContent,'ОТКЛЮЧЕНО');
+ assert.equal(button.disabled,true,'one policy write is in flight');assert.equal(label.textContent,'ОТКЛЮЧЕНО');
  assert.equal(label.dataset.i18n,'ОТКЛЮЧЕНО');assert.equal(requests.length,1);
  assert.equal(requests[0].url,'cgi-bin/storage_format_set.cgi');assert.equal(requests[0].options.body,'enabled=1');
- run('applySystemStatus({storage_mount_installed:1,storage_auto_format:1});toggleStorageAutoFormat()');
+ await new Promise(r=>setImmediate(r));
+ run('toggleStorageAutoFormat()');
  assert.equal(requests.length,2);assert.equal(requests[1].options.body,'enabled=0');
  run('applySystemStatus({storage_mount_installed:0,storage_auto_format:0});setStorageAutoFormat(1)');
  assert.equal(button.disabled,true);assert.equal(label.textContent,'НЕ УСТАНОВЛЕНО');assert.equal(requests.length,2);
  run('applySystemStatus({});setStorageAutoFormat(1)');
  assert.equal(button.dataset.storageReady,'0');assert.equal(label.textContent,'Нет данных');assert.equal(requests.length,2);
+});
+test('System settings reread the policy on entry and render the committed response before allowing another write',async()=>{
+ const {c,run}=world();
+ const button={disabled:false,dataset:{storageReady:'1',storageOn:'0'},className:'',title:''};
+ const label={dataset:{},textContent:''};
+ const pane={classList:{contains:name=>name==='active'}};
+ c.document.getElementById=id=>id==='storage-format-toggle'?button:id==='storage-format-toggle-label'?label:id==='tab-system'?pane:null;
+ c.uiT=String;c.setText=()=>{};c.updateCpuProfileTile=()=>{};c.withCsrfHeaders=x=>x;c.toast=()=>{};
+ const calls=[];
+ c.fetchWithTimeout=(url,options)=>new Promise(resolve=>calls.push({url,options,answer:j=>resolve({ok:true,json:async()=>j})}));
+ const functions=['fetchSystemWidget','applySystemStatus','toggleStorageAutoFormat','setStorageAutoFormat'];
+ if(source.includes('function applyStorageAutoFormat('))functions.push('applyStorageAutoFormat');
+ for(const name of functions)vm.runInContext(extract(source,name),c);
+ c.fetchBackgroundPart=()=>{};
+ run('_statusSnapshotMode=true;fetchSystemWidget()');
+ assert.equal(calls.length,1,'System must read settings even after a dashboard snapshot');
+ assert.equal(button.disabled,true,'wait for this visit before enabling destructive settings');
+ assert.ok(calls[0].url.includes('part=system')&&calls[0].url.includes('settings=1'));
+ const current={storage_mount_installed:1,storage_auto_format:0};
+ calls[0].answer(current);await new Promise(r=>setImmediate(r));
+ assert.equal(button.dataset.storageOn,'0');assert.equal(button.disabled,false);
+ run('toggleStorageAutoFormat();toggleStorageAutoFormat()');assert.equal(calls.length,2,'one write at a time');
+ assert.equal(calls[1].options.body,'enabled=1');
+ calls[1].answer({ok:true,storage_auto_format:1});await new Promise(r=>setImmediate(r));
+ assert.equal(button.dataset.storageOn,'1');assert.equal(button.disabled,false);
+ run('applySystemStatus({storage_mount_installed:1,storage_auto_format:0})');
+ assert.equal(button.dataset.storageOn,'1','a dashboard snapshot cannot repaint an open settings form');
+ run('fetchSystemWidget()');assert.equal(calls.length,3);
+ calls[2].answer(current);await new Promise(r=>setImmediate(r));
+ assert.equal(button.dataset.storageOn,'0','reopening reads an external configuration change');
 });
 test('retired request release cannot release the new generation slot',()=>{
  const {c,run}=world();const releases=[];c.capture=r=>releases.push(r);
@@ -278,7 +309,7 @@ function usbBadge(reply, {legacyProducer = false, legacyConsumer = false} = {}) 
   c.document.querySelector = () => null;
   elements.set('hw-usb-reset-btn', {classList: {add() {}}});
   let producer = readFileSync(new URL('www/network_config/static/js/app/hw.js', root), 'utf8');
-  let consumer = extract(source, 'applyHardwareStatus');
+  let consumer = extract(source, 'applyHardwareStatus') + extract(source, 'renderHardwareReadings');
   if (legacyProducer) {
     // Recreate the historical producer by removing only its new clock domain.
     const old = producer.replace(/^.*pendingUsbPowerMonotonicUntil.*\n/gm, '');
@@ -292,7 +323,7 @@ function usbBadge(reply, {legacyProducer = false, legacyConsumer = false} = {}) 
     consumer = old;
   }
   vm.runInContext(producer, c);
-  vm.runInContext('let _lastHwMetrics;' + extract(source, 'hwMetricsPayloadValid')
+  vm.runInContext('let _lastHwMetrics, _hwSampleReceived = 0, _hwPresentationKey;' + extract(source, 'hwMetricsPayloadValid') + extract(source,'hwReadingFresh')
     + consumer, c);
   return {
     c,run,elements,requests,
@@ -302,36 +333,36 @@ function usbBadge(reply, {legacyProducer = false, legacyConsumer = false} = {}) 
     },
     advance(ms, wallJump = 0) { elapsed += ms; wall += ms + wallJump; },
     sample(value, extra = {}) {
-      c.sample = {hw_configured: 1, hw_usb_power: value, ...extra};
+      c.sample = {hw_configured: 1, hw_usb_power: value, _status_meta: {age_s:0}, ...extra};
       run('applyHardwareStatus(sample)');
       return elements.get('hw-usb-st').textContent;
     },
   };
 }
 
-test('disabled hardware polling labels preserved readings and unknown age without bus reads or command changes',async()=>{
- const badge=usbBadge({ok:true,value:1});const {c,run,elements}=badge;
- c.document.readyState='loading';c.document.addEventListener=()=>{};c.requestAnimationFrame=()=>{};
- vm.runInContext(readFileSync(new URL('www/network_config/static/js/i18n.js',root),'utf8'),c);
- c.uiT=text=>c.window.sa02mI18n.t(text);
+test('protected readback tracks independent USB evidence and never probes the bus', async()=>{
+ const badge=usbBadge({ok:true,value:1});const {run,elements}=badge;
  run('_statusBlocksConfig={hardware:0}');
- const unknown={hw_poll_disabled:1,hw_do:0,_status_meta:{measured_at:1,age_s:null,ttl_s:10}};
- assert.equal(badge.sample(1,unknown),'ВКЛ');run("noteStatusSuccess('hardware',sample)");
- const hint=elements.get('hw-hint');
- assert.match(hint.textContent,/Сохранённые показания/);assert.match(hint.textContent,/автоопрос отключён/);
- assert.match(hint.textContent,/Возраст данных неизвестен/);assert.notEqual(hint.style.display,'none');
- assert.equal(run('_statusBlocksConfig.hardware'),0);assert.equal(badge.requests.length,0);
- run("window.sa02mI18n.setLang('en')");badge.sample(1,unknown);
- assert.match(hint.textContent,/Saved readings; automatic polling is off/);assert.match(hint.textContent,/Data age unknown/);
- badge.sample(1,{...unknown,_status_meta:{age_s:0}});
- assert.match(hint.textContent,/Saved readings/);assert.doesNotMatch(hint.textContent,/age unknown/i);
- badge.sample(1,{...unknown,hw_i2c_busy:1});
- assert.ok(hint.textContent.includes(c.uiT('ШИНА I2C ЗАНЯТА ДРУГОЙ СЛУЖБОЙ')));
- assert.match(hint.textContent,/Saved readings/);
- await badge.command();assert.equal(badge.requests.length,1,'explicit command remains available');
- assert.equal(badge.sample(1,{hw_poll_disabled:0,_status_meta:{age_s:0}}),'ON');
- assert.equal(hint.style.display,'none','fresh explicit readback is not mislabeled as preserved/unknown');
- assert.equal(badge.requests.length,1,'displaying either sample never starts a bus read');
+ const data={hw_poll_disabled:1, hw_sample_state:'no_reply', hw_usb_source:'gpio_holder',
+   hw_usb_uptime:101, _status_meta:{served_uptime:102,age_s:null,ttl_s:1}};
+ assert.equal(badge.sample(1,data),'ВКЛ');
+ assert.equal(elements.get('hw-usb-st')['aria-description'],'Доступно');
+ assert.equal(badge.sample(1,{...data,hw_usb_uptime:null}),'н/д');
+ assert.equal(badge.sample(1,{...data,hw_usb_uptime:103}),'н/д');
+ assert.equal(badge.sample(1,{...data,hw_usb_source:'unknown'}),'н/д');
+ assert.equal(elements.get('hw-usb-st')['aria-description'],'Недоступно');
+ assert.equal(badge.sample(0,data),'ВЫКЛ');
+ badge.advance(300000);run('renderStatusFreshness()');
+ assert.equal(elements.get('hw-usb-st').textContent,'н/д');
+ run('applyHardwareStatus(sample)');
+ assert.equal(elements.get('hw-usb-st').textContent,'н/д','language rerender cannot renew a sample');
+ assert.equal(badge.sample(1,{...data, hw_usb_source:'gpio_sysfs'}),'ВКЛ');
+ run("noteStatusFailure('hardware',new Error('offline'))");
+ assert.equal(elements.get('hw-usb-st').textContent,'н/д');
+ run("noteStatusSuccess('hardware',sample)");
+ assert.equal(elements.get('hw-usb-st').textContent,'ВКЛ');
+ assert.equal(badge.requests.length,0);
+ await badge.command();assert.equal(badge.requests.length,1);
 });
 
 for (const wallJump of [-3600000, 3600000]) {
