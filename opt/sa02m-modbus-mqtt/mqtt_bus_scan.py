@@ -4,6 +4,7 @@ import ipaddress
 import json
 import os
 import re
+import signal
 import socket
 import struct
 import subprocess
@@ -25,6 +26,14 @@ except ImportError:
     sys.exit(0)
 
 FMB_ADDR = 0xFD
+FMB_PROFILES = {"modern": 0x46, "legacy": 0x60}
+FMB_SCAN_LIMIT = 256
+_cancelled = False
+
+
+def _cancel_scan(_signal, _frame):
+    global _cancelled
+    _cancelled = True
 
 # Count-first display names — keep in sync with bridge_mr02m_map.MR02M_TYPE_NAMES
 # and MR-02m Core/Inc/main.h product signatures (not letter-first C enum tags).
@@ -157,8 +166,8 @@ def make_pdu(addr, func, reg, count):
     return data + bytes([c & 0xFF, c >> 8])
 
 
-def make_fmb5(sub):
-    data = bytes([FMB_ADDR, 0x46, sub])
+def make_fmb5(sub, function=0x46):
+    data = bytes([FMB_ADDR, function, sub])
     c = crc16(data)
     return data + bytes([c & 0xFF, c >> 8])
 
@@ -185,54 +194,74 @@ def read_resp(ser, timeout=0.08, max_len=64):
     return buf
 
 
-def read_fmb_frame(ser, timeout=0.2):
-    """10-byte answer_scan frame, tolerating leading 0xFF arbitration
-    padding (Wiren FMB devices, incl. DTV, prefix answers with 0xFF)."""
-    buf = b""
-    ser.timeout = 0.05
+def read_fmb_frame(ser, timeout=0.25, *, function=0x46):
+    """Read FOUND or the short END, preserving FF inside the frame."""
+    frame = b""
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    while not _cancelled:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return b"", "truncated_frame" if frame else "no_response"
+        ser.timeout = min(0.05, remaining)
         chunk = ser.read(32)
-        if chunk:
-            buf += chunk
-            frame = buf.lstrip(b"\xff")
-            if len(frame) >= 10:
-                return frame[:10]
-        elif buf.lstrip(b"\xff"):
-            break
-        else:
-            time.sleep(0.002)
-    frame = buf.lstrip(b"\xff")
-    return frame[:10] if len(frame) >= 10 else b""
+        if not chunk:
+            time.sleep(min(0.002, remaining))
+            continue
+        frame = (frame + chunk).lstrip(b"\xff")
+        if len(frame) < 3:
+            continue
+        if frame[:2] != bytes([FMB_ADDR, function]) or frame[2] not in (0x03, 0x04):
+            return b"", "unexpected_frame"
+        size = 10 if frame[2] == 0x03 else 5
+        if len(frame) >= size:
+            pkt = frame[:size]
+            return (pkt, None) if valid_crc(pkt) else (b"", "crc")
+    return b"", "cancelled"
 
 
-def fast_scan_fmb(ser):
-    """Fast Modbus: begin_scan → answer_scan (0x03) × N → end_scan."""
+def fast_scan_fmb(ser, *, profile="modern", baudrate=0, summary=None):
+    """One explicit wire profile per session. END is a slave response."""
+    function = FMB_PROFILES[profile]
     found = []
+    identities = set()
+    timeout = max(0.25, 834 / baudrate + 0.05) if baudrate else 0.25
+
+    def finish(state, reason=None):
+        if summary is not None:
+            summary.update(profile=profile, status=state, hits=len(found))
+            if reason:
+                summary["reason"] = reason
+        return found
+
     try:
-        ser.reset_input_buffer()
-        ser.write(make_fmb5(0x01))
-        time.sleep(0.02)
-        for _ in range(32):
-            resp = read_fmb_frame(ser, timeout=0.25)
-            if len(resp) < 10:
-                break
-            if resp[0] != FMB_ADDR or resp[1] != 0x46 or resp[2] != 0x03:
-                break
-            if not valid_crc(resp[:10]):
-                break
-            addr = resp[7]
-            if 1 <= addr <= 247:
-                serial = struct.unpack(">I", resp[3:7])[0]
-                found.append({"addr": addr, "serial": serial})
+        # Keep one additional response slot for END.
+        for step in range(FMB_SCAN_LIMIT + 1):
+            if _cancelled:
+                return finish("cancelled")
             ser.reset_input_buffer()
-            ser.write(make_fmb5(0x02))
-            time.sleep(0.01)
-        ser.write(make_fmb5(0x04))
-        time.sleep(0.05)
-    except Exception:
-        pass
-    return found
+            ser.write(make_fmb5(0x01 if step == 0 else 0x02, function))
+            pkt, reason = read_fmb_frame(ser, timeout, function=function)
+            if _cancelled or reason == "cancelled":
+                return finish("cancelled")
+            if reason:
+                state = "timeout" if reason == "no_response" and not found else "partial"
+                return finish(state, reason)
+            if pkt[2] == 0x04:
+                return finish("complete" if found else "empty")
+            if step == FMB_SCAN_LIMIT:
+                return finish("partial", "device_limit")
+            addr = pkt[7]
+            sn = struct.unpack(">I", pkt[3:7])[0]
+            if not 1 <= addr <= 247:
+                return finish("partial", "invalid_address")
+            if (addr, sn) in identities:
+                return finish("partial", "repeated_identity")
+            identities.add((addr, sn))
+            found.append({"addr": addr, "serial": sn})
+    except (OSError, serial.SerialException):
+        if _cancelled:
+            return finish("cancelled")
+        return finish("partial", "transport_error")
 
 
 def resolve_addr_from(params, max_addr):
@@ -314,6 +343,8 @@ def std_scan(ser, max_a, *, skip=None, on_hit=None, on_step=None, addr_from=1):
     blocked = skip if skip is not None else ()
     start = int(addr_from) if int(addr_from) >= 1 else 1
     for addr in range(start, max_a + 1):
+        if _cancelled:
+            break
         hit = False
         if addr not in blocked:
             pdu = make_pdu(addr, 0x03, 0, 1)
@@ -361,6 +392,8 @@ def gateway_std_scan(ser, max_a, *, skip=None, on_hit=None, on_step=None, addr_f
     blocked = skip if skip is not None else ()
     start = int(addr_from) if int(addr_from) >= 1 else 1
     for addr in range(start, max_a + 1):
+        if _cancelled:
+            break
         if addr not in found and addr not in blocked:
             if _fc_reg0_present(ser, addr, 0x04):
                 found[addr] = None
@@ -852,7 +885,7 @@ def _scan_row(ser, addr, *, baudrate, stopbits, fast_hit=False, probe_carel=Fals
 
 def _remember_row(ser, addr, *, baudrate, stopbits, seen, devices, emit,
                   phase_name, only_template=False, fast_hit=False,
-                  probe_carel=False):
+                  probe_carel=False, fast_identity=None):
     """Identify ``addr`` once and publish the same row the UI table shows."""
     if addr in seen:
         return False
@@ -861,6 +894,8 @@ def _remember_row(ser, addr, *, baudrate, stopbits, seen, devices, emit,
         probe_carel=probe_carel)
     if only_template and row.get("type") != "template":
         return False
+    if fast_identity is not None:
+        row["fast_serial"], row["fast_serial_profile"] = fast_identity
     seen.add(addr)
     devices.append(row)
     if emit is not None:
@@ -869,7 +904,8 @@ def _remember_row(ser, addr, *, baudrate, stopbits, seen, devices, emit,
 
 
 def _fast_then_standard(ser, max_addr, *, phase, known, baudrate, stopbits,
-                        emit, gateway, on_step=None, addr_from=1):
+                        emit, gateway, on_step=None, addr_from=1,
+                        fast_profile="modern", fast_result=None, fast_baudrate=None):
     """Fast Modbus first, then the address sweep for slaves it did not list.
 
     A hit is published as soon as ``detect_type`` returns, before the next
@@ -878,19 +914,30 @@ def _fast_then_standard(ser, max_addr, *, phase, known, baudrate, stopbits,
     seen = set(known)
     devices = []
     if phase in ("all", "fast"):
-        announced = set()
-        for item in fast_scan_fmb(ser):
-            try:
-                addr = int(item.get("addr", 0))
-            except (TypeError, ValueError, AttributeError):
+        hits = fast_scan_fmb(ser, profile=fast_profile, summary=fast_result,
+                             baudrate=baudrate if fast_baudrate is None else fast_baudrate)
+        by_addr = {}
+        for item in hits:
+            addr, sn = item["addr"], item["serial"]
+            by_addr.setdefault(addr, set()).add(sn)
+        conflicts = [{"addr": addr, "serials": sorted(serials)}
+                     for addr, serials in sorted(by_addr.items()) if len(serials) > 1]
+        if conflicts:
+            # Never identify a conflicting slave by RTU address. Carry the
+            # exclusion into every ordinary sweep (including the COM 8N2 pass).
+            seen.update(item["addr"] for item in conflicts)
+            if fast_result is not None:
+                fast_result["address_conflicts"] = conflicts
+        for addr in by_addr:
+            if _cancelled:
+                break
+            if addr in seen:
                 continue
-            if addr in seen or addr in announced or not 1 <= addr <= 247:
-                continue
-            announced.add(addr)
             _remember_row(
                 ser, addr, baudrate=baudrate, stopbits=stopbits, seen=seen,
-                devices=devices, emit=emit, phase_name="fast", fast_hit=True)
-    if phase in ("all", "standard"):
+                devices=devices, emit=emit, phase_name="fast", fast_hit=True,
+                fast_identity=(next(iter(by_addr[addr])), fast_profile))
+    if phase in ("all", "standard") and not _cancelled:
         def on_hit(addr):
             _remember_row(
                 ser, addr, baudrate=baudrate, stopbits=stopbits, seen=seen,
@@ -917,7 +964,7 @@ def _fast_then_standard(ser, max_addr, *, phase, known, baudrate, stopbits,
 def _scan_gateway(host: str, tcp_port: int, max_addr: int, *,
                   read_floor: float = _GATEWAY_READ_FLOOR_S,
                   phase: str = "all", known=(), emit=None, on_step=None,
-                  addr_from: int = 1) -> dict:
+                  addr_from: int = 1, fast_profile="modern", baudrate=0) -> dict:
     """Modbus RTU sweep through a transparent TCP port. No 8N2 retry: the
     gateway owns the UART framing, and a second pass would only stall.
 
@@ -932,9 +979,11 @@ def _scan_gateway(host: str, tcp_port: int, max_addr: int, *,
         return {"ok": False, "error": "Шлюз недоступен", "devices": []}
     try:
         time.sleep(0.05)
+        fast_result = {}
         devices, method, _seen = _fast_then_standard(
             link, max_addr, phase=phase, known=known, baudrate=0, stopbits=1,
-            emit=emit, gateway=True, on_step=on_step, addr_from=addr_from)
+            emit=emit, gateway=True, on_step=on_step, addr_from=addr_from,
+            fast_profile=fast_profile, fast_result=fast_result, fast_baudrate=baudrate)
         return {
             "ok": True,
             "devices": devices,
@@ -943,6 +992,8 @@ def _scan_gateway(host: str, tcp_port: int, max_addr: int, *,
             "tcp_port": int(tcp_port),
             "scan_method": method,
             "phase": phase,
+            **({"fast_scan": fast_result} if fast_result else {}),
+            **({"cancelled": True} if _cancelled else {}),
         }
     except Exception:
         return {"ok": False, "error": "Ошибка опроса шлюза", "devices": []}
@@ -1104,6 +1155,10 @@ def main() -> None:
         refuse("unreadable scan parameters")
     phase = resolve_phase(params)
     known = resolve_known_addrs(params)
+    fast_profile = params.get("fast_profile", "modern")
+    if (not isinstance(fast_profile, str) or fast_profile not in FMB_PROFILES
+            or ("fast_profile" in params and phase == "standard")):
+        refuse("invalid scan parameters (fast_profile)")
     if phase is None or known is None:
         refuse("invalid scan parameters (phase)")
     via = str(params.get("via") or "com").strip().lower()
@@ -1112,6 +1167,7 @@ def main() -> None:
         max_addr = _bounded_max_addr(params)
         if ep is None or max_addr is None:
             refuse("invalid scan parameters (host/tcp_port)")
+        baud_chk = 0
         if "baudrate" in params and params.get("baudrate") not in ("", None):
             try:
                 baud_chk = int(params.get("baudrate"))
@@ -1138,7 +1194,8 @@ def main() -> None:
                 _write_json)
             result = _scan_gateway(
                 host, tcp_port, max_addr, phase=phase, known=known,
-                emit=_write_json, on_step=progress.step, addr_from=addr_from)
+                emit=_write_json, on_step=progress.step, addr_from=addr_from,
+                fast_profile=fast_profile, baudrate=baud_chk)
             if not result.get("ok"):
                 _write_json({
                     "ok": False,
@@ -1155,6 +1212,8 @@ def main() -> None:
                 "host": host,
                 "tcp_port": int(tcp_port),
                 "devices": result.get("devices") or [],
+                **({"fast_scan": result["fast_scan"]} if "fast_scan" in result else {}),
+                **({"cancelled": True} if result.get("cancelled") else {}),
             })
         finally:
             _lease.__exit__(None, None, None)
@@ -1199,13 +1258,15 @@ def main() -> None:
                 standard_address_steps(
                     "com", phase, baud, max_addr - addr_from + 1),
                 _write_json)
+            fast_result = {}
             with serial.Serial(port, baud, bytesize=8, parity="N", stopbits=1,
                                timeout=0.1, exclusive=True) as ser:
                 time.sleep(0.05)
                 devices, scan_method, seen = _fast_then_standard(
                     ser, max_addr, phase=phase, known=known, baudrate=baud,
                     stopbits=1, emit=_write_json, gateway=False,
-                    on_step=progress.step, addr_from=addr_from)
+                    on_step=progress.step, addr_from=addr_from,
+                    fast_profile=fast_profile, fast_result=fast_result)
 
             # The sweep above is 8N1. A sensor that answers only at 2 stop bits
             # is silent there, so a second pass reads the addresses it missed and
@@ -1216,11 +1277,13 @@ def main() -> None:
             # template is published before the next address. Fast-only skips it.
             # Each pass steps the same progress counter, so the bar does not
             # reach 100 until the last baud has walked its range.
-            if phase != "fast":
+            if phase != "fast" and not _cancelled:
                 devices.extend(_mtd_stop2_pass(
                     port, baud, max_addr, seen, emit=_write_json,
                     on_step=progress.step, addr_from=addr_from))
                 for extra in (9600, 19200):
+                    if _cancelled:
+                        break
                     if extra != baud:
                         devices.extend(_mtd_stop2_pass(
                             port, extra, max_addr, seen, emit=_write_json,
@@ -1234,6 +1297,8 @@ def main() -> None:
                 "baudrate": baud,
                 "scan_method": scan_method,
                 "phase": phase,
+                **({"fast_scan": fast_result} if fast_result else {}),
+                **({"cancelled": True} if _cancelled else {}),
             }
         except FileNotFoundError as e:
             _write_json({"ok": False, "error": str(e), "devices": []})
@@ -1297,4 +1362,6 @@ def _mtd_stop2_pass(port, baud, max_addr, already, emit=None, on_step=None,
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, _cancel_scan)
+    signal.signal(signal.SIGINT, _cancel_scan)
     main()
