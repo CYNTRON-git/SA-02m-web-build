@@ -20,21 +20,35 @@ class MplcLifecycle(unittest.TestCase):
         self.state.write_text(json.dumps({'mode': 'late_success', 'active': 'inactive', 'policy': 'disabled'}))
         self.bin = self.root / 'bin'
         self.bin.mkdir()
+        # The shell policy and the mock manager must agree on elapsed time.
+        # Advance their shared uptime only when the policy actually polls again.
+        self.uptime = self.root / 'uptime'
+        self.uptime.write_text('1000.00 0.00\n')
+        sleep = self.bin / 'sleep'
+        sleep.write_text('''#!/usr/bin/python3
+import sys
+from pathlib import Path
+clock = Path(__file__).resolve().parents[1] / 'uptime'
+now = float(clock.read_text().split()[0]) + float(sys.argv[1])
+clock.write_text(f'{now:.2f} 0.00\\n')
+''')
+        sleep.chmod(0o755)
         manager = self.bin / 'systemctl'
         manager.write_text('''#!/usr/bin/python3
-import json, sys, time
+import json, sys
 from pathlib import Path
 root=Path(__file__).resolve().parent.parent
 p=root/'state.json'
 s=json.loads(p.read_text())
+now=float((root/'uptime').read_text().split()[0])
 args=sys.argv[1:]
 with (root/'calls.jsonl').open('a') as f: f.write(json.dumps(args)+'\\n')
-if 'at' in s and time.monotonic()-s['at'] > 0.3 and s['mode'] != 'hang':
+if 'at' in s and now-s['at'] > 0.3 and s['mode'] != 'hang':
     s['active']='active' if s['mode'] in {'late_success', 'no_runtime'} and s.get('action') == 'start' else 'failed'
     del s['at']
 if args[0] in {'start','restart','stop'}:
     action='start' if args[0]=='restart' else args[0]
-    s.update(active='activating' if action=='start' else 'deactivating', at=time.monotonic(), action=action)
+    s.update(active='activating' if action=='start' else 'deactivating', at=now, action=action)
     p.write_text(json.dumps(s)); sys.exit(124)
 if args[0]=='enable':
     if s['mode']=='enable_failure': sys.exit(1)
@@ -70,7 +84,9 @@ if args[0]=='is-active': print(s['active'])
         source = source.replace('RESULT_DIR=/var/run/sa02m-svcctl', 'RESULT_DIR=' + str(self.root / 'result'))
         source = source.replace('/usr/local/lib/sa02m-service-cache.sh', str(ROOT / 'usr/local/lib/sa02m-service-cache.sh'))
         policy = self.root / 'policy.sh'
-        policy.write_text((ROOT / 'usr/local/lib/sa02m-mplc-policy.sh').read_text().replace('_mplc_reserve=20', '_mplc_reserve=2'))
+        policy.write_text((ROOT / 'usr/local/lib/sa02m-mplc-policy.sh').read_text()
+                          .replace('/proc/uptime', str(self.uptime))
+                          .replace('_mplc_reserve=20', '_mplc_reserve=2'))
         source = source.replace('/usr/local/lib/sa02m-mplc-policy.sh', str(policy))
         source = source.replace('/var/log/sa02m_install.log', str(self.root / 'log'))
         source = source.replace('/etc/init.d/mplc4', str(initd))
@@ -85,8 +101,7 @@ if args[0]=='is-active': print(s['active'])
 
     def invoke(self, mode, action='start'):
         self.state.write_text(json.dumps({'mode': mode, 'active': 'active' if action == 'stop' else 'inactive', 'policy': 'disabled'}))
-        # Shorten only the absolute test deadline; the real manager's timer is
-        # exercised, unshortened, by test-mplc-systemd.py.
+        # test-mplc-systemd.py exercises the native manager's unshortened timers.
         body = '. "$1"; if command -v mplc_budget_begin >/dev/null; then mplc_budget_begin; MPLC_DEADLINE=$((_mplc_now + 4)); fi; cmd_' + action + ' mplc4'
         reply = subprocess.run(['/bin/sh', '-c', body, '_', str(self.helper)], capture_output=True, text=True,
                                env={**os.environ, 'PATH': str(self.bin) + ':' + os.environ['PATH']}, timeout=10)
@@ -208,9 +223,14 @@ if args[0]=='is-active': print(s['active'])
             bodies.append(matched.group(0))
         policy = self.root / 'policy.sh'
         policy.write_text(policy.read_text().replace('_mplc_now + 85', '_mplc_now + 6'))
+        # The installer's systemctl wrapper uses the same monotonic deadline.
+        lib = self.root / 'scripts/lib.sh'
+        lib.parent.mkdir()
+        (self.root / 'etc').symlink_to(ROOT / 'etc', target_is_directory=True)
+        lib.write_text((ROOT / 'scripts/lib.sh').read_text().replace('/proc/uptime', str(self.uptime)))
         script = self.root / 'refresh.sh'
         script.write_text(f'LOG_FILE={self.root}/refresh.log\nsource "{self.helper}"\n'
-                          f'source "{ROOT}/scripts/lib.sh"\nsource "{policy}"\n' +
+                          f'source "{lib}"\nsource "{policy}"\n' +
                           '\n'.join(bodies).replace('MPLC_DEADLINE - 20', 'MPLC_DEADLINE - 2') + '\n' +
                           'sa02m_mplc_runtime_active() { mplc4_process_active; }\n' +
                           f'SA02M_SVC_EN[mplc4.service]={previous}\nSA02M_SVC_ACT[mplc4.service]={prior_active}\n' +
