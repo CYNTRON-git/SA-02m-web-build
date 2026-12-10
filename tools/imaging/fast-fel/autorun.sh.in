@@ -1,0 +1,264 @@
+#!/bin/sh
+# SA-02m 1ETH 1.0.8.5 FEL installer, invoked by recovery mdev.
+set -eu
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+
+target=/dev/mmcblk2
+sys=/sys/class/block/mmcblk2
+media=/mnt
+kit=$media/FAST-1.0.8.5
+lock=/tmp/sa02m1085-blank-test.lock
+view=$lock/view
+logdir=$media/FEL-LOGS
+sectors=15269888
+receipt_pin=cf8c87ec5a5cd6cf2e9589a5b7e4ac770ce2a6633e7b140e42010862b2123dc8
+writer_pin=@WRITER_SHA256@
+manifest_pin=@MANIFEST_SHA256@
+mounted=
+pinned_cid=
+owned_lock=0
+log=
+state=REFUSED_BEFORE_WRITE
+reason="unexpected recovery command failure"
+fail() { reason=$*; exit 1; }
+regular() { [ -f "$1" ] && [ ! -L "$1" ]; }
+digest() { h=$(sha256sum < "$1") && printf '%s\n' "${h%% *}"; }
+
+# mdev supplies /dev/null for all three streams. Open a new numbered log for
+# each event, even when the eMMC guard refuses a repeated installation.
+mount_guard() {
+    awk -v strict="$1" '
+        $5=="/" {roots++; for(i=7;i<=NF;i++) if($i=="-" && $3~/^0:/ && $(i+1)~/^(rootfs|ramfs|tmpfs)$/) root++}
+        $5=="/mnt" {media++; for(i=7;i<=NF;i++) if($i=="-" && $3!~/^0:/ && $(i+1)=="exfat" && $(i+2)~/^\/dev\/sd[a-z][1-9][0-9]*$/ && $6~/(^|,)rw(,|$)/) usb++}
+        $3!~/^0:/ && $5!="/mnt" {other=1}
+        END {exit !(roots==1 && root==1 && media==1 && usb==1 && (!strict || !other))}' /proc/self/mountinfo
+}
+record() {
+    # BusyBox dd returns fsync errors on this specific file. A global sync on
+    # its own can report success after a hot-unplug or failed USB writeback.
+    IFS=' ' read -r seconds ignored < /proc/uptime || return 1
+    printf '[%s s] %s\n' "$seconds" "$*" |
+        dd of="$log" oflag=append conv=notrunc,fsync status=none
+}
+finish() {
+    result=$1
+    trap - EXIT HUP INT TERM
+    set +e
+    if [ -n "$mounted" ]; then umount "$view"; fi
+    if [ "$owned_lock" = 1 ]; then
+        rm -f "$lock/writer" "$lock/manifest" "$lock/receipt"
+        rmdir "$view" "$lock" 2>/dev/null
+    fi
+    if [ "$result" -ne 0 ]; then
+        msg="$state: $reason"
+        if [ -z "$log" ] || ! regular "$log" || ! record "$msg"; then
+            if [ -n "$log" ] && regular "$log"; then
+                printf '%s (log sync unavailable)\n' "$msg" >> "$log"
+            fi
+            printf 'FEL %s\n' "$msg" > /dev/console
+        fi
+    fi
+    exit "$result"
+}
+trap 'finish $?' EXIT
+trap 'fail "interrupted by signal"' HUP INT TERM
+
+mount_guard 0 || fail 'cannot open a log outside the FEL RAM root and writable exFAT USB'
+[ ! -L "$logdir" ] && mkdir -p "$logdir" || fail 'cannot create FEL-LOGS'
+n=1
+while :; do
+    next=$(printf '%s/FEL-%06d.log' "$logdir" "$n")
+    if (set -C; : > "$next") 2>/dev/null; then log=$next; break; fi
+    regular "$next" || fail 'unable to reserve a log file'
+    n=$((n+1))
+done
+exec >> "$log" 2>&1
+printf 'SA-02m 1ETH FEL 1.0.8.5 R2\n'
+for cmd in awk cat chmod cp dd mkdir mount partprobe readlink reboot rm rmdir rmmod sha256sum sleep stat sync umount; do
+    command -v "$cmd" >/dev/null || fail "missing recovery command: $cmd"
+done
+record 'START: preflight; no eMMC writes' || fail 'log write or fsync failed'
+sync || fail 'could not flush the USB log directory'
+mkdir "$lock" || fail 'another installation is running or has requested a reboot'
+owned_lock=1
+mkdir "$view" || fail 'cannot create verification mountpoint'
+
+cid_allowed() {
+    case "$1" in
+        ''|*[!0-9a-f]*|4148cce823e2239a2ba8f013f7a4f06728e06f128931525beadf1235f643e1a8|f162f31e44f3563dd65a9610e0aea6d4917fd1b22ec8b17daf6d10556e7b167f|159501691d9333eb5e5c520209396cb5789c8aae29fc8aba065d6e7f821ad553|f2b8506b4c282e8733a32248a0267c59bb4976ae5e4b0aeded0f73212e70c321) return 1;;
+    esac
+    [ "${#1}" -eq 64 ]
+}
+# Match devtmpfs nodes to kernel major/minor pairs. Existing partitions are
+# legitimate during a byte-verified resume, but foreign nodes or holders are not.
+matches_node() {
+    [ -b "$1" ] && [ ! -L "$1" ] || return 1
+    IFS=: read -r major minor < "$2/dev" || return 1
+    expected=$(printf '%x:%x' "$major" "$minor") || return 1
+    [ "$(stat -c '%t:%T' "$1")" = "$expected" ]
+}
+no_holders() {
+    [ -d "$1/holders" ] || return 1
+    for holder in "$1"/holders/*; do [ ! -e "$holder" ] && [ ! -L "$holder" ] || return 1; done
+}
+partition_guard() {
+    parent=$(readlink -f "$sys") || return 1
+    for entry in "$sys"/mmcblk2p* /sys/class/block/mmcblk2p* /dev/mmcblk2p*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        case "${entry##*/}" in
+            mmcblk2p1) n=1;;
+            mmcblk2p2) n=2;;
+            *) return 1;;
+        esac
+        name=mmcblk2p$n
+        real=$(readlink -f "/sys/class/block/$name") || return 1
+        [ "$real" = "$parent/$name" ] && [ "$(cat "$real/partition")" = "$n" ] &&
+            matches_node "/dev/$name" "$real" && no_holders "$real" || return 1
+    done
+    return 0
+}
+target_guard() {
+    mount_guard 1 || return 1
+    awk 'NR==1 && $1=="Filename" {ok=1} NR>1 {bad=1} END {exit !(ok && !bad)}' /proc/swaps || return 1
+    matches_node "$target" "$sys" && [ "$(cat "$sys/device/type")" = MMC ] &&
+        [ "$(cat "$sys/removable")" = 0 ] && [ "$(cat "$sys/ro")" = 0 ] &&
+        [ "$(cat "$sys/size")" = "$sectors" ] || return 1
+    no_holders "$sys" && partition_guard || return 1
+    id=$(cat "$sys/device/cid") || return 1
+    case "$id" in ''|*[!0-9a-f]*) return 1;; esac
+    [ "${#id}" -eq 32 ] || return 1
+    rawid=$(digest "$sys/device/cid") || return 1
+    compact=$(printf '%s' "$id" | sha256sum) || return 1
+    cid_allowed "$rawid" && cid_allowed "${compact%% *}" || return 1
+    [ -z "$pinned_cid" ] || [ "$pinned_cid" = "$rawid" ] || return 1
+    return 0
+}
+pinned_copy() {
+    regular "$1" && cp "$1" "$2" && [ "$(digest "$2")" = "$3" ]
+}
+target_guard || fail 'target occupied, wrong eMMC geometry or identity, or unsafe recovery topology'
+pinned_cid=$rawid
+[ -d "$kit" ] && [ ! -L "$kit" ] || fail 'installation directory missing or unsafe'
+pinned_copy "$kit/writer" "$lock/writer" "$writer_pin" || fail 'writer integrity check failed'
+pinned_copy "$kit/manifest" "$lock/manifest" "$manifest_pin" || fail 'manifest integrity check failed'
+pinned_copy "$kit/SA02M1085-BLANK-TEST" "$lock/receipt" "$receipt_pin" || fail 'trial receipt integrity check failed'
+chmod 700 "$lock/writer" || fail 'cannot enable the verified RAM copy of the writer'
+IFS=' ' read -r format version size raw usbboot fatboot appver osrelease extra < "$lock/receipt" ||
+    fail 'cannot read image receipt'
+[ "$format" = SA02M-BLANK-TEST-1 ] && [ "$version" = 1.0.8.5 ] &&
+    [ "$size" = 7818182656 ] && [ -z "$extra" ] || fail 'unexpected image receipt'
+regular "$media/boot.scr" && [ "$(digest "$media/boot.scr")" = "$usbboot" ] || fail 'USB boot script mismatch'
+regular "$kit/payload" || fail 'payload missing or unsafe'
+# Cold-plug mdev runs in the background from S10mdev. PID 1 is still running
+# rcS and will subsequently export mmcblk2 in S50ums. Observe the end of that
+# synchronous startup sequence before removing the gadget and issuing any write.
+startup_snapshot() {
+    startup_busy=0
+    console_ready=0
+    for f in /proc/[0-9]*/cmdline; do
+        procdir=${f%/cmdline}
+        session=0
+        {
+            while IFS= read -r -d '' arg; do
+                case "$arg" in
+                    /etc/init.d/rcS|/etc/init.d/S50ums) startup_busy=1;;
+                    /sbin/getty|getty|/bin/login|login|-sh|-ash) session=1;;
+                esac
+            done
+            :
+        } 2>/dev/null < "$f" || { [ ! -d "$procdir" ] && continue; return 1; }
+        # On hot-plug rcS may already be gone. The stock inittab starts a
+        # console login process as a child of PID 1 only after sysinit returns.
+        if [ "$session" = 1 ] && [ -r "$procdir/status" ]; then
+            ppid=$(awk '/^PPid:/ {print $2}' "$procdir/status") || continue
+            if [ "$ppid" = 1 ]; then
+                case "$(readlink "$procdir/fd/0" 2>/dev/null)" in
+                    /dev/console|/dev/ttyS0) console_ready=1;;
+                esac
+            fi
+        fi
+    done
+    return 0
+}
+printf 'probe\0' | (IFS= read -r -d '' arg && [ "$arg" = probe ]) ||
+    fail 'recovery shell cannot read NUL-separated process arguments'
+record 'WAIT_STARTUP: waiting for rcS/S50ums before disabling eMMC export' || fail 'log write failed'
+saw_startup=0
+t=0
+while :; do
+    startup_snapshot || fail 'cannot verify recovery startup processes'
+    if [ "$startup_busy" = 1 ]; then
+        saw_startup=1
+    elif [ "$saw_startup" = 1 ] || [ "$console_ready" = 1 ]; then
+        break
+    fi
+    [ "$t" -lt 60 ] || fail 'timeout waiting for recovery rcS/S50ums completion'
+    sleep 1
+    t=$((t+1))
+done
+if [ -d /sys/module/g_mass_storage ]; then
+    rmmod g_mass_storage || fail 'cannot stop USB mass-storage export of eMMC'
+fi
+t=0
+while [ -d /sys/module/g_mass_storage ]; do
+    [ "$t" -lt 5 ] || fail 'USB mass-storage export did not stop'
+    sleep 1
+    t=$((t+1))
+done
+record 'EXPORT_OFF: recovery startup complete; eMMC no longer exported' || fail 'log write failed'
+target_guard && [ ! -d /sys/module/g_mass_storage ] || fail 'target changed or eMMC is exported'
+record "CHECK: image $version SHA-256 $raw; checking payload and allowed target contents" || fail 'log write failed'
+
+state=FAILED_EMMC_MAY_BE_INCOMPLETE
+if SA02M_EXPECTED_CID="$id" "$lock/writer" "$lock/manifest" "$kit/payload" "$target"; then :
+else
+    code=$?
+    if [ "$code" -eq 2 ]; then state=REFUSED_BEFORE_WRITE; fi
+    fail "writer returned $code; see its last phase above"
+fi
+
+record 'VERIFY: complete disk readback passed; checking installed filesystems' || fail 'log write failed'
+partprobe "$target" || fail 'cannot reload partition table'
+for n in 1 2; do
+    p=${target}p$n
+    wait_s=0
+    while [ ! -b "$p" ] && [ "$wait_s" -lt 5 ]; do sleep 1; wait_s=$((wait_s+1)); done
+    [ -b "$p" ] && [ ! -L "$p" ] && [ "$(cat "$sys/mmcblk2p$n/partition")" = "$n" ] ||
+        fail "partition $n unavailable"
+done
+target_guard && [ ! -d /sys/module/g_mass_storage ] || fail 'target changed after write'
+mount -t vfat -o ro,nodev,nosuid,noexec "${target}p1" "$view" || fail 'read-only FAT mount failed'
+mounted=$view
+regular "$view/boot.scr" && [ "$(digest "$view/boot.scr")" = "$fatboot" ] || fail 'installed FAT boot script mismatch'
+umount "$view" || fail 'FAT unmount failed'
+mounted=
+mount -t ext4 -o ro,noload,nodev,nosuid,noexec "${target}p2" "$view" || fail 'read-only ext4 mount failed'
+mounted=$view
+for d in etc etc/ssh usr usr/lib var var/www var/www/network_config; do
+    [ -d "$view/$d" ] && [ ! -L "$view/$d" ] || fail "invalid ext4 directory $d"
+done
+regular "$view/var/www/network_config/VERSION" && [ "$(digest "$view/var/www/network_config/VERSION")" = "$appver" ] ||
+    fail 'installed application version mismatch'
+regular "$view/usr/lib/os-release" && [ "$(digest "$view/usr/lib/os-release")" = "$osrelease" ] ||
+    fail 'installed OS release mismatch'
+for key in "$view"/etc/ssh/ssh_host_*_key; do
+    [ ! -e "$key" ] && [ ! -L "$key" ] || fail 'installed image contains a host private key'
+done
+if [ -e "$view/etc/machine-id" ] || [ -L "$view/etc/machine-id" ]; then
+    regular "$view/etc/machine-id" || fail 'invalid machine-id type'
+    machine_id=$(cat "$view/etc/machine-id") || fail 'cannot read machine-id'
+    case "$machine_id" in ''|uninitialized) ;; *) fail 'retained machine-id';; esac
+fi
+umount "$view" || fail 'ext4 unmount failed'
+mounted=
+record 'SA02M TEST FLASH VERIFIED: complete readback and installed files verified. Requesting automatic reboot.' ||
+    fail 'cannot persist verified result'
+sync || fail 'cannot flush final USB log'
+# Hold the RAM lock until reset. A second mdev event must not start a new run
+# between this point and the kernel restart.
+state=VERIFIED_REBOOT_FAILED
+exec >/dev/null 2>&1
+reboot -f || fail 'reboot command failed'
+trap - EXIT HUP INT TERM
+exit 0
