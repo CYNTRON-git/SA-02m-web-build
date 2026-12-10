@@ -1224,6 +1224,31 @@ class TestAPersistentReadFailureIsNotAJournalFlood(LockTestCase):
     def hw_lines(self, output):
         return [ln for ln in output if "HW state" in ln]
 
+    def test_broken_shared_bus_retries_without_polling_hardware_every_cycle(self):
+        stub = self.ready_client()
+        self.owner_unit_active()
+        self.exp.readable = False
+        self.polls(stub, 4)
+        self.assertEqual(len(self.exp.reads), 1)
+        self.assertTrue(any(key == "controls/cpu_pct" for key, _ in stub.published))
+        self.assertFalse(any(key == "controls/do" for key, _ in stub.published))
+
+        self.exp.readable = True
+        self.polls(stub, 2)
+        self.assertEqual(len(self.exp.reads), 3)
+        self.assertEqual(dict(stub.published)["controls/do"], "0")
+
+    def test_owner_release_retries_on_the_next_poll(self):
+        stub = self.ready_client()
+        self.owner_unit_active()
+        self.exp.readable = False
+        self.polls(stub, 1)
+        self.exp.readable = True
+        self.probe_rc.clear()
+        self.polls(stub, 1)
+        self.assertEqual(len(self.exp.reads), 2)
+        self.assertEqual(dict(stub.published)["controls/do"], "0")
+
     def test_twenty_minutes_of_failed_reads_log_a_start_and_a_summary(self):
         """RED before: 40 identical WARNs for 40 failed polls."""
         stub = self.ready_client()
