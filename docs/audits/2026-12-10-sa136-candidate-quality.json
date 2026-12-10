@@ -1,0 +1,124 @@
+{
+  "candidate": "ac0d9f905f56b0d5c78137ce9a17c51533a6125b",
+  "remote_head": "ac0d9f905f56b0d5c78137ce9a17c51533a6125b",
+  "base": "a4b81c64076a02f8f8ee84964fa533a575e84c25",
+  "started_utc": "2026-12-10T16:45:19Z",
+  "finished_utc": "2026-12-10T17:33:36Z",
+  "runner": "stock .ai-dev/quality/run.mjs; fresh clean Linux git checkout, isolated network",
+  "linux_image": "sha256:24e9690dde33d5c6284f949af8cf24050d623bae949fad84d1add1d6f981c324",
+  "cpu_quota": 3,
+  "memory_limit_mib": {
+    "initial": 2550,
+    "during_mutation_and_later": 3500
+  },
+  "playwright_locked": "1.61.1 / Chromium 1228 arm64",
+  "released_updater_input": "four upstream Git blobs verified by SHA",
+  "quality_strict": true,
+  "aggregate_exit_code": 0,
+  "initial_tree_clean": true,
+  "final_tracked_tree_clean": true,
+  "review_scope": "all registered review rows",
+  "build_scope": "--touched HEAD^^",
+  "review": {
+    "passed": 11,
+    "total": 11,
+    "exit_code": 0,
+    "summary": "review: 11/11 passed",
+    "rows_passed": [
+      "js-unit",
+      "quality-runner-self-test",
+      "install-sh-syntax",
+      "shellcheck",
+      "comment-mutation-proof",
+      "ui-layout",
+      "cloud-card-smoke",
+      "sh-modal-layout-smoke",
+      "transient-hygiene",
+      "homekit-card-smoke",
+      "homeconnect-card-smoke"
+    ],
+    "rows_failed": []
+  },
+  "build": {
+    "passed": 19,
+    "total": 19,
+    "exit_code": 0,
+    "summary": "build: 19/19 passed",
+    "rows_passed": [
+      "runtime-delivery",
+      "mplc-lifecycle",
+      "py-syntax",
+      "py-unit",
+      "py-unit-roster",
+      "iface-naming-contract",
+      "kernel-policy-contract",
+      "rtc-utc-convention",
+      "installer-svc-policy-gate",
+      "no-retired-session-token",
+      "telemetry-device-id-contract",
+      "rs485-roster-consumer",
+      "js-unit-devices-stale",
+      "install-atomic",
+      "web-port-persist",
+      "port-coordinator",
+      "unit-shutdown-semantics",
+      "rtc-sync-result",
+      "no-timeout-on-shell-function"
+    ],
+    "rows_failed": []
+  },
+  "mutation_results": {
+    "known_cases": 339,
+    "observed_red": 339,
+    "summary": [
+      "comment-mutation-proof: ALL OK — 339 comment-out mutation(s) each turned their gate RED"
+    ]
+  },
+  "mplc_stderr": [
+    {
+      "log": "mplc-294443719496956-951676.log",
+      "unittest_summary": [
+        [
+          "14",
+          "OK"
+        ]
+      ],
+      "failed_tests": [],
+      "resource_snapshot_count": 2,
+      "sha256": "f3849ac2b6d5a2d5aafb0ac11cfc342ff5a0e64e85a250e104fb23103d72125a"
+    },
+    {
+      "log": "mplc-294445194485995-952250.log",
+      "unittest_summary": [
+        [
+          "14",
+          "FAILED (failures=2)"
+        ]
+      ],
+      "failed_tests": [
+        "test_fullrefresh_failed_enable_cannot_pass_on_vendor_active_runtime",
+        "test_fullrefresh_failed_native_outcome_is_cancelled"
+      ],
+      "resource_snapshot_count": 2,
+      "sha256": "ce5dd99b1e7627777f2d0d42dc29cebbe7ad15bf8de49f4c5cd79f6f64227c55"
+    },
+    {
+      "log": "mplc-294820591240659-956552.log",
+      "unittest_summary": [
+        [
+          "14",
+          "OK"
+        ]
+      ],
+      "failed_tests": [],
+      "resource_snapshot_count": 2,
+      "sha256": "b1143683a04439a51786ae418682c88dd5634be6c0c865b9c18f8c823056810c"
+    }
+  ],
+  "artifacts": {
+    "sa-final-receipts.tar": "9f779dceac679d67e7bdeae98810d3b0a53db0a706e92e8e7eb5bd21c464ecda",
+    "mplc-determinism-20261210.json": "bb69df027fba391c69ea79b9185c3b53c8e91e3e025ee4a2d7a3637765707055",
+    "review.log": "b1defc0ed13a1dd57e09a99da0db0a50c42ede3f4add783367a10069e33295a3",
+    "build.log": "a486ea50de84ffc0c0261988a105255aff77c969ef0e4f937c24408291c8c55e"
+  }
+}
