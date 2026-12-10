@@ -430,6 +430,7 @@ HW_COMMAND_BUDGET_S = 90.0
 # A read that keeps failing is logged when it starts, summarized at most this
 # often while it lasts, and once when it ends — not once per 30 s poll.
 HW_READ_FAIL_SUMMARY_S = 600
+HW_SHARED_READ_RETRY_S = 120
 
 # ── The one channel that pre-empts a busy bus (1.0.6.43) ────────────────────
 # The Operator's decision, not an agent's: a cloud/Alice «beep» takes the same
@@ -1167,6 +1168,8 @@ class PCA9536Control:
         self._lock = threading.Lock()
         # How the poll's read outcomes reach the journal (see the class).
         self.read_log = _HwReadFailureLog()
+        self._failed_read_owner: str | None = None
+        self._read_retry_at = 0.0
 
     @property
     def profile(self) -> HwProfile:
@@ -1230,7 +1233,7 @@ class PCA9536Control:
         port rather than a cache is the same rule — MPLC4, KLogic and the
         beeper worker move these bits without us.
 
-        The OWNER gate is deliberately not applied here, and this is the one
+        A healthy expander is readable while a PLC owns it. This is the one
         place the daemon does not mirror the CGI. lib_hw.sh refuses a read while
         MPLC4 holds the bus so the panel can draw its «занято» badge: that
         gate's product is a UI state, not bus safety. This service has no badge
@@ -1248,7 +1251,18 @@ class PCA9536Control:
         if not channels:
             return {}, ""
         with self._lock:
+            # A PLC may own a healthy expander while telemetry reads it. When
+            # a real read fails on that shared bus, allow time for recovery.
+            # A new owner or release ends the wait on the very next poll.
+            if (self._failed_read_owner is not None
+                    and time.monotonic() < self._read_retry_at
+                    and _hw_owner_active(self._profile) == self._failed_read_owner):
+                return {}, "expander read deferred after a failed shared-bus read"
+            self._failed_read_owner = None
             result = _with_bus_lock(self._profile, self._read_out)
+            if result is None:
+                self._failed_read_owner = _hw_owner_active(self._profile)
+                self._read_retry_at = time.monotonic() + HW_SHARED_READ_RETRY_S
         if result is BUS_BUSY:
             return {}, _bus_busy_reason(self._profile)
         if result is None:

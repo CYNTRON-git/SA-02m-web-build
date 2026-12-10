@@ -20,10 +20,26 @@ sa02m_rtc_load_lib() {
         if [ -f "$f" ]; then
             # shellcheck source=/dev/null
             . "$f"
-            return 0
+            return $?
         fi
     done
     return 1
+}
+
+# Early boot registers a possible DS3231 even on boards without the chip.
+# After a failed write, distinguish an unpopulated I2C address (ENXIO)
+# from a device which answered, a timeout, or an unavailable diagnostic.
+sa02m_rtc_optional_absent() {
+    local chip probe
+    [ ! -c /dev/rtc1 ] || return 1
+    [ -d /sys/bus/i2c/devices ] && [ -r /sys/bus/i2c/devices ] && [ -x /sys/bus/i2c/devices ] || return 1
+    for chip in ds3231 pcf8563; do
+        sa02m_rtc_find_i2c_chip "$chip" || continue
+        probe=$(LC_ALL=C sa02m_rtc_timeout_run 3 i2ctransfer -y \
+            "$SA02M_RTC_I2C_BUS" "r1@$SA02M_RTC_I2C_ADDR" 2>&1) && return 1
+        [ "$probe" = 'Error: Sending messages failed: No such device or address' ] || return 1
+    done
+    return 0
 }
 
 # ── NTP sync status ───────────────────────────────────────────────────────
@@ -35,13 +51,24 @@ else
 fi
 
 # ── Write system time → external RTC ─────────────────────────────────────
-if sa02m_rtc_load_lib && sync_rtc_from_system; then
+result=0
+if ! sa02m_rtc_load_lib; then
+    log "RTC synchronization library unavailable (${SYNC_INFO})"
+    result=1
+elif sync_rtc_from_system; then
     log "RTC updated via I2C/hwclock (${SYNC_INFO}) — $(date '+%Y-%m-%d %H:%M:%S %Z')"
+elif sa02m_rtc_optional_absent; then
+    log "RTC update skipped: no external RTC (${SYNC_INFO})"
 else
-    log "RTC update FAILED or lib missing (${SYNC_INFO})"
+    log "RTC update failed (${SYNC_INFO})"
+    result=1
 fi
 
 # ── fake-hwclock backup ───────────────────────────────────────────────────
-fake-hwclock save 2>/dev/null \
-    && log "fake-hwclock saved" \
-    || log "fake-hwclock save failed"
+if fake-hwclock save 2>/dev/null; then
+    log "fake-hwclock saved"
+else
+    log "fake-hwclock save failed"
+    result=1
+fi
+exit "$result"
