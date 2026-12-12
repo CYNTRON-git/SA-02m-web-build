@@ -49,6 +49,10 @@ def _as_device_list(value: Any) -> list[dict[str, Any]]:
 
 
 def _insert_dtv(conn: sqlite3.Connection, ts: float, dtv: dict[str, Any]) -> None:
+    # Last-known values may remain visible on offline cards. An explicit
+    # failure is not a new sample; legacy snapshots can omit the flag.
+    if dtv.get("ok") is False:
+        return
     if not (
         dtv.get("ok")
         or any(
@@ -87,6 +91,8 @@ def _insert_dtv(conn: sqlite3.Connection, ts: float, dtv: dict[str, Any]) -> Non
 
 
 def _insert_ce(conn: sqlite3.Connection, ts: float, ce: dict[str, Any]) -> bool:
+    if ce.get("ok") is False:
+        return False
     volt = ce.get("voltage") if isinstance(ce.get("voltage"), dict) else {}
     curr = ce.get("current") if isinstance(ce.get("current"), dict) else {}
     pwr = ce.get("power_w") if isinstance(ce.get("power_w"), dict) else {}
@@ -185,6 +191,8 @@ def _ai_ch_num(field: str) -> int:
 def _insert_mr(conn: sqlite3.Connection, ts: float, mr: dict[str, Any]) -> None:
     """Одна строка на ВКЛЮЧЁННЫЙ канал с конечным значением (иначе — нет строки,
     как «—» на карточке; отключённый канал в графике не появляется)."""
+    if mr.get("ok") is False:
+        return
     device_id = str(mr.get("id") or "")
     channels = mr.get("channels")
     if not isinstance(channels, list):
@@ -193,7 +201,7 @@ def _insert_mr(conn: sqlite3.Connection, ts: float, mr: dict[str, Any]) -> None:
     for c in channels:
         if not isinstance(c, dict):
             continue
-        if not c.get("enabled"):
+        if not c.get("enabled") or c.get("ok") is False:
             continue
         ch = c.get("ch")
         val = c.get("value")
@@ -283,6 +291,8 @@ def _mtd_published(val: Any) -> float | None:
 
 
 def _insert_mtd(conn: sqlite3.Connection, ts: float, mtd: dict[str, Any]) -> None:
+    if mtd.get("ok") is False:
+        return
     ill = _mtd_published(mtd.get("illuminance_lux"))
     dist = _mtd_published(mtd.get("target_distance_m"))
     pres = _mtd_presence(mtd.get("presence"))
