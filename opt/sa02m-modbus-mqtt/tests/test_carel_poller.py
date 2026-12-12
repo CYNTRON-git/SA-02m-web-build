@@ -302,6 +302,43 @@ class TestCrstAlarms(unittest.TestCase):
         self.assertEqual(v["plant_state"], ca.PLANT_ALARM)
 
 
+class TestOperatingState(unittest.TestCase):
+    def test_crst_warning_uses_the_firmware_status_table(self):
+        # The two firmware generations give different meanings to codes 2/9.
+        for version, status, expected in (
+            ("2.02.00.51", 3, ca.PLANT_RUN), ("2.02.00.51", 2, ca.PLANT_STOP),
+            ("2.02.00.51", 9, ca.PLANT_ALARM), ("2.02.00.52", 2, ca.PLANT_ALARM),
+            ("2.02.00.52", 9, ca.PLANT_RUN), ("2.02.00.52", 8, ca.PLANT_STOP),
+        ):
+            with self.subTest(version=version, status=status):
+                regs, coils, di = crst_bank()
+                regs["i", ca.IR_UNIT_STATUS] = status
+                regs["i", ca.IR_ALARM_PACKS[2]] = 1  # E32: supply filter
+                coils[ca.COIL_BMS_OFF_ON] = di[ca.DI_KEYBOARD + 1] = 0
+                p, pub, _ = _poller("crst", (regs, coils, di), app_version=version)
+                p.poll_io()
+                values = _published(pub)
+                self.assertEqual(values["alarm_text"], "E32")
+                self.assertEqual(values["plant_state"], ca.PLANT_ALARM)
+                self.assertEqual(values["operating_state"], expected)
+
+    def test_uaria_critical_input_and_alarm_stop_override_filter(self):
+        for status, critical, expected in ((1, False, ca.PLANT_RUN), (4, False, ca.PLANT_STOP),
+                                           (2, False, ca.PLANT_ALARM), (1, True, ca.PLANT_ALARM)):
+            with self.subTest(status=status, critical=critical):
+                regs, coils, di = uaria_bank()
+                regs["i", ca.IR_UARIA_STATUS] = status
+                coils[ca.COIL_UARIA_NET_ON_OFF] = 0
+                di[118] = 1  # A18: supply filter
+                di[ca.DI_UARIA_CRIT] = critical
+                p, pub, _ = _poller("uaria", (regs, coils, di))
+                p.poll_io()
+                values = _published(pub)
+                self.assertEqual(values["alarm_text"], "A18")
+                self.assertEqual(values["plant_state"], ca.PLANT_ALARM)
+                self.assertEqual(values["operating_state"], expected)
+
+
 class TestUnfittedProbeRule(unittest.TestCase):
     """The rule itself, at the seam where it is easy to get quietly wrong."""
 

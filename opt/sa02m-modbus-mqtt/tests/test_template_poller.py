@@ -582,6 +582,7 @@ class TestShippedMp02Ahu(unittest.TestCase):
         ("status_code", 4, 4200, 1),
         ("alarm_count", 4, 4207, 1),
         ("alarm_worst_class", 4, 4208, 1),
+        ("alarm_reaction", 4, 4209, 1),
         ("alarm_code", 4, 4210, 1),
         ("run", 1, 16, 1),
         ("mode", 3, 100, 1),
@@ -612,12 +613,11 @@ class TestShippedMp02Ahu(unittest.TestCase):
     def _ch(self, p, name):
         return next(c for c in p._channels if c.name == name)
 
-    def test_parses_all_24_channels_without_skip(self):
+    def test_parses_all_channels_without_skip(self):
         p, _pub = self._load()
         self.assertFalse(p._load_error)
         self.assertEqual([c.name for c in p._channels],
                          [r[0] for r in self.EXPECTED_READS])
-        self.assertEqual(len(p._channels), 24)
         self.assertEqual(p._setup_writes, [])   # no device.setup writes
 
     def test_bootloader_register_129_not_addressed(self):
@@ -637,7 +637,7 @@ class TestShippedMp02Ahu(unittest.TestCase):
         p, pub = self._load()
         # 21.5 f32 = 0x41AC0000, high word at the lower address (big_endian).
         fake = RecordingSerial(regs={4002: 0x41AC, 4003: 0x0000,
-                                     190: 225, 4157: 3},
+                                     190: 225, 4157: 3, 4209: 2},
                                coils={16: 1})
         with mock.patch.object(p, "get_port", return_value=fake), \
                 mock.patch.object(bridge.DeviceLiveCache, "flush_file"):
@@ -646,6 +646,7 @@ class TestShippedMp02Ahu(unittest.TestCase):
         pub.pub_control.assert_any_call(did, "supply_temp", "21.5")
         pub.pub_control.assert_any_call(did, "temp_setpoint", "22.5")
         pub.pub_control.assert_any_call(did, "sequencer_state", "3")
+        pub.pub_control.assert_any_call(did, "alarm_reaction", "2")
         pub.pub_control.assert_any_call(did, "run", "1")
         published = {c.args[1] for c in pub.pub_control.call_args_list}
         self.assertEqual(published, {r[0] for r in self.EXPECTED_READS})

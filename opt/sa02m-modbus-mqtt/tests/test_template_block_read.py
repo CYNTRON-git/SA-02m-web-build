@@ -294,9 +294,9 @@ class TestLiveDeviceStaysOnline(_Base):
                           if c.args[2] == "r" and c.args[1] in "wab"])
 
     def test_mp02_with_four_failing_setpoints_matches_the_ungrouped_wire(self):
-        # The shipped MP-02 template (24 channels) on firmware that does not
+        # The shipped MP-02 template (25 channels) on firmware that does not
         # serve HR 190..193: four consecutive failures mid-pass, healthy
-        # channels on both sides. Every pass must read all 24 channels in
+        # channels on both sides. Every pass must read all 25 channels in
         # template order — the pre-stop wire — and end with the device online.
         # The scheduler skips a device in back-off, so no window is forced
         # open here: a pass that ended in back-off would stop the loop.
@@ -311,9 +311,9 @@ class TestLiveDeviceStaysOnline(_Base):
         wire = [(1 if ch.reg_type == "coil" else
                  3 if ch.reg_type == "holding" else 4, ch.address, ch.words)
                 for ch in p._channels]
-        self.assertEqual(len(wire), 24)
+        self.assertEqual(len(wire), 25)
         healthy = [ch.name for ch in p._channels if ch.address not in failing]
-        self.assertEqual(len(healthy), 20)
+        self.assertEqual(len(healthy), 21)
         fake = FakeSerial(fail_addrs=failing)
         for n in range(1, 6):
             with self.subTest(pass_no=n):
@@ -350,7 +350,7 @@ class TestLiveDeviceStaysOnline(_Base):
 
     def test_device_dying_mid_pass_stops_three_reads_after_its_last_answer(self):
         # The same on the shipped MP-02 template, silent from the 10th read:
-        # the pass ends after the 13th, not the 24th.
+        # the pass ends after the 13th, not the 25th.
         with mock.patch.dict("os.environ",
                              {"SA02M_WB_TEMPLATES_DIR": str(BRIDGE_DIR / "templates")}):
             p = bridge_template.TemplatePoller(
@@ -481,7 +481,7 @@ class TestRecoveryProbe(_Base):
                 for _ in range(k - 1):
                     self.assertEqual(len(self._window(p, dead)), 1)
                 self.assertFalse(p._online)
-                self.assertEqual(len(self._window(p, live)), 24)
+                self.assertEqual(len(self._window(p, live)), 25)
                 self.assertTrue(p._online, "MP-02 kept offline after its return")
 
     def test_probe_moves_on_when_the_last_answered_channel_broke_meanwhile(self):

@@ -22,6 +22,7 @@ CONTROLS: Tuple[Tuple[str, str, str, bool, Tuple[str, ...]], ...] = (
     ("unit_status",      "value",       "",   True,  BOTH),
     ("unit_status_text", "text",        "",   True,  BOTH),
     ("plant_state",      "text",        "",   True,  BOTH),
+    ("operating_state",  "text",        "",   True,  BOTH),
     ("supply_temp",      "temperature", "°C", True,  BOTH),
     ("return_water_temp","temperature", "°C", True,  BOTH),
     ("room_temp",        "temperature", "°C", True,  (FAMILY_CRST,)),

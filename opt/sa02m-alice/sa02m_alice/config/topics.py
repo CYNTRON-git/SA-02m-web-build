@@ -61,6 +61,7 @@ CAREL_CONTROLS = (
     "unit_status",
     "unit_status_text",
     "plant_state",
+    "operating_state",
     "supply_temp",
     "return_water_temp",
     "room_temp",

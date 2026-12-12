@@ -184,6 +184,7 @@ RS-485; имя устройства по умолчанию — «Carel c.pCOmin
 | `unit_on` | switch | да | план пуска/останова из §4 |
 | `unit_status` / `unit_status_text` | value / text | нет | код состояния и его слово |
 | `plant_state` | text | нет | `run` \| `stop` \| `alarm` |
+| `operating_state` | text | нет | Режим по тому же снимку контроллера. Список кодов тревог исключён из расчёта. Аппаратный признак критической аварии uAria и статус «Выключено по тревоге» дают `alarm`; во всех остальных случаях карта семейства и версии определяет `run` или `stop`. |
 | `supply_temp`, `return_water_temp`, `room_temp`, `outdoor_temp` | temperature | нет | приток, обратная вода, помещение (`room_temp` — только crst), улица |
 | `heat_valve` | value % | нет | клапан нагрева |
 | `setpoint`, `setpoint_summer` | temperature | да | уставки зима/лето |
