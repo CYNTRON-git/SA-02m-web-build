@@ -362,7 +362,7 @@ def detect_ce_events(
     ce_list = [
         d
         for d in (snapshot.get("ce") or [])
-        if isinstance(d, dict) and str(d.get("id") or "").strip()
+        if isinstance(d, dict) and d.get("ok") is not False and str(d.get("id") or "").strip()
     ]
     if not ce_list:
         return []
