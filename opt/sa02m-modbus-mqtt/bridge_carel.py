@@ -304,6 +304,8 @@ class CarelPoller(DevicePoller):
             "unit_status": _int_str(snap.get("unit")),
             "unit_status_text": self._status_text(snap.get("unit")),
             "plant_state": state,
+            "operating_state": ca.plant_run_state(
+                dict(snap, alarms=[]), self.family, version=self._version),
             "supply_temp": _num(snap.get("sat")),
             "return_water_temp": _num(snap.get("rwt")),
             "outdoor_temp": self._outdoor_temp(snap),

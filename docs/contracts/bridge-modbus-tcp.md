@@ -13,6 +13,11 @@ Ethernet (Modbus TCP)**, а не по линии RS-485: грамматика YA
 `get_tcp_client`), `bridge_device.py` (`DevicePoller.bus`),
 `modbus_mqtt_bridge.py` (`compose_pollers`).
 
+Шаблон `mp02-ahu` публикует худшую реакцию ПЛК в канале `alarm_reaction`
+(только чтение, FC04, регистр 4209, u16). Значение 0 означает отсутствие
+реакции, 1 — ограничение работы, 2 — останов, 3 — останов с закрытием заслонок.
+Тот же шаблон применяется при подключении по RS-485.
+
 ## 1. Гарантия
 
 Устройство `type: template` или `type: carel` с `transport: tcp` опрашивается по

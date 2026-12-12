@@ -2026,6 +2026,7 @@ const CAREL_CONTROLS = [
   {name:'unit_status',       label:'Код состояния',              units:'',   write:'',       fam:'both'},
   {name:'unit_status_text',  label:'Статус',                     units:'',   write:'',       fam:'both'},
   {name:'plant_state',       label:'Состояние установки',        units:'',   write:'',       fam:'both'},
+  {name:'operating_state',   label:'Режим работы установки',     units:'',   write:'',       fam:'both'},
   {name:'supply_temp',       label:'Температура притока',        units:'°C', write:'',       fam:'both'},
   {name:'return_water_temp', label:'Температура обратной воды',  units:'°C', write:'',       fam:'both'},
   {name:'room_temp',         label:'Температура помещения',      units:'°C', write:'',       fam:'crst'},
