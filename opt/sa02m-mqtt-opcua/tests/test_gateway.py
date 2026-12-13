@@ -29,7 +29,7 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -229,6 +229,40 @@ class TestWriteBack(unittest.TestCase):
         self.assertFalse(g._mqtt.published)
         g._on_mqtt_message(None, None, _Msg(base + "/meta/readonly", "1"))
         self.assertFalse(node.writable)
+
+    def test_explicit_retry_after_publish_failure_unless_telemetry_supersedes_it(self):
+        ns = types.SimpleNamespace
+        g = make_gateway()
+        base = "/devices/d/controls/s"
+        for suffix, value in (("/meta/type", "switch"), ("/meta/readonly", "0"), ("", "0")):
+            g._on_mqtt_message(None, None, _Msg(base + suffix, value))
+        node = g._nodes[("d", "s")]
+        variant = lambda v: ns(VariantType="Boolean", Value=v, is_array=False)
+        node.get_data_value = lambda: ns(Value=variant(node.get_value()))
+        item = ns(NodeId=node.nodeid, AttributeId=13, IndexRange=None,
+                  Value=ns(Value=variant(True), StatusCode=None))
+        ok = ns(is_good=lambda: True)
+        def write(params):
+            node.set_value(params.NodesToWrite[0].Value.Value.Value)
+            return [ok]
+
+        ua = ns(WriteParameters=ns, AttributeIds=ns(Value=13), StatusCode=int,
+                StatusCodes=ns(BadCommunicationError=1))
+        def failed_during_telemetry(*args, **kwargs):
+            g._on_mqtt_message(None, None, _Msg(base, "1"))
+            raise RuntimeError("interrupted")
+
+        g._mqtt.publish = Mock(side_effect=[RuntimeError("offline"), ns(rc=0)])
+        with patch.object(gw, "ua", ua), self.assertLogs(gw.log, level="ERROR"):
+            self.assertEqual(g._client_write(item, write), 1)
+            self.assertEqual(g._mqtt.publish.call_count, 1)
+            self.assertIs(g._client_write(item, write), ok)
+            self.assertEqual(g._mqtt.publish.call_count, 2)
+            g._on_mqtt_message(None, None, _Msg(base, "0"))
+            g._mqtt.publish.side_effect = failed_during_telemetry
+            self.assertEqual(g._client_write(item, write), 1)
+            self.assertIs(g._client_write(item, write), ok)
+            self.assertEqual(g._mqtt.publish.call_count, 3)
 
     def test_write_is_never_retained(self):
         # A retained /on replays on the next broker restart and re-fires the

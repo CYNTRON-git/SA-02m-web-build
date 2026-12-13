@@ -336,6 +336,7 @@ class OpcuaGateway:
         # this lock while Paho publishes back to its own network thread.
         self._node_lock = threading.RLock()
         self._points = {}  # OPC UA NodeId → (device_id, ctrl_name)
+        self._unconfirmed = {}  # explicit client writes still missing a successful publish
         self._stop = threading.Event()
         self._ns_idx = 0
 
@@ -505,6 +506,7 @@ class OpcuaGateway:
                 ctrl_type = self._controls[key].ctrl_type
             try:
                 node.set_value(_to_ua_value(ctrl_type, value_str))
+                self._unconfirmed.pop(key, None)
             except Exception as e:
                 log.debug("set_value %s: %s", key, e)
 
@@ -545,10 +547,17 @@ class OpcuaGateway:
                 return ua.StatusCode(ua.StatusCodes.BadTypeMismatch)
             result = write(request)[0]
             value = data.Value.Value
-        if result.is_good() and value != previous.Value:
-            payload = "1" if value is True else "0" if value is False else str(value)
-            if not self._mqtt_write(*key, payload):
-                return ua.StatusCode(ua.StatusCodes.BadCommunicationError)
+            if not result.is_good() or (value == previous.Value and key not in self._unconfirmed):
+                return result
+            # Mark before releasing the lock. Telemetry arriving during
+            # publish supersedes this write even if publish then fails.
+            ticket = self._unconfirmed[key] = object()
+        payload = "1" if value is True else "0" if value is False else str(value)
+        if not self._mqtt_write(*key, payload):
+            return ua.StatusCode(ua.StatusCodes.BadCommunicationError)
+        with self._node_lock:
+            if self._unconfirmed.get(key) is ticket:
+                self._unconfirmed.pop(key)
         return result
 
     # ── Access control ─────────────────────────────────────────────────────────
