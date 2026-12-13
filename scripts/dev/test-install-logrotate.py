@@ -50,6 +50,7 @@ class LogrotateInstall(unittest.TestCase):
                               cwd=ROOT, env=env, text=True, capture_output=True, timeout=15)
         self.assertEqual(proc.returncode == 0, success, proc.stderr)
         self.assertEqual(set(self.live.glob('.sa02m-rule.*')), existing_dirs)
+        return proc.stderr
 
     def debug(self, success):
         # Opt-in for a Linux image with logrotate and the product's account.
@@ -146,6 +147,45 @@ class LogrotateInstall(unittest.TestCase):
         self.run_step('04-flasher.sh',success=False)
         self.assertEqual(dest.read_bytes(),b'previous bytes\n')
         self.assertEqual(list(self.live.iterdir()),[dest])
+
+    def check_alias(self, *, dangling=False, hard=False):
+        own = self.live/'sa02m-mplc4'
+        alias = self.live/'legacy'
+        if not dangling:
+            own.write_bytes(VENDOR)
+        if hard:
+            os.link(own, alias)
+        else:
+            alias.symlink_to(own.name)
+        inode = alias.lstat().st_ino
+        if not dangling:
+            self.debug(False)
+        # This sorts before the alias. Even unrelated repairs must wait.
+        corrupt = self.live/'aaa'
+        corrupt.write_bytes(bytes(112))
+        for _ in range(3):
+            message = self.run_step(success=False)
+            self.assertIn(str(alias), message)
+            self.assertIn(str(own), message)
+            self.assertEqual(alias.lstat().st_ino, inode)
+            self.assertEqual(own.exists(), not dangling)
+            if not dangling:
+                self.assertEqual(own.read_bytes(), VENDOR)
+                self.assertTrue(alias.samefile(own))
+            self.assertEqual(corrupt.read_bytes(), bytes(112))
+            self.assertFalse(list(self.backups.iterdir()))
+        alias.rename(self.live/'legacy.disabled')
+        self.run_step()
+        self.debug(True)
+
+    def test_symlink_to_own_rule_refuses_before_repair(self):
+        self.check_alias()
+
+    def test_dangling_symlink_to_own_rule_refuses_before_repair(self):
+        self.check_alias(dangling=True)
+
+    def test_hardlink_to_own_rule_refuses_before_repair(self):
+        self.check_alias(hard=True)
 
 
 if __name__ == '__main__':

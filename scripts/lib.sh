@@ -768,11 +768,17 @@ if mode == "system":
     ignored = ("~", ",v", ".bak", ".cfsaved", ".disabled", ".dpkg-bak", ".dpkg-del",
                ".dpkg-dist", ".dpkg-new", ".dpkg-old", ".dpkg-tmp", ".rpmnew",
                ".rpmorig", ".rpmsave", ".swp", ".ucf-dist", ".ucf-new", ".ucf-old")
+    rules = [p for p in sorted(live.iterdir()) if p != target
+             and not p.name.endswith(ignored) and ".rhn-cfg-tmp-" not in p.name]
+    # Check before any repair. A dangling alias becomes a duplicate as soon
+    # as the target is installed, while retiring the target breaks the alias.
+    for path in rules:
+        if ((path.is_symlink() and os.path.realpath(path) == os.path.realpath(target))
+                or (path.is_file() and target.is_file() and path.samefile(target))):
+            sys.exit(f"logrotate: {path} ссылается на {target}. Отключите дубликат перед установкой.")
     vendor = None
-    for path in sorted(live.iterdir()):
-        if path.name.endswith(ignored) or ".rhn-cfg-tmp-" in path.name:
-            continue
-        if path == target or not path.is_file():
+    for path in rules:
+        if not path.is_file():
             continue
         data = path.read_bytes()
         if data and not any(data):
