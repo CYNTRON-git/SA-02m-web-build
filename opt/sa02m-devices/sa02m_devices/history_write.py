@@ -259,6 +259,8 @@ def _insert_carel(conn: sqlite3.Connection, ts: float, carel: dict[str, Any]) ->
     archive NULL rather than an invented value; a tick where EVERY metric is
     absent writes no row at all (what the long writer did with no rows to write).
     """
+    if carel.get("ok") is False:
+        return
     device_id = str(carel.get("id") or "")
     values: list[float | None] = []
     for col in CAREL_COLUMNS:
@@ -293,9 +295,11 @@ def _mtd_published(val: Any) -> float | None:
 def _insert_mtd(conn: sqlite3.Connection, ts: float, mtd: dict[str, Any]) -> None:
     if mtd.get("ok") is False:
         return
-    ill = _mtd_published(mtd.get("illuminance_lux"))
-    dist = _mtd_published(mtd.get("target_distance_m"))
-    pres = _mtd_presence(mtd.get("presence"))
+    # Keep last-known values available on the live card, out of the archive.
+    failed = mtd.get("invalid_metrics") or ()
+    ill = None if "illuminance_lux" in failed else _mtd_published(mtd.get("illuminance_lux"))
+    dist = None if "target_distance_m" in failed else _mtd_published(mtd.get("target_distance_m"))
+    pres = None if "presence" in failed else _mtd_presence(mtd.get("presence"))
     if ill is None and dist is None and pres is None:
         return
     conn.execute(
