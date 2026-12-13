@@ -31,7 +31,10 @@ async function exercise(browser, lang, theme, id = serialTemplate.id) {
   const context = await browser.newContext();
   try {
     const serial = { ...serialTemplate, id };
-    let stored = { devices: [serial, tcp, mtd], topic_prefix: 'existing' };
+    const plc = { type: 'template', template: 'mp02-ahu', transport: 'tcp', host: '192.168.1.20',
+      id: 'mp02-ahu-tcp-192_168_1_20-1', address: 1, name: 'MP-02 ПВУ' };
+    const network = id === 'check-plc' ? plc : tcp;
+    let stored = { devices: [serial, network, mtd], topic_prefix: 'existing' };
     let available = true;
     let phaseValue = 223.4;
     let writes = 0;
@@ -124,6 +127,24 @@ async function exercise(browser, lang, theme, id = serialTemplate.id) {
     };
     const checkbox = (body, name) => body.getByRole('checkbox', { name: 'Fast Modbus — ' + name, exact: true });
     let body = await load(true);
+    if (id === 'check-plc') {
+      const label = lang === 'ru' ? 'ПЛК ПВУ' : 'AHU PLC';
+      for (const [name, title] of [['MP-02 ПВУ', label], [plc.id, label], ['Приток цеха', 'Приток цеха']]) {
+        if (name !== plc.name) {
+          plc.name = name;
+          await load();
+        }
+        const expected = title + ' (192.168.1.20:502 addr=1)';
+        const row = page.locator('#mqtt-device-tbody tr[data-device-id="' + plc.id + '"]');
+        assert.equal(await row.locator('td').nth(1).innerText(), expected);
+        assert.equal(await row.locator('.mqtt-device-topic').getAttribute('data-copy-text'), '/devices/' + plc.id + '/#');
+        const header = page.locator('#acc-body-' + plc.id).locator('..').locator('.mqtt-accordion-header');
+        assert.equal(await header.locator('span').last().innerText(), expected);
+      }
+      assert.equal(writes, 0);
+      assert.deepEqual(pageErrors, []);
+      return;
+    }
     await checkbox(body, phase).waitFor();
     assert.equal(await checkbox(body, phase).isChecked(), false);
     for (const [name, value, unit] of [[phase, '223.4', lang === 'ru' ? 'В' : 'V'], ['energy', '409', 'Wh']]) {
@@ -205,6 +226,8 @@ async function exercise(browser, lang, theme, id = serialTemplate.id) {
 if (process.platform === 'win32') process.chdir(tmpdir());
 const browser = await chromium.launch({ headless: true });
 try {
+  await exercise(browser, 'ru', 'light', 'check-plc');
+  await exercise(browser, 'en', 'dark', 'check-plc');
   for (const id of [0, 42]) await exercise(browser, 'ru', 'light', id);
   for (const lang of ['ru', 'en']) {
     for (const theme of ['dark', 'light']) await exercise(browser, lang, theme);

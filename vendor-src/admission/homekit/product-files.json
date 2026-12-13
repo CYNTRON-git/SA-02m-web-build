@@ -284,8 +284,8 @@
     "sha256": "e7fcbfaf01c2a8c6a05b6d328e924a75c8f376e4d1fdee31acb30825ef4213b9"
   },
   "opt/sa02m-modbus-mqtt/bridge_probe.py": {
-    "bytes": 8183,
-    "sha256": "d98331b30956e7a64c4c88a72e534acec7fbf4eb29470eb9584a82c14104b6a9"
+    "bytes": 8185,
+    "sha256": "1a5c297e3e022fdb3d7353f98245d99bc4f7075b97406a2c2606fe5adb10703a"
   },
   "opt/sa02m-modbus-mqtt/bridge_roster.py": {
     "bytes": 3057,
@@ -308,8 +308,8 @@
     "sha256": "99e38d52f0892fe087d7f183ae2917afa0bb8c6352a451027dc4f9c4542c66eb"
   },
   "opt/sa02m-modbus-mqtt/bridge_tcp.py": {
-    "bytes": 17276,
-    "sha256": "0768fe83a69983650aac5f723597a6bf7447a0a299543c4b4ce41e2325c6731a"
+    "bytes": 17278,
+    "sha256": "226f9deae4dcad1a446b62c90463ae7b54e8bd2c1eef8808c0923e3a8423e33e"
   },
   "opt/sa02m-modbus-mqtt/bridge_template.py": {
     "bytes": 34376,

@@ -43,6 +43,11 @@ HomeKit engine, Python dependencies, wheel hashes and installation recipe
 are unchanged by this follow-up. This inventory only binds the changed
 sources. Release admission still requires the target evidence.
 
+The bench naming correction following the ab2e81cf package changes
+two more source hashes. Only the AHU PLC descriptions in the TCP
+client comment and the probe module docstring changed. The handshake,
+register map, runtime dependencies and HomeKit code are unchanged.
+
 Installer addendum, 13 December 2026. The shared library gains one
 logrotate helper called by the system, flasher and agent installation steps.
 It is not called by the HomeKit, Alice or rules install steps. No interpreter,
@@ -111,7 +116,7 @@ Python dependencies run in their respective admission scopes.
     "wheel_sha256": "fe98363c62de07fa9ac1644432df4981eeefede15d14284b75dd365493b0a4dd"
   },
   "assessment": "OpenSSL upstream range evaluation, independently repeated on 2026-12-04",
-  "builder_inputs_sha256": "20a5db38f86d1846204214799614c95482c7b4ccef347d0d6811d89eefbba613",
+  "builder_inputs_sha256": "5be2d81ffea9a9b6a0fc908bd047cbea6b6e7dd1c1536f53772dae4513161b0d",
   "extra_source_files": {
     "etc/sa02m-homekit/sa02m-homekit.conf": "7ef6ec23074899765c6e9aed2266b87d1d8ad38f7b4782857efe926cd61ba5f2",
     "etc/sudoers.d/sa02m-homeconnect": "d36e8d94a2b1d028592609725679dd248ec91c07c7e6d040249dc52decc0d85f",
@@ -176,7 +181,7 @@ Python dependencies run in their respective admission scopes.
     "rows_sha256": "13d1841850fbe1665496e888d4f8e233bf51bce2bef9835e80f8d54f712c1544"
   },
   "package_files_sha256": "09f4f673b70c7b2c0f0e338497de54eff82182a895a3de1bb24bc2daf16b71c0",
-  "product_files_sha256": "2fd8ec184c03a879dbbe30696aba5627bf12f55da10ed124bf730ee14d5eb6a3",
+  "product_files_sha256": "ddc11c4106d9c0a257f4f00849b9ef8a8c5b167e381aaf6892e293c0221710d4",
   "records": [],
   "schema": 2,
   "scope": "Exact optional HomeKit ARM payload and verified absent factory module on target 136",

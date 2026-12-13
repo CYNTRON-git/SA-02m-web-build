@@ -12,7 +12,7 @@
 - **Update**. Fail the health check if the transaction delivered the version file and it disappeared before commit. Test a normal update from the 1.0.8.2 runner and rollback on a stale application version.
 - **Cloud**. Measure report intervals, pairing lifetime and watchdog checks with a monotonic clock. Preserve the last acknowledged report on transport failures and publish status atomically. Reload the current catalogue before the gateway can request it during reconnection.
 - **Panel**. Resume polling after a lost response. Protect the COM configuration and service state from late reads, avoid duplicate submissions, and distinguish a stopped agent from a working connection.
-- **Measurements**. Confirm Carel availability on a complete poll, flag non-finite readings, and keep the operating state separate from the alarm indication. Read the MP02 alarm reaction where available. Exclude failed DTV, CE and MTD readings from live values and history. Keep energy stale until its own read succeeds.
+- **Measurements**. Confirm Carel availability on a complete poll, flag non-finite readings, and keep the operating state separate from the alarm indication. Read the AHU PLC alarm reaction where available. Exclude failed DTV, CE and MTD readings from live values and history. Keep energy stale until its own read succeeds.
 - **HomeKit**. Mark a sensor unavailable when it loses all mapped measurement properties. A zero reading remains valid.
 - **OPC UA**. Separate client writes from MQTT readings in both gateways. Restore typed controls after broker restarts and refuse commands while the broker is disconnected.
 - **Installation**. Publish complete logrotate rules, back up damaged rules under unique names and preserve valid files with names resembling temporary files.
@@ -1267,13 +1267,13 @@ The `boot.scr` source (`etc/boot.cmd.sa02m.min`) carries the kernel parameter `w
   (регистры 110–112). Подключать их к линиям с разной скоростью нельзя;
   добавлено в README рядом с предупреждением из 1.0.6.61.
 
-## 1.0.6.61 - Режим вентилятора MP-02, найдена причина помех на линии COM3 (сентябрь 2026)
+## 1.0.6.61 - Режим вентилятора ПЛК ПВУ, найдена причина помех на линии COM3 (сентябрь 2026)
 
 ### Мост Modbus → MQTT
 
-- **Шаблон ПЛК MP-02 (`mp02-ahu`): режим вентилятора.** Новый канал
+- **Шаблон ПЛК ПВУ (`mp02-ahu`): режим вентилятора.** Новый канал
   `fan_mode` (регистр 193 окна оператора): 0 — авто, 1 — ручной. Нужна
-  прошивка MP-02 от 2026-09-28 или новее; на старой прошивке канал читается
+  прошивка ПЛК ПВУ от 2026-09-28 или новее; на старой прошивке канал читается
   как 0, а запись отвергается (`/meta/error` = w). Всего 24 канала.
 
 ### Подключение
@@ -1351,7 +1351,7 @@ The `boot.scr` source (`etc/boot.cmd.sa02m.min`) carries the kernel parameter `w
 
 ### Документация и проверки
 
-- Результат проверки MP-02 на оборудовании записан в контракт Modbus TCP
+- Результат проверки ПЛК ПВУ на оборудовании записан в контракт Modbus TCP
   (§9) и в раздел 1.0.6.56.
 - Проверки качества: пропуск строки показывается как пропуск, а не как
   успех; правка контрактов обновления веб и облачного прокси перезапускает
@@ -1359,11 +1359,11 @@ The `boot.scr` source (`etc/boot.cmd.sa02m.min`) carries the kernel parameter `w
   проверяется в репозитории.
 - Разбор сбоя стенда 1.136 переведён на русский и перенесён в `docs/bugs/`.
 
-## 1.0.6.56 - Modbus TCP в мосте: MP-02 и Carel по Ethernet (сентябрь 2026)
+## 1.0.6.56 - Modbus TCP в мосте: ПЛК ПВУ и Carel по Ethernet (сентябрь 2026)
 
 ### Мост Modbus → MQTT
 
-- **Устройства по сети.** Устройство по шаблону (например, ПЛК MP-02 с
+- **Устройства по сети.** Устройство по шаблону (например, ПЛК ПВУ с
   шаблоном `mp02-ahu`) и контроллер Carel теперь можно опрашивать не только
   по RS-485, но и по Modbus TCP через Ethernet: в настройке устройства —
   `transport: tcp`, IP-адрес, порт (502) и адрес устройства (1…255). Топики
@@ -1385,7 +1385,7 @@ The `boot.scr` source (`etc/boot.cmd.sa02m.min`) carries the kernel parameter `w
   указанной версии прошивки — предупреждение (таблица состояний зависит от
   версии). Проверено на эмуляции с настоящими регистрами стендовых Carel;
   собственный Ethernet контроллера Carel на оборудовании не проверялся.
-- **Проверено на оборудовании (2026-09-28).** ПЛК MP-02 (192.168.1.20) со
+- **Проверено на оборудовании (2026-09-28).** ПЛК ПВУ (192.168.1.20) со
   стенда 1.135: опрос по шаблону, уставки и ограничение ПЛК, обрыв и
   восстановление связи, защита от подключения к самой плате — по шагам в
   `docs/contracts/bridge-modbus-tcp.md` §9.
@@ -1403,18 +1403,18 @@ The `boot.scr` source (`etc/boot.cmd.sa02m.min`) carries the kernel parameter `w
 Контракт: `docs/contracts/bridge-modbus-tcp.md`. Модель угроз: новая строка
 про исходящий неаутентифицированный Modbus в локальной сети.
 
-## 1.0.6.55 - Шаблон ПЛК MP-02 (ПВУ) для моста, запись вне диапазона отвергается (сентябрь 2026)
+## 1.0.6.55 - Шаблон ПЛК ПВУ для моста, запись вне диапазона отвергается (сентябрь 2026)
 
 ### Мост Modbus → MQTT
 
-- **Новый шаблон `mp02-ahu`** — ПЛК CYNTRON MP-02 с программой приточно-вытяжной
+- **Новый шаблон `mp02-ahu`** — ПЛК CYNTRON с программой приточно-вытяжной
   установки подключается по RS-485 как устройство по шаблону (19200 8N1,
   адрес 1): 23 канала — температуры, влажность, клапан, вентиляторы,
   состояние и аварии; на запись — «Работа», режим, уставки температуры,
   влажности и скорости вентилятора (окно HR 190…192, значение ×10),
-  квитирование и сброс аварий. В окне «Добавить по шаблону» — «MP-02 AHU».
-  Шаблон подготовлен командой прошивки MP-02 по их карте регистров; для
-  записи уставок и «Работы» нужна прошивка MP-02 с «операторским окном»
+  квитирование и сброс аварий. В окне «Добавить по шаблону» — «ПЛК ПВУ».
+  Шаблон подготовлен командой прошивки ПЛК ПВУ по их карте регистров; для
+  записи уставок и «Работы» нужна прошивка ПЛК ПВУ с «операторским окном»
   (от 27.09.2026). Канал «Работа» показывает пуск оператором: установка,
   запущенная по расписанию, читается как 0. Живая проверка по RS-485 —
   после подключения линии на стенде.

@@ -294,7 +294,7 @@ class ModbusTcpClient:
                     self._log.debug("%s: stale session (%s) — reconnecting", self.label, e)
                     continue
                 if not reused:
-                    # Accepted then reset at once (MP-02 with every session
+                    # Accepted then reset at once (AHU PLC with every session
                     # slot taken): a connect failure, never a tight loop.
                     self._connect_failed("connection reset on open — device "
                                          "session slots full? (%s)" % e)

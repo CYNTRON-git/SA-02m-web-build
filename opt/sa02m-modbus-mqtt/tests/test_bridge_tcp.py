@@ -4,7 +4,7 @@
 Honesty label: this proves OUR client — MBAP framing, the lifecycle rules
 (timeout, stale-session resend, reconnect backoff, self refusal) and the
 one-request-in-flight/write-priority discipline — over a real TCP stack on
-127.0.0.1. It does not prove any device's TCP stack; the MP-02 and Carel
+127.0.0.1. It does not prove any device's TCP stack; the AHU PLC and Carel
 hardware evidence is recorded in docs/contracts/bridge-modbus-tcp.md.
 """
 from __future__ import annotations
@@ -160,7 +160,7 @@ class TestErrors(_ServerCase):
 class TestStaleSession(_ServerCase):
     def test_idle_close_gets_exactly_one_transparent_resend(self):
         self.assertEqual(self.c.read_holding_registers(1, 100, 1), [225])
-        self.srv.drop_sessions()          # MP-02 idle close / reboot
+        self.srv.drop_sessions()          # AHU PLC idle close / reboot
         time.sleep(0.1)
         self.assertEqual(self.c.read_holding_registers(1, 100, 1), [225])
         self.assertEqual(self.srv.accepts, 2)

@@ -61,13 +61,26 @@ function deviceEndpointLabel(dev) {
   return `${(dev && dev.host) || '—'}:${(dev && dev.tcp_port) || fallback}`;
 }
 
+// The template key belongs to saved configurations and MQTT topics.
+// Recognize only the old stock captions. Keep operator labels verbatim.
+const AHU_PLC_NAME = 'ПЛК ПВУ';
+function templateCaption(template, value) {
+  if (template === 'mp02-ahu' &&
+      (!value || value === template || value === AHU_PLC_NAME || /^(?:MP|МП)-02 (?:AHU|ПВУ)$/.test(value))) {
+    return uiT(AHU_PLC_NAME);
+  }
+  return value;
+}
+
 function formatDeviceDisplayName(dev) {
   const comName = (dev.port || '').replace('/dev/', '');
   const addr = dev.address != null ? dev.address : (dev.addr != null ? dev.addr : '—');
   const stored = (dev.name && String(dev.name).trim()) ? String(dev.name).trim() : '';
   if (dev.transport === 'tcp' || dev.transport === 'rtu_tcp') {
     if (stored && /\([^)]*addr=\d+/i.test(stored)) return stored;
-    return `${stored || dev.id} (${deviceEndpointLabel(dev)} addr=${addr})`;
+    const caption = dev.type === 'template'
+      ? templateCaption(dev.template, stored === dev.id ? '' : stored) : stored;
+    return `${caption || dev.id} (${deviceEndpointLabel(dev)} addr=${addr})`;
   }
   if (dev.type === 'mr02m') {
     // Count-first product names (6AI6AO / 4DO6DI), matching MR-02m main.h /
@@ -2264,7 +2277,7 @@ function buildTemplateChannels(dev, container) {
   const row = mqttChannelWidgetsRow();
   container.appendChild(row);
   const cat = (_templateCatalog || []).find(t => t && t.name === String(dev.template || ''));
-  const pack = buildChannelWidget((cat && cat.title) || uiT('Каналы шаблона'));
+  const pack = buildChannelWidget(templateCaption(dev.template, cat && cat.title) || uiT('Каналы шаблона'));
   row.appendChild(pack.widget);
   const localRtu = !dev.transport || dev.transport === 'rtu';
   // mqtt_set.cgi permits writes only to a flat ASCII device ID (up to 64 characters).
@@ -3473,7 +3486,7 @@ function fillTemplateSelect(sel, list) {
     return;
   }
   for (const t of list) {
-    const label = (t.title || t.name || '').trim() || t.name;
+    const label = templateCaption(t.name, (t.title || t.name || '').trim() || t.name);
     // Honesty: register maps are unverified against hardware until bench-checked.
     const suffix = t.verified ? '' : ' — ' + uiT('не проверено на оборудовании');
     sel.appendChild(h('option', {value: t.name}, label + suffix));
@@ -3681,7 +3694,8 @@ function readTcpEntry(type, addr, name, idEl, templateName) {
   const id = (idEl ? idEl.value.trim() : '') || makeTcpDeviceId(type, host, addr);
   return buildTcpEntry({
     id, type, template: templateName, family, host,
-    tcpPort: tcpPortEl ? tcpPortEl.value : '', address: addr, name,
+    tcpPort: tcpPortEl ? tcpPortEl.value : '', address: addr,
+    name: name || (type === 'template' && templateName === 'mp02-ahu' ? AHU_PLC_NAME : ''),
   });
 }
 

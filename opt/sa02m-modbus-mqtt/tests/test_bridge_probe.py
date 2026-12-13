@@ -155,7 +155,7 @@ class TestBounds(_ServerCase):
         self.assertEqual(self.srv.requests[0][3], bytes([3, 0, 0, 0, 1]))   # FC03 qty 1 @0
         self.assertEqual(self.srv.accepts, 1)
         # The device saw our FIN: its serve loop ended and closed its side —
-        # an MP-02 holds 7 session slots and reaps idle ones only after 300 s.
+        # an AHU PLC holds 7 session slots and reaps idle ones only after 300 s.
         self.assertTrue(self.srv._conns)
         self.assertTrue(all(c.fileno() == -1 for c in self.srv._conns),
                         "the server side of the probe session is still open")

@@ -6,7 +6,7 @@ save — through bridge_bus, the save-time rules, nothing new — takes the
 single-flight lock, and `run()`s ONE FC03 read of 1 register at 0 to
 host:tcp_port/unit. The verdict is the finding (`ok:true` whenever the probe
 ran); it never writes, never retries, never sends FC17, and always closes the
-session (an MP-02 holds 7 session slots and reaps idle ones after 300 s).
+session (an AHU PLC holds 7 session slots and reaps idle ones after 300 s).
 
 Why not bridge_tcp.ModbusTcpClient: it imports bridge_serial, which imports
 pyserial at module top — absent where this runs (a www-data CGI heredoc, the

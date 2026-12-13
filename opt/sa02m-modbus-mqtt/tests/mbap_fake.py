@@ -5,7 +5,7 @@ test_bridge_tcp_composition.py and test_carel_tcp.py. It listens on
 127.0.0.1:<ephemeral>, serves every connection on its own thread, answers from
 a register bank, and can be SCRIPTED per request (exception / silence / a
 foreign TID / a wrong unit / a segmented reply / closing the session) or per
-connection (accept-then-reset, the MP-02 «all session slots taken» case).
+connection (accept-then-reset, the AHU PLC «all session slots taken» case).
 
 It records what a real device would see: every request in arrival order,
 every accepted connection, and whether a second request ever arrived while
@@ -93,7 +93,7 @@ class FakeMbapServer:
         self.drop_sessions()
 
     def drop_sessions(self) -> None:
-        """Close every established session (MP-02 idle close / reboot)."""
+        """Close every established session (AHU PLC idle close / reboot)."""
         with self._lock:
             conns, self._conns = self._conns, []
         for c in conns:

@@ -553,13 +553,13 @@ class RecordingSerial(FakeSerial):
 
 
 class TestShippedMp02Ahu(unittest.TestCase):
-    """The shipped MP-02 AHU template (templates/config-mp02-ahu.json).
+    """The shipped AHU PLC template (templates/config-mp02-ahu.json).
 
-    Pins what the bridge makes of the file, not the MP-02 register map itself
-    (its one home is the MP-02 firmware repo): every channel parses with no
+    Pins what the bridge makes of the file, not the PLC register map itself
+    (its one home is the PLC firmware repo): every channel parses with no
     skip, reads land on the expected FC/address/width, the 190..192 operator
     window encodes value x10 as int16, and nothing is ever written except on
-    an explicit /on command — MP-02 logs every write as an operator event, and
+    an explicit /on command — PLC logs every write as an operator event, and
     HR 129 (bootloader entry) is never addressed.
     """
 
@@ -619,6 +619,20 @@ class TestShippedMp02Ahu(unittest.TestCase):
         self.assertEqual([c.name for c in p._channels],
                          [r[0] for r in self.EXPECTED_READS])
         self.assertEqual(p._setup_writes, [])   # no device.setup writes
+
+    def test_ahu_plc_name_does_not_change_the_mqtt_identity(self):
+        device_id = "mp02-ahu-tcp-192_168_1_20-1"
+        for name, expected in (("", "ПЛК ПВУ"), ("Приток цеха", "Приток цеха")):
+            with self.subTest(name=name):
+                pub = mock.Mock()
+                cfg = dict(type="template", template="mp02-ahu", id=device_id,
+                           transport="tcp", host="192.168.1.20", tcp_port=502,
+                           address=1, name=name)
+                with mock.patch.dict("os.environ", {"SA02M_WB_TEMPLATES_DIR": str(TEMPLATES_DIR)}), \
+                        mock.patch.object(bridge.DeviceLiveCache, "flush_file"):
+                    bridge_template.TemplatePoller(cfg, pub).setup()
+                pub.pub_meta.assert_any_call(device_id, "name", expected)
+                pub.pub_meta.assert_any_call(device_id, "driver", "template")
 
     def test_bootloader_register_129_not_addressed(self):
         p, _pub = self._load()
@@ -694,7 +708,7 @@ class TestShippedMp02Ahu(unittest.TestCase):
                  ("humidity_setpoint", "45.5", 191, 455),
                  ("fan_speed_manual", "100", 192, 1000),
                  # HR 193 = fan mode, operator window x10: 0 = auto, 10 = manual
-                 # (MP-02 clamps anything else: < 5 -> auto, else manual).
+                 # (PLC clamps anything else: < 5 -> auto, else manual).
                  ("fan_mode", "1", 193, 10),
                  ("fan_mode", "0", 193, 0),
                  ("mode", "2", 100, 2)]

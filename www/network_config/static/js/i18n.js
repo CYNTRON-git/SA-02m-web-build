@@ -1416,6 +1416,7 @@
     'Снять все подписки Fast Modbus': 'Clear all Fast Modbus subscriptions',
     'Проверьте выбранные каналы Fast Modbus': 'Check the selected Fast Modbus channels',
     'Не удалось проверить каналы шаблона': 'Could not validate template channels',
+    'ПЛК ПВУ': 'AHU PLC',
     'не проверено на оборудовании': 'not verified against hardware',
     'Выберите шаблон устройства': 'Select a device template',
     // MQTT scan: an unidentified row is never pre-set to a type.
