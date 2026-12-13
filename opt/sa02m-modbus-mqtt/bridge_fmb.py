@@ -93,18 +93,14 @@ def fmb_configure_reply_mask(resp: bytes, addr: int) -> bytes | None:
     """Mask bytes of a configure_events reply
     `[addr][0x46][0x18][MASK_LEN][mask…][CRC]`, or None when no CRC-valid
     reply is found. Leading arbitration bytes are skipped."""
-    resp = bytes(resp or b"")
-    for i in range(len(resp)):
-        if not (resp[i] == addr and resp[i + 1:i + 3] == b"\x46\x18"):
-            continue
-        if i + 4 > len(resp):
-            break
-        end = i + 4 + resp[i + 3]
-        if end + 2 > len(resp):
-            continue
-        if crc16(resp[i:end]) == (resp[end] | (resp[end + 1] << 8)):
-            return resp[i + 4:end]
-    return None
+    # Unicast: allow recessive bytes, never a CRC-valid slice of a longer
+    # response (two replies together cannot prove which request was ACKed).
+    frame = bytes(resp or b"").lstrip(b"\xff")
+    if (len(frame) < 6 or frame[0] != addr or frame[1:3] != b"\x46\x18"
+            or len(frame) != 6 + frame[3]
+            or crc16(frame[:-2]) != int.from_bytes(frame[-2:], "little")):
+        return None
+    return frame[4:-2]
 
 
 def fmb_expected_mask(requested: list[tuple[int, int | bytes]]) -> bytes:
@@ -206,6 +202,7 @@ class FastModbusEventPortManager:
         # slave → (last log monotonic, suppressed count) for unparsable frames.
         self._unparsed_log: dict[int, tuple[float, int]] = {}
         self._stop = threading.Event()
+        self.line_return_pending = threading.Event()
         self._log = logging.getLogger(f"fmb.{port_path.replace('/dev/', '')}")
         if baudrate >= 115200:
             self._event_period_s = 0.05
@@ -273,6 +270,18 @@ class FastModbusEventPortManager:
             self._template_addresses.remove(addr)
         if self._devices[addr]["type"] == "template" and mode != "legacy":
             self._template_addresses.append(addr)
+
+    def _check_line(self) -> None:
+        if self.line_return_pending.is_set():
+            raise ScanHold()
+
+    def _exchange(self, ser: ModbusSerial, frame: bytes, minimum: int,
+                  maximum: int, timeout: float) -> bytes:
+        self._check_line()
+        if isinstance(ser, ModbusSerial):
+            # The shared UART also checks inside its transaction lock.
+            return ser.fmb_send_recv(frame, minimum, maximum, timeout, self.line_return_pending)
+        return ser.fmb_send_recv(frame, minimum, maximum, timeout)
 
     # --- configure_events (0x18) for one device ------------------------------
 
@@ -365,7 +374,8 @@ class FastModbusEventPortManager:
             try:
                 # ACK: [addr][0x46][0x18][mask_len][mask…][CRC] — mask_len
                 # depends on count; leading 0xFF arbitration noise possible.
-                resp = ser.fmb_send_recv(frame, 5, 48, timeout)
+                resp = self._exchange(ser, frame, 5, 48, timeout)
+                self._check_line()
             except ScanHold:
                 raise
             except Exception as e:
@@ -395,6 +405,10 @@ class FastModbusEventPortManager:
         if dev.get("type") in ("dtv", "led", "ce02m3"):
             # The first version read identifies which registers have event producers.
             self._refresh_ranges_from_poller(dev)
+        if dev["type"] == "ce02m3" and dev["pending"] == dev["ranges"]:
+            # After a lease the old handshake kept the scheduler active up
+            # to this attempt. Only a fresh ACK can now keep events active.
+            dev["configured"] = False
         dev["wire_blocked"] = not contracts
         if not contracts:
             return not dev["pending"]
@@ -568,7 +582,7 @@ class FastModbusEventPortManager:
         self._confirm_repeated = False
         issued = True
         try:
-            buf = ser.fmb_send_recv(frame, 4, 256, self.POLL_TIMEOUT)
+            buf = self._exchange(ser, frame, 4, 256, self.POLL_TIMEOUT)
         except ScanHold:
             # No frame was sent. Keep the pending confirmation and cursor.
             self._confirm_repeated = confirming
@@ -581,6 +595,7 @@ class FastModbusEventPortManager:
                 for addr, dev in self._devices.items():
                     if addr >= frame[3] and dev["configured"]:
                         dev["possible_inflight_bytes"] = max(dev.get("possible_inflight_bytes", 0), frame[4] or 248)
+        self._check_line()
         previous_run = self._full_data_run
         if not confirming:
             self._full_bus_poll_due = target is not None
@@ -704,8 +719,8 @@ class FastModbusEventPortManager:
             return []
         known_wb = self._wb_frame_slaves.get(slave_id)
         ce = dev.get("type") == "ce02m3"
-        power_profile = (ce and known_wb is True and CE_FMB_POWER_RANGE in dev["ranges"]
-                         and CE_FMB_POWER_RANGE not in dev["pending"] and dev["configured"])
+        power_profile = (ce and known_wb is True and dev["configured"]
+                         and self._range_acked(dev, CE_FMB_POWER_RANGE))
         if wb is None and power_profile:
             return None
         if (wb is None and known_wb is True and start + 2 <= end
@@ -918,6 +933,11 @@ class FastModbusEventPortManager:
         dev.pop("ceiling_logged", None)
 
     @staticmethod
+    def _range_acked(dev: dict, rng) -> bool:
+        return (rng in dev["ranges"] and rng not in dev["pending"]
+                and rng not in dev.get("unsupported", ()))
+
+    @staticmethod
     def _twin_acked(dev: dict, rng) -> bool:
         """MR-02m outputs: (COIL, s, n) is covered by a confirmed
         (HOLDING, s, n) and vice versa -- current firmware reports DO only as
@@ -930,9 +950,7 @@ class FastModbusEventPortManager:
                      FMB_EVT_HOLDING: FMB_EVT_COIL}.get(evt_type)
         if twin_type is None:
             return False
-        twin = (twin_type, start, count)
-        return (twin in dev["ranges"] and twin not in dev["pending"]
-                and twin not in dev.get("unsupported", ()))
+        return FastModbusEventPortManager._range_acked(dev, (twin_type, start, count))
 
     def _io_complete(self, dev: dict) -> bool:
         """Events cover every channel the classic insurance poll would."""
@@ -1092,13 +1110,29 @@ class FastModbusEventPortManager:
         set, so events and the insurance poll go on until the new answer;
         a device still in its configure backoff keeps the window. Port
         thread only — the manager is single-threaded per line."""
+        # The new owner's first batch can reuse an old slave/flag pair.
+        # Never send our outstanding confirmation into a different queue.
+        self._ack_slave = self._ack_flag = 0
+        self._confirm_repeated = False
+        self._full_bus_poll_due = False
+        self._full_data_run = 0
         n = 0
-        for dev in self._devices.values():
-            if not dev.get("configured"):
+        for addr, dev in self._devices.items():
+            dev.pop("last_confirmation", None)
+            if dev["type"] == "ce02m3":
+                # Even a device still in backoff may have been reflashed.
+                # An old CE can lose its upper port on the first stale 0x18.
+                invalidate = getattr(dev["poller"], "fmb_firmware_invalidate", None)
+                if invalidate is not None:
+                    invalidate()
+                self._wb_frame_slaves.pop(addr, None)
+                dev["fw"] = None
+            if not dev.get("configured") and not dev["unsupported"]:
                 continue
             dev["pending"] = list(dev["ranges"])
             dev["unsupported"] = []
-            dev["retry_at"] = 0.0
+            if dev["configured"]:
+                dev["retry_at"] = 0.0
             dev.pop("template_round_left", None)
             n += 1
         if n:
@@ -1126,12 +1160,23 @@ class FastModbusEventPortManager:
             if time.monotonic() - t0 >= FMB_EVENT_BURST_S:
                 break
             had_events, events = self._poll_once(ser)
+            self._check_line()
             observation = self._poll_observation
             origin = self._poll_origin
             for (slave_id, evt_type, reg, val) in events:
+                self._check_line()
+                # CE may retain measurements queued before a reconfiguration
+                # or a reboot. ACK the batch but deliver only confirmed inputs.
+                dev = self._devices.get(slave_id)
+                if dev and dev["type"] == "ce02m3" and evt_type == FMB_EVT_INPUT:
+                    if not dev["configured"] or not any(
+                            rng[0] == evt_type and rng[1] <= reg < rng[1] + rng[2]
+                            and self._range_acked(dev, rng) for rng in dev["ranges"]):
+                        continue
                 self._dispatch(slave_id, evt_type, reg, val,
                                observation=observation, origin=origin)
             for empty_slave in sorted(self._poll_empty_slaves):
+                self._check_line()
                 if observation is None:
                     break
                 poller = self._devices[empty_slave].get("poller")

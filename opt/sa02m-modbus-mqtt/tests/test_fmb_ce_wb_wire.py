@@ -281,6 +281,13 @@ class TestCeWireByFirmware(unittest.TestCase):
 
 # ── 2. Reply mask verification (WB contract) ─────────────────────────────────
 class TestCeReplyMask(unittest.TestCase):
+    def test_crc_valid_prefix_is_not_an_ack_for_the_received_frame(self):
+        for response in (FX_TWO_RANGE_REPLY + b"\x00", FX_TWO_RANGE_REPLY * 2,
+                         reply(b"\x00") + FX_TWO_RANGE_REPLY):
+            with self.subTest(response=response):
+                self.assertFalse(bridge.fmb_configure_reply_confirms(
+                    response, ADDR, [(4, 1), (3, 1)]))
+
     def test_two_range_reference_reply_confirms_both_ranges(self):
         # #193: reply to the concatenated 510/4 + 500/3 subscribe.
         self.assertTrue(bridge.fmb_configure_reply_confirms(
@@ -613,6 +620,98 @@ class TestCePollerFirmwareRead(unittest.TestCase):
         self.assertEqual(bus.sent, [])
         self.assertEqual(p.fmb_firmware_version(), (1, 0, 6, 12))
 
+    def test_line_return_rechecks_ce_even_if_another_master_acked_the_reboot(self):
+        for first in ("confirmed", "unanswered", "unsupported"):
+            with self.subTest(first=first):
+                p = self._poller()
+                p.read_holding_registers = mock.Mock(
+                    side_effect=[[1, 0, 7, 5], [1, 0, 6, 12], [1, 0, 8, 0]])
+                p.classic_ready_for_fmb = lambda: True
+                p.setup()
+                mgr = bridge.FastModbusEventPortManager("/dev/COMT", 115200)
+                mgr.register_device(ADDR, p.device_id, p.fmb_event_ranges(),
+                                    p.fmb_dispatch, poller=p, dev_type="ce02m3")
+                bus = CeWireBus()
+                if first != "confirmed":
+                    ack = "timeout" if first == "unanswered" else reply(b"\x00")
+                    bus.reply_for = {500: ack, 510: ack}
+                with mock.patch.object(bridge, "get_port", return_value=bus), \
+                        mock.patch("time.monotonic", return_value=1000) as clock:
+                    mgr.reconfigure_pending()
+                    self.assertEqual(bus.wb_starts(), [500, 510])
+                    bus.sent.clear()
+                    bus.reply_for.clear()
+                    mgr.rearm_after_line_return()
+                    if first == "unanswered":
+                        mgr.reconfigure_pending()
+                        self.assertEqual(p.read_holding_registers.call_count, 1)
+                    clock.return_value = 1015
+                    mgr.reconfigure_pending()
+                    self.assertEqual(bus.sent, [], "0x18 can wedge the old upper port")
+                    self.assertEqual(p.read_holding_registers.call_count, 2)
+                    self.assertFalse(mgr.has_configured())
+                    self.assertFalse(p.fmb_covers_io())
+                    mgr.rearm_after_line_return()
+                    clock.return_value = 1050
+                    mgr.reconfigure_pending()
+                    mgr.reconfigure_pending()
+                    self.assertEqual(bus.wb_starts(), [500, 510, 518])
+                    self.assertEqual(p.read_holding_registers.call_count, 3)
+                    self.assertTrue(p.fmb_covers_io())
+
+    def test_lease_completed_during_warmup_invalidates_version_before_first_subscribe(self):
+        import bridge_device
+        p = self._poller()
+        p.read_holding_registers = mock.Mock(side_effect=[[1, 0, 7, 5], [1, 0, 6, 12]])
+        p.classic_ready_for_fmb = lambda: True
+        mgr = bridge.FastModbusEventPortManager("/dev/COMT", 115200)
+        mgr.register_device(ADDR, p.device_id, p.fmb_event_ranges(),
+                            p.fmb_dispatch, poller=p, dev_type="ce02m3")
+        sched = bridge_device.PortCycleScheduler("/dev/COMT", 115200, [p], mgr)
+        p.poll_io = sched._fmb_rearm.set
+        bus = CeWireBus()
+        configure = mgr.configure_all
+
+        def once(**kwargs):
+            configure(**kwargs)
+            sched.stop()
+
+        with mock.patch.object(bridge, "get_port", return_value=bus), \
+                mock.patch.object(mgr, "configure_all", side_effect=once), \
+                mock.patch("time.sleep"):
+            sched.run()
+        self.assertEqual(bus.sent, [])
+        self.assertEqual(p.read_holding_registers.call_count, 2)
+
+    def test_short_lease_between_ranges_stops_a_stale_second_subscription(self):
+        import bridge_device
+        import bridge_serial
+        p = self._poller()
+        p.read_holding_registers = mock.Mock(side_effect=[[1, 0, 7, 5], [1, 0, 6, 12]])
+        p.classic_ready_for_fmb = lambda: True
+        mgr = bridge.FastModbusEventPortManager("/dev/COMT", 115200)
+        mgr.register_device(ADDR, p.device_id, p.fmb_event_ranges(),
+                            p.fmb_dispatch, poller=p, dev_type="ce02m3")
+        sched = bridge_device.PortCycleScheduler("/dev/COMT", 115200, [p], mgr)
+        bus = CeWireBus()
+        exchange = bus.fmb_send_recv
+
+        def pause_after_first(*args):
+            response = exchange(*args)
+            sched._fmb_rearm.set()
+            return response
+
+        bus.fmb_send_recv = pause_after_first
+        with mock.patch.object(bridge, "get_port", return_value=bus):
+            with self.assertRaises(bridge_serial.ScanHold):
+                mgr.reconfigure_pending()
+            self.assertEqual(mgr._devices[ADDR]["fail_passes"], 0)
+            sched._rearm_fmb_if_due()
+            mgr.reconfigure_pending()
+        self.assertEqual(bus.wb_starts(), [500])
+        self.assertEqual(p.read_holding_registers.call_count, 2)
+        self.assertFalse(mgr.has_configured())
+
 
 # ── 5. 0x11 fixtures: WB records decode and publish like the classic poll ────
 class _RecPub:
@@ -681,6 +780,134 @@ class TestCeWidePower(unittest.TestCase):
                 mock.call("/devices/ce/controls/reactive_c", "-8", qos=1, retain=True),
             ])
             self.assertEqual(bridge_mqtt.DeviceLiveCache._controls["ce"]["reactive_c"], "-8")
+
+    def test_zero_power_mask_does_not_admit_old_fifo_values_after_partial_ack(self):
+        self.connect(refuse=True)
+        self.bus.reply_for[518] = reply(bytes(4))
+        self.assertTrue(self.mgr._configure_device(self.bus, ADDR, self.mgr._devices[ADDR]))
+        self.assertEqual(self.feed("04 04 02 12 f0 ff ff ff", "02 04 02 1e 88 13",
+                                   "02 04 02 00 b4 00"), [("current_c", "0.18")])
+
+    def test_rearming_with_no_confirmed_source_retires_the_old_handshake(self):
+        self.connect(fw=(1, 0, 7, 5))
+        self.poller.classic_ready_for_fmb = lambda: True
+        self.poller.read_holding_registers = lambda *_: [1, 0, 7, 5]
+        self.mgr.rearm_after_line_return()
+        self.bus.reply_for = {500: reply(b"\x00"), 510: reply(b"\x00")}
+        with mock.patch.object(bridge, "get_port", return_value=self.bus):
+            self.mgr.reconfigure_pending()
+        self.assertFalse(self.mgr.has_configured())
+        self.assertFalse(self.poller.fmb_covers_io())
+
+    def test_lease_during_scheduler_wait_rechecks_firmware_before_the_burst(self):
+        import bridge_device
+        self.connect(fw=(1, 0, 7, 5))
+        self.poller.setup = mock.Mock()
+        self.poller.classic_ready_for_fmb = lambda: True
+        self.poller.poll_io = mock.Mock()
+        self.poller.read_holding_registers = mock.Mock(return_value=[1, 0, 6, 12])
+        sched = bridge_device.PortCycleScheduler("/dev/COMT", 115200, [self.poller], self.mgr)
+        self.bus.sent.clear()
+
+        waits = iter((False, True))
+
+        def wait(_delay):
+            sched._fmb_rearm.set()
+            return next(waits)
+
+        with mock.patch("time.sleep"), mock.patch.object(bridge, "get_port", return_value=self.bus), \
+                mock.patch.object(sched._stop, "wait", side_effect=wait), \
+                mock.patch.object(self.mgr, "event_burst", return_value=0) as burst:
+            sched.run()
+        self.poller.read_holding_registers.assert_called_once_with(ADDR, 320, 4)
+        burst.assert_not_called()
+        self.assertEqual(self.bus.sent, [])
+
+    def test_lease_before_or_during_poll_cannot_publish_the_old_measurements(self):
+        import bridge_device
+        import bridge_serial
+        for timing in ("before", "during", "after_decode"):
+            with self.subTest(timing=timing):
+                self.connect(fw=(1, 0, 7, 5))
+                sched = bridge_device.PortCycleScheduler("/dev/COMT", 115200, [self.poller], self.mgr)
+                data = wb_event_frame([(500, 2300), (510, 1234)])
+                line = mock.Mock()
+                poll = self.mgr._poll_once
+
+                def read(*args):
+                    if timing == "during":
+                        sched._fmb_rearm.set()
+                    return data if line.fmb_send_recv.call_count == 1 else bytes.fromhex("fd4612525d")
+
+                def decode(ser):
+                    result = poll(ser)
+                    if timing == "after_decode":
+                        sched._fmb_rearm.set()
+                    return result
+
+                line.fmb_send_recv.side_effect = read
+                with mock.patch.object(bridge, "get_port", return_value=line), \
+                        mock.patch.object(self.mgr, "_poll_once", side_effect=decode):
+                    if timing == "before":
+                        sched._fmb_rearm.set()
+                        self.mgr.reconfigure_pending()
+                    with self.assertRaises(bridge_serial.ScanHold):
+                        self.mgr.event_burst()
+                self.assertEqual(self.pub.controls, [])
+                self.assertEqual(line.fmb_send_recv.call_count, 0 if timing == "before" else 1)
+
+    def test_rearm_discards_the_ack_and_repeat_target_of_the_previous_owner(self):
+        self.connect(fw=(1, 0, 7, 5))
+        data = wb_event_frame([(500, 2300)])
+        data = with_crc(data[:3] + b"\x55" + data[4:-2])
+        for _ in range(2):
+            self.mgr._poll_once(_FrameBus(data))
+        self.assertTrue(self.mgr._confirm_repeated)
+        self.mgr.rearm_after_line_return()
+        self.poller.read_holding_registers = lambda *_: [1, 0, 7, 5]
+        self.mgr._configure_device(self.bus, ADDR, self.mgr._devices[ADDR])
+        line = mock.Mock()
+        line.fmb_send_recv.return_value = data
+        self.mgr._poll_once(line)
+        frame = line.fmb_send_recv.call_args.args[0]
+        self.assertEqual((frame[3], frame[5], frame[6]), (1, 0, 0))
+        self.assertFalse(self.mgr._confirm_repeated)
+
+    def test_lease_while_waiting_for_a_writer_blocks_both_configure_and_poll(self):
+        import bridge_device
+        import bridge_serial
+        for configure in (False, True):
+            with self.subTest(configure=configure), \
+                    mock.patch.object(bridge_serial.serial, "STOPBITS_ONE", 1, create=True):
+                self.connect(fw=(1, 0, 7, 5))
+                sched = bridge_device.PortCycleScheduler("/dev/COMT", 115200, [self.poller], self.mgr)
+                line = bridge_serial.ModbusSerial("/dev/COMT", 115200)
+                line._yield_to_writer = sched._fmb_rearm.set
+                line._ensure_open = mock.Mock(side_effect=AssertionError("stale transaction"))
+                with self.assertRaises(bridge_serial.ScanHold):
+                    if configure:
+                        self.mgr.rearm_after_line_return()
+                        self.poller.read_holding_registers = lambda *_: [1, 0, 7, 5]
+                        self.mgr._configure_device(line, ADDR, self.mgr._devices[ADDR])
+                    else:
+                        self.mgr._poll_once(line)
+                line._ensure_open.assert_not_called()
+
+    def test_only_confirmed_measurements_from_the_burst_reach_mqtt(self):
+        for mask in (reply(b"\x00"), reply(b"\x07"), "timeout"):
+            with self.subTest(mask=mask):
+                self.connect(fw=(1, 0, 7, 5))
+                self.mgr.rearm_after_line_return()
+                self.poller.read_holding_registers = lambda *_: [1, 0, 7, 5]
+                self.bus.reply_for[510] = mask
+                self.mgr._configure_device(self.bus, ADDR, self.mgr._devices[ADDR])
+                data = wb_event_frame([(500, 2300), (510, 1234)])
+                line = mock.Mock()
+                line.fmb_send_recv.side_effect = [data, bytes.fromhex("fd4612525d")]
+                with mock.patch.object(bridge, "get_port", return_value=line):
+                    self.assertEqual(self.mgr.event_burst(), 0)
+                self.assertEqual(self.pub.controls, [("ce", "voltage_a", "230.0")])
+                self.assertEqual(line.fmb_send_recv.call_args.args[0][5:7], bytes([ADDR, 0]))
 
     def test_all_power_disabled_keeps_single_disable_and_ignores_queued_records(self):
         self.connect(channels_enabled={key: False for key in (
