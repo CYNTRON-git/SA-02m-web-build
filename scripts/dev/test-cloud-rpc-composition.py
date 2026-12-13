@@ -310,6 +310,40 @@ class Composition(unittest.TestCase):
         self.assertEqual(config_store.load_devices(), self.fixture.doc)
         self.assertIn("carel-uaria", self.cached_ids())
 
+    def test_repeated_disconnect_rejoin_and_scenario_ack(self):
+        """Exercise fresh Socket.IO sessions with the same persisted controller.
+        The fixture drives the reconnect, not the client's retry timer.
+        """
+        store = _rules_store_fresh(str(self.directory / "rules.json"))
+        key = "cloud:" + DEV
+        elapsed = []
+        with mock.patch.object(api, "_rules_store", return_value=store):
+            self.assertTrue(api.apply_scenarios({"name": "Recovery"})["ok"])
+            command = {"scenario": {"ack_notify": True}}
+            for cycle in range(12):
+                with self.subTest(cycle=cycle):
+                    previous = self.gateway.read(lambda: self.gateway.hub._sn_to_sid[key])
+                    self.peer.close()
+                    wait_for(lambda: self.gateway.read(
+                        lambda: key not in self.gateway.hub._sn_to_sid), "disconnect not observed")
+                    status, reply = self.control(command)
+                    self.assertEqual((status, reply["error"]), (409, "offline"))
+                    start = time.monotonic()
+                    self.peer = Peer(self.gateway, self.fixture)
+                    self.addCleanup(self.peer.close)
+                    wait_for(lambda: self.gateway.read(
+                        lambda: self.gateway.hub._sn_to_sid.get(key) not in (None, previous)),
+                        "new session not registered")
+                    status, reply = self.control(command)
+                    self.assertEqual(status, 200, reply)
+                    self.assertTrue(reply["ok"])
+                    elapsed.append((time.monotonic() - start) * 1000)
+                    self.assertEqual(self.snapshot()["scenarios"], reply["scenarios"])
+                    self.assertIn("carel-uaria", self.cached_ids())
+                    wait_for(lambda: self.gateway.read(
+                        lambda: not self.gateway.hub._pending), "RPC not released")
+        print("rejoin through first ACK (ms)", [round(t, 2) for t in elapsed])
+
     def test_actual_scenario_response_updates_cache_without_list(self):
         store = _rules_store_fresh(str(self.directory / "rules.json"))
         with mock.patch.object(api, "_rules_store", return_value=store), mock.patch.object(store, "RULES_ENGINE", 3):
