@@ -7,7 +7,7 @@
 
 ## 1.0.8.6 - Recovery and measurement validity (December 2026, bench candidate)
 
-- **Cloud**. Measure report intervals, pairing lifetime and watchdog checks with a monotonic clock. Preserve the last acknowledged report on transport failures and publish status atomically.
+- **Cloud**. Measure report intervals, pairing lifetime and watchdog checks with a monotonic clock. Preserve the last acknowledged report on transport failures and publish status atomically. Reload the current catalogue before the gateway can request it during reconnection.
 - **Panel**. Resume polling after a lost response. Protect the COM configuration and service state from late reads, avoid duplicate submissions, and distinguish a stopped agent from a working connection.
 - **Measurements**. Confirm Carel availability on a complete poll, flag non-finite readings, and keep the operating state separate from the alarm indication. Read the MP02 alarm reaction where available. Exclude failed DTV, CE and MTD readings from live values and history. Keep energy stale until its own read succeeds.
 - **HomeKit**. Mark a sensor unavailable when it loses all mapped measurement properties. A zero reading remains valid.

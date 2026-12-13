@@ -17,15 +17,17 @@ Home Connect branch of the worker imports its own config parser and file helpers
 The wheelhouse, Python distributions, bundled provider and two SBOMs are unchanged.
 
 Source compatibility addendum, 13 December 2026. The candidate changes
-six files relative to the 4 December inventory. The scan now identifies mixed
+seven files relative to the 4 December inventory. The scan now identifies mixed
 WB and MR modules and imports the standard signal module. Telemetry delays
 retries on an occupied bus. Carel adds a read-only operating state and counts
 complete polls. Non-finite Carel data marks a failed sensor through the
 standard Python math module. DTV and CE mark failed readings. The HomeKit engine signals
 an unavailable sensor when all of its mapped readings are missing. Buttons
 and command targets keep their existing semantics. The engine and registry
-tests include lost readings, recovery and zero values. No native dependency
-or installer changed. The earlier artifact review below remains historical.
+tests include lost readings, recovery and zero values. The client reloads
+the device catalogue before a new Socket.IO peer can request it, then
+checks for edits made during the handshake. The HomeKit installation
+steps and native dependencies are unchanged. The earlier artifact review below remains historical.
 ARMv7 installation, physical pairing and current release admission for this
 candidate have not been established by this source check.
 
@@ -97,7 +99,7 @@ Python dependencies run in their respective admission scopes.
     "wheel_sha256": "fe98363c62de07fa9ac1644432df4981eeefede15d14284b75dd365493b0a4dd"
   },
   "assessment": "OpenSSL upstream range evaluation, independently repeated on 2026-12-04",
-  "builder_inputs_sha256": "fd4fae0207073cb434754f074f0487517c5cc14f9bca04bf57f9c9b1af69c238",
+  "builder_inputs_sha256": "45685daf2bac8f20df8fdbc35d75e748925114435640d621d75aabad8781e720",
   "extra_source_files": {
     "etc/sa02m-homekit/sa02m-homekit.conf": "7ef6ec23074899765c6e9aed2266b87d1d8ad38f7b4782857efe926cd61ba5f2",
     "etc/sudoers.d/sa02m-homeconnect": "d36e8d94a2b1d028592609725679dd248ec91c07c7e6d040249dc52decc0d85f",
@@ -123,7 +125,7 @@ Python dependencies run in their respective admission scopes.
     "pyca_51_0_1": {
       "scripts/06-alice.sh": "40d2ef3edd1cfb09d1a6cde9d401789d74ab11a766cc34265fb1aed00aefde47",
       "scripts/06b-rules.sh": "7a629e70cce22343a83a28d4c1e4518f4838e68522ff488d83abaaf64d244446",
-      "scripts/lib.sh": "bd9756b61df383c64dbdc2656bdc3da2dd3748fdc3b2daf051480005115acdd2"
+      "scripts/lib.sh": "5b919fc10b03db2774f276536fc936188c12ce238637fce705b80d298247161a"
     }
   },
   "invalidate_if": [
@@ -162,7 +164,7 @@ Python dependencies run in their respective admission scopes.
     "rows_sha256": "13d1841850fbe1665496e888d4f8e233bf51bce2bef9835e80f8d54f712c1544"
   },
   "package_files_sha256": "09f4f673b70c7b2c0f0e338497de54eff82182a895a3de1bb24bc2daf16b71c0",
-  "product_files_sha256": "d4bac2a47401f29d3175e6479287350d304840bc5629197fdbe9ea7e93efb9a9",
+  "product_files_sha256": "802f81e004d880f24f4664d9740c2a7013a4afc0f3d64e962106e581151e262f",
   "records": [],
   "schema": 2,
   "scope": "Exact optional HomeKit ARM payload and verified absent factory module on target 136",

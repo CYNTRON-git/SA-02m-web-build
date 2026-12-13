@@ -27,9 +27,11 @@ from urllib.parse import urlencode
 
 SA = Path(__file__).resolve().parents[2]
 CLOUD = Path(os.environ["CLOUD_RPC_CLOUD_ROOT"]).resolve()
-for path in (SA / "opt/sa02m-alice", SA / "opt/sa02m-alice/tests",
+# The client harness imports tests.fake_paho. Give its package priority
+# over the other projects' independent tests directories.
+for path in (SA / "opt/sa02m-alice/tests",
              SA / "opt/sa02m-rules", CLOUD / "alice-gateway",
-             CLOUD / "alice-gateway/tests"):
+             CLOUD / "alice-gateway/tests", SA / "opt/sa02m-alice"):
     sys.path.insert(0, str(path))
 
 import test_cloud_delete_events as delete_fixture
@@ -181,6 +183,91 @@ class Peer:
 
     def close(self):
         self.socket.disconnect()
+
+
+class AutomaticRecovery(unittest.TestCase):
+    def test_client_run_recovers_from_gateway_disconnect(self):
+        """Leave the board retry loop, timers, Socket.IO and hub unmodified.
+        Only MQTT hardware, the local identity issuer and reverse proxy are
+        supplied by the fixture. No test call reconnects the board.
+        """
+        from test_mqtt_reconnect_run import _RunHarness, client_main, fake_paho_modules
+
+        board = _RunHarness()
+        board.PROFILE = C.PROFILE_CLOUD
+        self.addCleanup(board.doCleanups)
+        board.setUp()
+        gateway = Gateway(Path(board.tmp.name) / "hub")
+        self.addCleanup(gateway.close)
+        key = "cloud:" + DEV
+        original_headers = AliceSocketIO._build_headers
+        original_connect = AliceSocketIO.connect
+        original_list = SioHandlers._on_list
+        listed = threading.Event()
+
+        def on_list(handler, request_id):
+            original_list(handler, request_id)
+            listed.set()
+
+        def connect(sio):
+            # Force the legal order where the worker has sent the first
+            # reply before the board's main loop resumes after the handshake.
+            listed.clear()
+            original_connect(sio)
+            if not listed.wait(3):
+                raise TimeoutError("no initial list request")
+
+        def route(sio, token=""):
+            return {**original_headers(sio, token), "X-Control-Entry": "cloud"}
+        def sid():
+            return gateway.read(lambda: gateway.hub._sn_to_sid.get(key))
+        def ready():
+            try:
+                status = board.status()
+            except (FileNotFoundError, ValueError):
+                return False
+            return status.get("state") == C.STATE_CONNECTED and status.get("mqtt_connected")
+        def catalogue(expected):
+            # No forced refresh. A pre-disconnect cache cannot satisfy the
+            # assertion because each offline edit replaces the device ID.
+            def delivered():
+                devices = gateway.read(lambda: gateway.hub.cache.snapshot(key, True)["catalog"])
+                return {row["id"] for row in devices} == {expected}
+            wait_for(delivered, "new session did not refresh the catalogue", 8)
+
+        target = ("http://127.0.0.1:" + str(gateway.port), "controller/socket.io", False, None)
+        delays = []
+        with mock.patch.dict(sys.modules, fake_paho_modules()), \
+                mock.patch.object(client_main, "_cloud_token_provider",
+                                  return_value=lambda: mint(sub=DEV)), \
+                mock.patch.object(AliceSocketIO, "_connect_target", return_value=target), \
+                mock.patch.object(AliceSocketIO, "_build_headers", route), \
+                mock.patch.object(AliceSocketIO, "connect", connect), \
+                mock.patch.object(SioHandlers, "_on_list", on_list), \
+                concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            running = pool.submit(client_main.run, C.PROFILE_CLOUD)
+            try:
+                wait_for(lambda: sid() and ready(), "client did not become ready", 12)
+                catalogue("sw1")
+                for new_id in ("sw2", "sw3"):
+                    old = sid()
+                    start = time.monotonic()
+                    asyncio.run_coroutine_threadsafe(
+                        gateway.hub.sio.disconnect(old), gateway.loop).result(timeout=5)
+                    wait_for(lambda: board.status()["state"] == C.STATE_OFFLINE,
+                             "client did not report the disconnect", 4)
+                    updated = config_store.load_devices()
+                    updated["devices"][0]["id"] = new_id
+                    config_store.save_devices(updated)
+                    wait_for(lambda: sid() not in (None, old) and ready(),
+                             "automatic reconnect did not restore both channels", 25)
+                    catalogue(new_id)
+                    delays.append(round(time.monotonic() - start, 3))
+                self.assertFalse(running.done())
+            finally:
+                client_main._stop.set()
+                self.assertEqual(running.result(timeout=8), 0)
+        print("automatic reconnect through catalogue readback (s)", delays)
 
 
 class Composition(unittest.TestCase):

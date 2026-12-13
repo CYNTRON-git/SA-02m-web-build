@@ -700,11 +700,9 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
                 profile=profile,
                 token_provider=_cloud_token_provider(http) if cloud else None,
             )
-            sio.connect()
-            # Re-arm the watcher and re-read the document BEFORE subscribing,
-            # so the subscribed set matches the file that was just
-            # fingerprinted. An edit made while we were reconnecting is picked
-            # up here rather than being lost.
+            # The server can request Discovery on the Socket.IO worker
+            # before connect() returns. Give that first request the current
+            # document, including edits made during backoff.
             watcher.arm()
             if rules_watcher is not None:
                 rules_watcher.arm()
@@ -714,6 +712,16 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
                 # Keep the last good document — a corrupt file must not kill
                 # the connect path, but it must not pass silently either.
                 log.error("device document reload at connect failed: %s", exc)
+            sio.connect()
+            # A handshake can last several seconds. Recheck both fingerprints
+            # before selecting the MQTT topics, including any concurrent edit.
+            doc_changed = watcher.changed()
+            scenes_changed = rules_watcher is not None and rules_watcher.changed()
+            if doc_changed or scenes_changed:
+                try:
+                    registry.reload()
+                except Exception as exc:
+                    log.error("device document reload after handshake failed: %s", exc)
             # Through the link, not a bare subscribe loop: the link records
             # that this pass ran and whether it ran inside a live session, so
             # a broker that dropped the socket before its first CONNACK gets

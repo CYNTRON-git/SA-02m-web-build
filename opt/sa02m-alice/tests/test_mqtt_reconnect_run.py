@@ -283,6 +283,37 @@ class _RunHarness(unittest.TestCase):
 
 
 class TestResubscribeThroughRun(_RunHarness):
+    def test_immediate_list_after_disconnect_reads_the_new_catalogue(self):
+        original_connect = _LiveSio.connect
+
+        def initial_request(sio):
+            original_connect(sio)
+            sio.fire(C.EVT_DEVICES_LIST, {"request_id": "first"})
+            if len(_LiveSio.instances) == 2:
+                # A second edit while the handshake is returning must also
+                # be visible by the time normal polling starts.
+                change_id("sw3")
+
+        def change_id(new_id):
+            doc = config_store.load_devices()
+            doc["devices"][0]["id"] = new_id
+            config_store.save_devices(doc)
+
+        def tick(n, _clock):
+            if n == 2:
+                self.sio().connected = False
+                change_id("sw2")
+            elif n >= 3:
+                self.sio().fire(C.EVT_DEVICES_LIST, {"request_id": "after"})
+                client_main._stop.set()
+
+        with mock.patch.object(_LiveSio, "connect", initial_request):
+            self.assertEqual(self.run_client(tick), 0)
+        self.assertEqual(len(_LiveSio.instances), 2)
+        ids = [[d["id"] for d in msg["payload"]["devices"]]
+               for sio in _LiveSio.instances for msg in sio.responses]
+        self.assertEqual(ids, [["sw1"], ["sw2"], ["sw3"]])
+
     def test_a_delayed_retained_delivery_never_supplies_a_live_observation(self):
         offers = []
         counts = []

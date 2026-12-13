@@ -834,6 +834,18 @@ in place, without restarting it and without dropping the Socket.IO session:
   instead of being lost. Validating: `tests/test_devices_lock.py` (the real
   contention case needs Linux; it skips loudly elsewhere).
 
+### Gateway reconnect (1.0.8.6)
+
+For both profiles, re-arm document tracking and reload the catalogue before
+the Socket.IO handshake. The gateway may request its device list before
+the connection call returns. An edit made while disconnected must be visible
+in that first response. Before MQTT subscription, check the watched files
+again to account for edits made during the handshake. Preserve the previous
+valid document if a read fails. The deterministic client test is in
+`tests/test_mqtt_reconnect_run.py`. The cross-repository test in
+`scripts/dev/test-cloud-rpc-composition.py` disconnects the running client
+twice and requires a new device ID in each automatically refreshed catalogue.
+
 ### Broker reconnect (1.0.6.66)
 
 A restart of the local broker — whenever it lands, including before the
