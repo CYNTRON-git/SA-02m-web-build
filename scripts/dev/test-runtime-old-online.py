@@ -37,9 +37,11 @@ class HistoricalApply(unittest.TestCase):
         start=raw.index(b'\ncase "$CMD" in\n    apply) cmd_apply')
         self.functions.write_bytes(raw[:start])
         self.stage=self.temp/'state'
-        result,manifest=delivery.online(self.stage,raw.decode(),self.data.overlay)
+        self.version = self.data.pack.read_version()
+        result,manifest=delivery.online(self.stage,raw.decode(),self.data.overlay,target_version=self.version)
         self.assertEqual(result.returncode,0,result.stderr)
         self.manifest=json.loads(manifest.read_bytes())
+        self.assertEqual(self.manifest['version'], self.version)
         self.items=self.manifest['deploy']
         dirs=set()
         for item in self.items:
@@ -147,6 +149,16 @@ class HistoricalApply(unittest.TestCase):
 
 
     def test_successful_historical_reexec_through_health_and_commit(self):
+        self.check_historical_health()
+
+    def test_historical_reexec_rolls_back_on_stale_release_label(self):
+        # Reproduce the incorrect transaction label without changing any
+        # payload bytes, the updater floor or the historical runner.
+        manifest = self.stage/'staging/fixture/meta/manifest.json'
+        manifest.write_text(json.dumps({**self.manifest, 'version': '1.0.8.3'}))
+        self.check_historical_health(wrong_label=True)
+
+    def check_historical_health(self, *, wrong_label=False):
         # PID1, the old apply/health implementation, loopback HTTP, ownership
         # locks and product files are real. Model just the external web daemons
         # and API processes of a commissioned board in this empty container.
@@ -202,10 +214,20 @@ class HistoricalApply(unittest.TestCase):
         journal.write_text(json.dumps(dict(id='fixture',stage='applying',source='github',port_services=port_services)))
         result = self.run_old('self_reexec_before_deploy')
         log = (actual/'update.log').read_text()
+        if wrong_label:
+            self.assertNotEqual(result.returncode, 0, log[-4000:])
+            state = json.loads(journal.read_bytes())
+            self.assertEqual((state['stage'], state['error_code']), ('rolled_back', 'E_HEALTH'))
+            self.assertIn(f"version_file={self.version} want=1.0.8.3", log)
+            self.assertFalse((actual/'state/deployed_version').exists())
+            self.assertFalse(Path('/var/www/network_config/VERSION').exists())
+            return
         self.assertEqual(result.returncode,0,log[-4000:]+result.stderr)
         self.assertEqual(json.loads(journal.read_bytes())['stage'],'done')
         self.assertEqual((actual/'runner/fixture/runner').read_bytes(),self.old.read_bytes())
-        self.assertEqual((actual/'state/deployed_version').read_text().strip(),'1.0.8.3')
+        self.assertEqual((actual/'state/deployed_version').read_text().strip(),self.version)
+        self.assertEqual(Path('/var/www/network_config/VERSION').read_bytes(),
+                         (ROOT/'www/network_config/VERSION').read_bytes())
         self.assertEqual((self.temp/'checked').read_bytes(),b'checked')
         self.assertIn('update applied successfully',log)
         self.assertFalse(Path('/var/lib/sa02m-python-activation/current.json').exists())

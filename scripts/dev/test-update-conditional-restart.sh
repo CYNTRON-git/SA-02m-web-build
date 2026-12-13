@@ -652,6 +652,23 @@ JSON
     run7 health_check ""
     [ "$run_rc" -eq 0 ] && ok "7 keys absent by design (no http_url / version_file, empty units_active) → gate passes, as before" \
                         || bad "7 a health block with nothing configured FAILED the gate (rc=$run_rc, reason='$(cat "$REASON_F")')"
+    # The overlay promised this file. Losing it after deployment cannot
+    # turn a mandatory version comparison into an optional probe.
+    cat > "$STAGE/meta/manifest.json" <<JSON
+{"version":"9.9.9.9","deploy":[{"src":"www/network_config/VERSION","dst":"$TW/release-version"}],
+ "services":{"health":{"version_file":"$TW/release-version"}}}
+JSON
+    run7 health_check ""
+    [ "$run_rc" -ne 0 ] && reason_has 'missing deployed version' \
+        && ok "7 missing deployed VERSION fails the health check" \
+        || bad "7 missing deployed VERSION accepted or no reason given (rc=$run_rc)"
+    printf '9.9.9.8\n' > "$T/release-version"
+    run7 health_check ""
+    [ "$run_rc" -ne 0 ] && reason_has 'version_file=9.9.9.8 want=9.9.9.9' \
+        && ok "7 wrong deployed VERSION fails the health check" || bad "7 wrong version passed"
+    printf '9.9.9.9\n' > "$T/release-version"
+    run7 health_check ""
+    [ "$run_rc" -eq 0 ] && ok "7 matching deployed VERSION passes" || bad "7 matching version rejected"
     # …and the same through the whole composition, as cmd_apply runs it.
     write_manifest with; : > "$STAGE/journal.jsonl"
     run7 restart_services_and_health units_active

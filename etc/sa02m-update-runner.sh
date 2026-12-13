@@ -2648,11 +2648,13 @@ health_check() {
     # green. Now a dead read FAILS the gate; a key ABSENT by design (http_url
     # "", no units_active) still skips — .get() defaults, not the exit status,
     # carry that (gate: update-conditional-restart run 7). Line layout:
-    # http_url, version_file, version, then one required unit per line.
+    # http_url, version_file, version, deployed flag, then required units.
     facts=$(python3 -c 'import json,sys
 m=json.load(open(sys.argv[1],encoding="utf-8"))
 h=m.get("services",{}).get("health",{})
-vals=[h.get("http_url",""),h.get("version_file","/var/www/network_config/VERSION"),m.get("version","")]
+vf=h.get("version_file","/var/www/network_config/VERSION")
+deployed=bool(vf) and any(item.get("dst")==vf for item in m.get("deploy",[]))
+vals=[h.get("http_url",""),vf,m.get("version",""),int(deployed)]
 vals+=list(h.get("units_active",[]))
 for v in vals:
     v=str(v)
@@ -2669,7 +2671,7 @@ for v in vals:
     version_file=${_hf[1]:-}
     version_want=${_hf[2]:-}
 
-    for u in "${_hf[@]:3}"; do
+    for u in "${_hf[@]:4}"; do
         [ -n "$u" ] || continue
         if ! unit_settled "$u"; then
             # An operator-disabled required unit is NOT a health failure: the
@@ -2736,6 +2738,13 @@ for v in vals:
                 return 1
             fi
         fi
+    fi
+    # A partial overlay can omit VERSION, but a file included in this
+    # transaction must still be present when we commit the deployment.
+    if [ "${_hf[3]:-0}" = 1 ] && [ ! -f "$version_file" ]; then
+        HEALTH_FAIL_REASON="missing deployed version: $version_file"
+        log "health: $HEALTH_FAIL_REASON"
+        return 1
     fi
     if [ -f "$version_file" ]; then
         local got
