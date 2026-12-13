@@ -244,8 +244,8 @@
     "sha256": "b9c755d6569d4b13ae6e8b845c21b76adfb4cfdcd2228da7db21d9e94af52ea2"
   },
   "opt/sa02m-modbus-mqtt/bridge_carel.py": {
-    "bytes": 31015,
-    "sha256": "6c1a2db25d65a25da547081979f22ef18166fbe1d5301f63cb380c6c01784ffe"
+    "bytes": 31082,
+    "sha256": "307328062e98ab9a7c57f137bbe1d167b9eca8253b2f560acfd185ffbf0babc0"
   },
   "opt/sa02m-modbus-mqtt/bridge_device.py": {
     "bytes": 31038,

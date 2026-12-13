@@ -945,6 +945,21 @@ class TestFailureHandling(unittest.TestCase):
         pub.pub_control.assert_not_called()
         pub.device_online.assert_called_once_with(p.device_id, False)
 
+    def test_nonfinite_uaria_float_marks_only_that_sensor_until_recovery(self):
+        for word in (0x7fc0, 0x7f80, 0xff80):
+            with self.subTest(word=word):
+                p, pub, ser = _poller("uaria", uaria_bank(), poll_s=0)
+                ser.regs["i", 2], ser.regs["i", 3] = word, 0
+                p.poll_io()
+                self.assertNotIn("supply_temp", _published(pub))
+                self.assertEqual(_errors(pub)["supply_temp"], "r")
+                self.assertIn("return_water_temp", _published(pub))
+                self.assertTrue(p._online)
+                ser.regs["i", 2] = 0
+                p.poll_io()
+                self.assertEqual(float(_published(pub)["supply_temp"]), 0)
+                self.assertEqual(_errors(pub)["supply_temp"], "")
+
     def test_a_read_failure_publishes_nothing(self):
         p, pub, ser = _poller("crst", crst_bank())
 

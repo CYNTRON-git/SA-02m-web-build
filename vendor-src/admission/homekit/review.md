@@ -20,7 +20,8 @@ Source compatibility addendum, 13 December 2026. The candidate changes
 six files relative to the 4 December inventory. The scan now identifies mixed
 WB and MR modules and imports the standard signal module. Telemetry delays
 retries on an occupied bus. Carel adds a read-only operating state and counts
-complete polls. DTV and CE mark failed readings. The HomeKit engine signals
+complete polls. Non-finite Carel data marks a failed sensor through the
+standard Python math module. DTV and CE mark failed readings. The HomeKit engine signals
 an unavailable sensor when all of its mapped readings are missing. Buttons
 and command targets keep their existing semantics. The engine and registry
 tests include lost readings, recovery and zero values. No native dependency
@@ -90,7 +91,7 @@ Python dependencies run in their respective admission scopes.
     "wheel_sha256": "fe98363c62de07fa9ac1644432df4981eeefede15d14284b75dd365493b0a4dd"
   },
   "assessment": "OpenSSL upstream range evaluation, independently repeated on 2026-12-04",
-  "builder_inputs_sha256": "1969d76e54f792cc79ea651beb5cc2baa9c996c83e7c4eeded5a6f24b11d8a40",
+  "builder_inputs_sha256": "fd4fae0207073cb434754f074f0487517c5cc14f9bca04bf57f9c9b1af69c238",
   "extra_source_files": {
     "etc/sa02m-homekit/sa02m-homekit.conf": "7ef6ec23074899765c6e9aed2266b87d1d8ad38f7b4782857efe926cd61ba5f2",
     "etc/sudoers.d/sa02m-homeconnect": "d36e8d94a2b1d028592609725679dd248ec91c07c7e6d040249dc52decc0d85f",
@@ -155,7 +156,7 @@ Python dependencies run in their respective admission scopes.
     "rows_sha256": "13d1841850fbe1665496e888d4f8e233bf51bce2bef9835e80f8d54f712c1544"
   },
   "package_files_sha256": "09f4f673b70c7b2c0f0e338497de54eff82182a895a3de1bb24bc2daf16b71c0",
-  "product_files_sha256": "00d5a81db1901bcf8a3cc42ad6e1607b328995c3efcf088e81c59f54a032246a",
+  "product_files_sha256": "d4bac2a47401f29d3175e6479287350d304840bc5629197fdbe9ea7e93efb9a9",
   "records": [],
   "schema": 2,
   "scope": "Exact optional HomeKit ARM payload and verified absent factory module on target 136",

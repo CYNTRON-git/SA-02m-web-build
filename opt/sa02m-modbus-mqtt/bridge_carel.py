@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from bridge_serial import ScanHold
 
+import math
 import os
 import sys
 import threading
@@ -683,7 +684,8 @@ def _s16(raw: int) -> int:
 def _num(value) -> str | None:
     if value is None:
         return None
-    return str(round(float(value), 2))
+    number = float(value)
+    return str(round(number, 2)) if math.isfinite(number) else None
 
 
 def _int_str(value) -> str | None:
