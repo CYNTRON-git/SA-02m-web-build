@@ -225,6 +225,32 @@ try {
       await page.locator('#dev-grid').screenshot({path: process.env.PRESENCE_SCREEN_DIR + '/devices.png'});
     }
   }
+  // Cached numbers survive on the wire during a partial failure. Only the
+  // affected fields should go blank. A fresh 0 is a valid recovery.
+  for (const failed of [true, false]) {
+    snapshot = {ok: true, mtd: [{kind: 'mtd', id: 'mtdx62-mb-COM3-20', age_s: 0, ok: true,
+      presence: failed ? 1 : 0, illuminance_lux: 33, target_distance_m: failed ? 2 : 0,
+      invalid_metrics: failed ? ['presence', 'target_distance_m'] : []}]};
+    for (const kind of ['ce', 'spodes']) {
+      snapshot[kind] = [{kind, id: kind + '-one', ok: true, age_s: 0,
+        voltage: {a: 230, b: failed ? 260 : 0}, current: {b: 1, c: failed ? 2 : 0},
+        invalid_metrics: failed ? ['voltage_b', 'current_c'] : []}];
+    }
+    await tick();
+    cards = await waitCards(page, c => c.length === 3 && allPill(c, 'online'));
+    check(cards.length === 3 && allPill(cards, 'online'), 'partial input does not drop module', fmt(cards));
+    for (const [kind, keys, want] of [
+      ['mtd', ['presence', 'dist', 'lux'], [failed ? '—' : 'Нет', failed ? '—' : '0.00', '33.0']],
+      ...['ce', 'spodes'].map(kind => [kind, ['ub', 'ic', 'ua', 'ib'],
+        [failed ? '—' : '0.0', failed ? '—' : '0.000', '230.0', '1.000']]),
+    ]) {
+      const actual = await page.evaluate(({kind, keys}) => {
+        const card = document.querySelector('#dev-grid .dev-card[data-kind="' + kind + '"]');
+        return keys.map(key => card?.querySelector('[data-f="' + key + '"]')?.textContent);
+      }, {kind, keys});
+      check(fmt(actual) === fmt(want), kind + (failed ? ' failed reading' : ' zero recovery'), fmt(actual));
+    }
+  }
   snapshot = {ok: true};
   for (const kind of ['dtv', 'mr', 'ce', 'spodes', 'carel', 'mtd']) {
     snapshot[kind] = [{kind, id: kind + '-one', ok: false, age_s: 30}];

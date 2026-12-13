@@ -16,6 +16,7 @@ function cloudBadge(text, kind) {
 
 function cloudRelativeTime(ts) {
   const diff = Math.floor(Date.now() / 1000) - ts;
+  if (!Number.isFinite(diff) || diff < 0) return '—';
   if (diff < 60) return diff + ' ' + uiT('сек. назад');
   if (diff < 3600) return Math.floor(diff / 60) + ' ' + uiT('мин. назад');
   return Math.floor(diff / 3600) + ' ' + uiT('ч. назад');
@@ -340,7 +341,7 @@ function cloudRenderStatus(d) {
   const stateEntry = CLOUD_STATE_MAP[d.state] || ['Неизвестно', 'unk'];
   if (!svcActive && svcDisabled) {
     cloudSetBadgeEl($('cloud-conn-state'), 'Отключен', 'unk');
-  } else if (live && d.heartbeat_ok === false) {
+  } else if (d.state === CLOUD_LIVE_STATE && (!svcActive || d.heartbeat_ok === false)) {
     cloudSetBadgeEl($('cloud-conn-state'), 'Нет связи с облаком', 'err');
   } else {
     cloudSetBadgeEl($('cloud-conn-state'), stateEntry[0], stateEntry[1]);

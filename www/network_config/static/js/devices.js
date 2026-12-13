@@ -1543,14 +1543,15 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.5";
       return;
     }
     if (d.kind === "mtd" || card.dataset.kind === "mtd") {
+      const failed = Array.isArray(d.invalid_metrics) ? d.invalid_metrics : [];
       const present = Number(d.presence);
       setField(
         card,
         "presence",
-        d.presence == null || Number.isNaN(present) ? "—" : present > 0 ? tl("Есть") : tl("Нет")
+        failed.includes("presence") || d.presence == null || Number.isNaN(present) ? "—" : present > 0 ? tl("Есть") : tl("Нет")
       );
-      setField(card, "lux", fmt(d.illuminance_lux, 1));
-      setField(card, "dist", fmt(d.target_distance_m, 2));
+      setField(card, "lux", failed.includes("illuminance_lux") ? "—" : fmt(d.illuminance_lux, 1));
+      setField(card, "dist", failed.includes("target_distance_m") ? "—" : fmt(d.target_distance_m, 2));
       const sets = [
         ["range", d.detection_distance_m, 2],
         ["shield", d.detection_shielding_m, 2],
@@ -1593,12 +1594,11 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.5";
       const u = d.voltage || {};
       const i = d.current || {};
       const p = d.power_w || {};
-      setField(card, "ua", fmt(u.a, 1));
-      setField(card, "ub", fmt(u.b, 1));
-      setField(card, "uc", fmt(u.c, 1));
-      setField(card, "ia", fmt(i.a, 3));
-      setField(card, "ib", fmt(i.b, 3));
-      setField(card, "ic", fmt(i.c, 3));
+      const failed = Array.isArray(d.invalid_metrics) ? d.invalid_metrics : [];
+      for (const phase of ["a", "b", "c"]) {
+        setField(card, "u" + phase, failed.includes("voltage_" + phase) ? "—" : fmt(u[phase], 1));
+        setField(card, "i" + phase, failed.includes("current_" + phase) ? "—" : fmt(i[phase], 3));
+      }
       setField(card, "p", fmt(p.total, 0));
       setField(card, "f", fmt(d.frequency_hz, 2));
       setField(card, "e", fmt(d.energy_kwh_import, 1));

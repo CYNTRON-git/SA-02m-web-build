@@ -216,6 +216,24 @@ for(const [lang,offline,online] of [['ru','Нет связи с облаком',
   });
 }
 
+test('stopped cloud service never inherits a connected badge or negative age',async t=>{
+  const {page,handlers}=await openPanel(t);
+  let service='active';
+  handlers['GET cloud.cgi']=res=>res.end(JSON.stringify({...healthy['cloud.cgi'],
+    state:'active',service_enabled:'enabled',service_active:service,
+    heartbeat_ok:true,last_heartbeat:Math.floor(Date.now()/1000)+3600}));
+  await page.evaluate(()=>systemSelectSub('cloud'));
+  const badge=page.locator('#cloud-conn-state .badge-ok');
+  await badge.waitFor();
+  const states=[];
+  for(const state of ['failed','inactive','unknown','active']){
+    service=state;
+    await page.evaluate(()=>cloudRecheck());
+    states.push([await badge.count(),await page.locator('#cloud-last-ts').textContent()]);
+  }
+  assert.deepEqual(states,[[0,'—'],[0,'—'],[0,'—'],[1,'—']]);
+});
+
 test('tab and section navigation under repeated theme, viewport, language and board changes',async t=>{
   const {page}=await openPanel(t);
   const checks=await page.evaluate(async()=>{
