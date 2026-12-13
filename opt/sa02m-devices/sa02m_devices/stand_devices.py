@@ -495,6 +495,18 @@ def _build_dtv(raw: dict[str, Any] | None, *, fallback_id: str = "") -> dict[str
 # every hour of a small load (≈32 W ≈ 0.03 kWh/h read as 0 at one decimal).
 # Mercury (СПОДЭС) cards reuse `_build_ce`, so they share it.
 CE_ENERGY_DECIMALS = 3
+_CE_PHASE_KEYS = tuple(f"{metric}_{phase}" for metric in ("voltage", "current") for phase in "abc")
+
+
+def ce_phase_readings(card: dict[str, Any], metric: str) -> dict[str, Any]:
+    """Exclude retained values with read errors from both archival and event comparisons."""
+    values = card.get(metric)
+    if not isinstance(values, dict):
+        return {}
+    failed = card.get("invalid_metrics")
+    if not failed:
+        return values
+    return {ph: v for ph, v in values.items() if f"{metric}_{ph}" not in failed}
 
 
 def _energy_kwh(e_wh: float | None, decimals: int) -> float | None:
@@ -517,6 +529,7 @@ def _build_ce(raw: dict[str, Any] | None, *, fallback_id: str = "") -> dict[str,
     ok_flag = bool(raw.get("ok", True)) and bool(controls)
     if age is not None and age > STALE_S:
         ok_flag = False
+    errors = raw.get("errors") if isinstance(raw.get("errors"), dict) else {}
     e_wh = _f(controls.get("energy_active_import"))
     label = device_label("ce", meta.get("addr"), meta.get("port_num"), host=meta.get("host", ""))
     return {
@@ -548,6 +561,7 @@ def _build_ce(raw: dict[str, Any] | None, *, fallback_id: str = "") -> dict[str,
         },
         "frequency_hz": _f(controls.get("frequency")),
         "energy_kwh_import": _energy_kwh(e_wh, CE_ENERGY_DECIMALS),
+        "invalid_metrics": [key for key in _CE_PHASE_KEYS if errors.get(key)],
         "alerts": [],
     }
 

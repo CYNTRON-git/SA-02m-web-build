@@ -15,6 +15,7 @@ from sa02m_devices.history_metrics import (
     carel_plant_code,
 )
 from sa02m_devices.history_store import EVENT_RETENTION_S, RETENTION_S, _connect, log
+from sa02m_devices.stand_devices import ce_phase_readings
 
 
 def _dtv_sensor_col_values(dtv: dict[str, Any]) -> dict[str, float | None]:
@@ -93,8 +94,8 @@ def _insert_dtv(conn: sqlite3.Connection, ts: float, dtv: dict[str, Any]) -> Non
 def _insert_ce(conn: sqlite3.Connection, ts: float, ce: dict[str, Any]) -> bool:
     if ce.get("ok") is False:
         return False
-    volt = ce.get("voltage") if isinstance(ce.get("voltage"), dict) else {}
-    curr = ce.get("current") if isinstance(ce.get("current"), dict) else {}
+    volt = ce_phase_readings(ce, "voltage")
+    curr = ce_phase_readings(ce, "current")
     pwr = ce.get("power_w") if isinstance(ce.get("power_w"), dict) else {}
     if not (ce.get("ok") or volt.get("a") is not None):
         return False
