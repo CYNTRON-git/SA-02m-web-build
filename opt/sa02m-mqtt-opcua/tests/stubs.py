@@ -61,6 +61,7 @@ class _Variable:
     def __init__(self, name, value):
         self.name = name
         self.value = value
+        self.nodeid = object()
         self.writable = False
 
     def set_writable(self):

@@ -29,6 +29,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -165,6 +166,39 @@ class TestMessageHandling(unittest.TestCase):
 
 class TestWriteBack(unittest.TestCase):
     """The daemon's only WRITE path to the physical world."""
+
+    def test_only_accepted_client_changes_publish_in_batch_order(self):
+        g = make_gateway()
+        topic = "/devices/d/controls/s"
+        for suffix, value in (("/meta/type", "switch"), ("/meta/readonly", "0"), ("", "1")):
+            g._on_mqtt_message(None, None, _Msg(topic + suffix, value))
+        node = g._nodes[("d", "s")]
+        ns = types.SimpleNamespace
+
+        def data(value):
+            return ns(Value=ns(Value=value, VariantType="Boolean", is_array=False), StatusCode=None)
+
+        node.get_data_value = lambda: data(node.get_value())
+
+        class Session:
+            def write(self, request):
+                item, = request.NodesToWrite
+                if item.accept:
+                    node.set_value(item.Value.Value.Value)
+                return [ns(is_good=lambda: item.accept)]
+
+        g._server.iserver = ns(session_cls=Session)
+        g._install_writeback()
+        client = g._server.iserver.session_cls()
+        g._on_mqtt_message(None, None, _Msg(topic, "0"))
+        self.assertFalse(g._mqtt.published)
+        writes = [ns(NodeId=node.nodeid, AttributeId=13, Value=data(value), IndexRange=None,
+                     accept=accepted) for value, accepted in
+                  ((True, False), (False, True), (True, True), (True, True), (False, True))]
+        with patch.object(gw, "ua", ns(WriteParameters=ns, AttributeIds=ns(Value=13))):
+            results = client.write(ns(NodesToWrite=writes))
+        self.assertEqual([r.is_good() for r in results], [False, True, True, True, True])
+        self.assertEqual(g._mqtt.published, [(topic + "/on", v, 1, False) for v in ("1", "0")])
 
     def test_write_targets_the_contracted_on_topic(self):
         g = make_gateway()

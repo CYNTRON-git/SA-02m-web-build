@@ -125,7 +125,7 @@ def run(directory, command, report, strict_writes=False):
             report["nodes"] = {name: [node.nodeid.to_string(), node.get_data_type_as_variant_type().name, node.get_value()]
                                for name, node in (("temp", temp), ("switch", switch))}
             assert report["nodes"]["temp"][1] == "Double" and report["nodes"]["switch"][1] == "Boolean"
-            # Wait for the legacy poller to record its initial value.
+            # Verify a quiet baseline after initial node creation.
             wait_for(lambda: "initial nodes)" in (directory / "gateway.log").read_text(errors="replace"))
             time.sleep(1.2)
             try:
@@ -160,6 +160,7 @@ def run(directory, command, report, strict_writes=False):
                 report["telemetry_commands"].append(list(messages.get_nowait()))
             if strict_writes:
                 assert not report["telemetry_commands"], "MQTT telemetry emitted an output command"
+                report["strict_writes"] = True
                 try:
                     switch.set_value("wrong type")
                 except ua.UaStatusCodeError as exc:
@@ -174,7 +175,7 @@ def run(directory, command, report, strict_writes=False):
                     pass  # A provider may reject a client-supplied quality.
                 # Telemetry moved the baseline from True to False. Repeating a
                 # successful external value emits nothing; distinct changes in
-                # one poll interval must each appear in order.
+                # one second must each appear in order.
                 for desired in (True, True, False, True):
                     switch.set_value(desired)
                 for expected in ("1", "0", "1"):
@@ -182,6 +183,11 @@ def run(directory, command, report, strict_writes=False):
                 time.sleep(0.4)
                 assert messages.empty()
                 report["external_commands"] = ["1", "0", "1"]
+                # One UA Write request may target the same point repeatedly.
+                ua_client.set_values([switch] * 4, [False, False, True, True])
+                for expected in ("0", "1"):
+                    assert messages.get(timeout=4) == (f"{BASE}/switch/on", expected, 1, False)
+                report["batch_commands"] = ["0", "1"]
             # One synthetic client occupies the gateway ID briefly. Mosquitto
             # closes the prior TCP session; the gateway must reconnect, replay
             # its subscriptions and expose the next retained measurement.
@@ -198,6 +204,11 @@ def run(directory, command, report, strict_writes=False):
             wait_for(lambda: (directory / "gateway.log").read_text(errors="replace").count("MQTT connected") >= 2)
             publish("temp", "22.0")
             wait_for(lambda: temp.get_value() == 22.0)
+            if strict_writes:
+                wait_for(lambda: switch.get_value() is False)
+                time.sleep(1.2)
+                assert messages.empty(), "retained MQTT replay emitted a command"
+                report["retained_replay_quiet"] = True
             report["mqtt_reconnected"] = True
             status = Path(f"/proc/{gateway.pid}/status").read_text().splitlines()
             report["memory"] = {s.split(":")[0]: s.split(":")[1].strip() for s in status if s.startswith(("VmRSS:", "VmHWM:"))}

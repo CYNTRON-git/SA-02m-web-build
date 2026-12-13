@@ -305,21 +305,6 @@ def _to_ua_value(ctrl_type: str, value_str: str):
     return str(value_str)
 
 
-# ── Write handler for OPC UA → MQTT ───────────────────────────────────────────
-class ControlWriteHandler:
-    """Called when OPC UA client writes to a node."""
-    def __init__(self, gateway: "OpcuaGateway", device_id: str, ctrl_name: str):
-        self._gw = gateway
-        self._device_id = device_id
-        self._ctrl_name = ctrl_name
-
-    def datachange_notification(self, node, val, data):
-        pass
-
-    def event_notification(self, event):
-        pass
-
-
 # ── OPC UA + MQTT gateway ──────────────────────────────────────────────────────
 class OpcuaGateway:
     def __init__(self, cfg: dict):
@@ -346,6 +331,10 @@ class OpcuaGateway:
         self._nodes: dict[tuple, object] = {}      # key → opcua Variable node
         self._device_objs: dict[str, object] = {}  # device_id → opcua Object node
         self._lock = threading.Lock()
+        # Serialize MQTT projection with client compare/write. Do not hold
+        # this lock while Paho publishes back to its own network thread.
+        self._node_lock = threading.RLock()
+        self._points = {}  # OPC UA NodeId → (device_id, ctrl_name)
         self._stop = threading.Event()
         self._ns_idx = 0
 
@@ -445,6 +434,10 @@ class OpcuaGateway:
         return self._device_objs[dev_id]
 
     def _add_node(self, key: tuple) -> None:
+        with self._node_lock:
+            self._create_node(key)
+
+    def _create_node(self, key: tuple) -> None:
         with self._lock:
             info = self._controls.get(key)
         if info is None or key in self._nodes:
@@ -459,6 +452,7 @@ class OpcuaGateway:
             var = dev_obj.add_variable(self._ns_idx, node_name, init_val)
             if not info.readonly:
                 var.set_writable()
+            self._points[var.nodeid] = key
             self._nodes[key] = var
             if self._debug:
                 log.debug("Created OPC UA node: %s/%s", info.device_id, info.ctrl_name)
@@ -466,51 +460,58 @@ class OpcuaGateway:
             log.warning("add_node %s: %s", key, e)
 
     def _update_node(self, key: tuple, value_str: str) -> None:
-        node = self._nodes.get(key)
-        if node is None:
-            # Node doesn't exist yet — create it first
-            self._add_node(key)
+        with self._node_lock:
+            if key not in self._nodes:
+                self._create_node(key)
             node = self._nodes.get(key)
             if node is None:
                 return
-        with self._lock:
-            info = self._controls.get(key)
-        if info is None:
-            return
-        try:
-            ua_val = _to_ua_value(info.ctrl_type, value_str)
-            node.set_value(ua_val)
-        except Exception as e:
-            log.debug("set_value %s: %s", key, e)
-
-    # ── Polling writable nodes for OPC UA→MQTT write-back ─────────────────────
-    def _writeback_poller(self) -> None:
-        """Periodically check writable nodes for value changes (OPC UA client wrote)."""
-        known_values: dict[tuple, object] = {}
-        while not self._stop.is_set():
             with self._lock:
-                writable_keys = [
-                    k for k, info in self._controls.items()
-                    if not info.readonly and k in self._nodes
-                ]
-            for key in writable_keys:
-                node = self._nodes.get(key)
-                if node is None:
-                    continue
-                try:
-                    current = node.get_value()
-                    prev = known_values.get(key)
-                    if prev is not None and current != prev:
-                        with self._lock:
-                            info = self._controls.get(key)
-                        if info:
-                            val_str = "1" if current is True else \
-                                      "0" if current is False else str(current)
-                            self._mqtt_write(info.device_id, info.ctrl_name, val_str)
-                    known_values[key] = current
-                except Exception:
-                    pass
-            self._stop.wait(1.0)
+                ctrl_type = self._controls[key].ctrl_type
+            try:
+                node.set_value(_to_ua_value(ctrl_type, value_str))
+            except Exception as e:
+                log.debug("set_value %s: %s", key, e)
+
+    def _install_writeback(self) -> None:
+        # python-opcua 0.98.13 already created its internal session. Only
+        # subsequently connected clients use this instance's session factory.
+        # Node.set_value from MQTT therefore never enters the command path.
+        server = self._server.iserver
+        gateway = self
+
+        class ClientSession(server.session_cls):
+            def write(self, params):
+                submit = super().write
+                return [gateway._client_write(item, submit) for item in params.NodesToWrite]
+
+        server.session_cls = ClientSession
+
+    def _client_write(self, item, write):
+        # Delegate every accepted item to the original session, in order.
+        # A batch may write the same point several times.
+        request = ua.WriteParameters()
+        request.NodesToWrite = [item]
+        with self._node_lock:
+            key = self._points.get(item.NodeId)
+            if key is None or item.AttributeId != ua.AttributeIds.Value:
+                return write(request)[0]
+            with self._lock:
+                if self._controls[key].readonly:
+                    return ua.StatusCode(ua.StatusCodes.BadNotWritable)
+            data = item.Value
+            if item.IndexRange or (data.StatusCode is not None and not data.StatusCode.is_good()):
+                return ua.StatusCode(ua.StatusCodes.BadWriteNotSupported)
+            previous = self._nodes[key].get_data_value().Value
+            if (data.Value is None or data.Value.is_array or data.Value.Value is None
+                    or data.Value.VariantType != previous.VariantType):
+                return ua.StatusCode(ua.StatusCodes.BadTypeMismatch)
+            result = write(request)[0]
+            value = data.Value.Value
+        if result.is_good() and value != previous.Value:
+            payload = "1" if value is True else "0" if value is False else str(value)
+            self._mqtt_write(*key, payload)
+        return result
 
     # ── Access control ─────────────────────────────────────────────────────────
     def _apply_access_control(self) -> None:
@@ -526,6 +527,7 @@ class OpcuaGateway:
         # BEFORE anything listens: an allow-list that cannot be enforced must
         # stop the daemon, not become a restriction the operator only believes in.
         self._apply_access_control()
+        self._install_writeback()
 
         # Register namespace
         uri_idx = self._server.register_namespace(OPCUA_NS)
@@ -557,11 +559,6 @@ class OpcuaGateway:
 
         log.info("SA-02m MQTT→OPC UA gateway ready (%d initial nodes)",
                  len(self._nodes))
-
-        # Start write-back poller thread
-        wb_thread = threading.Thread(target=self._writeback_poller,
-                                     daemon=True, name="opcua-writeback")
-        wb_thread.start()
 
         # Systemd watchdog + periodic node creation for new controls
         wdog_us = int(os.environ.get("WATCHDOG_USEC", "0"))

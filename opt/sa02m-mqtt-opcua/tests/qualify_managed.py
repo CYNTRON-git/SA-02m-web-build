@@ -52,8 +52,8 @@ print(json.dumps(dict(executable=sys.executable, prefix=sys.prefix, pins=pins, o
         (output / (label + "-origins.json")).write_bytes(result)
     subprocess.run([new, "-I", "-B", HERE / "managed_transport_fixture.py"], timeout=240, check=True)
     for mode, target in (("legacy", [old, "-I", "-B", HERE.parent / "sa02m-mqtt-opcua.py"]), ("managed", command)):
-        strict = ["--strict-writes"] if mode == "managed" else []
-        subprocess.run([old, "-I", "-B", HERE / "protocol_fixture.py", *strict, output / mode, *target], timeout=240, check=True)
+        subprocess.run([old, "-I", "-B", HERE / "protocol_fixture.py", "--strict-writes",
+                        output / mode, *target], timeout=240, check=True)
     old_nodes = json.loads((output / "legacy/result.json").read_bytes())["nodes"]
     new_nodes = json.loads((output / "managed/result.json").read_bytes())["nodes"]
     if new_nodes != old_nodes:
