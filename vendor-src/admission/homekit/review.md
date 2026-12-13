@@ -29,6 +29,12 @@ or installer changed. The earlier artifact review below remains historical.
 ARMv7 installation, physical pairing and current release admission for this
 candidate have not been established by this source check.
 
+Installer addendum, 13 December 2026. The shared library gains one
+logrotate helper called by the system, flasher and agent installation steps.
+It is not called by the HomeKit, Alice or rules install steps. No interpreter,
+wheel or HomeKit service path changed. The installation profile digest below
+includes this change.
+
 The complete upstream archive contains 313 CNA records. Upstream npm semver
 evaluated all 411 supported ranges. The previous 4.0.3 version matched 16
 advisories. Version 4.1.1 matched zero. The independent historical review
@@ -117,7 +123,7 @@ Python dependencies run in their respective admission scopes.
     "pyca_51_0_1": {
       "scripts/06-alice.sh": "40d2ef3edd1cfb09d1a6cde9d401789d74ab11a766cc34265fb1aed00aefde47",
       "scripts/06b-rules.sh": "7a629e70cce22343a83a28d4c1e4518f4838e68522ff488d83abaaf64d244446",
-      "scripts/lib.sh": "15741e168d7e0f19828feec0d4bfd808c7daad65917eea8126d5f94102710e34"
+      "scripts/lib.sh": "bd9756b61df383c64dbdc2656bdc3da2dd3748fdc3b2daf051480005115acdd2"
     }
   },
   "invalidate_if": [
