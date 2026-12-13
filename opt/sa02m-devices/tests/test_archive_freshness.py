@@ -99,3 +99,80 @@ def test_ce_sparse_series_limits_voltage_and_current_events(tmp_path, gap, expec
     restored = _ce(start + 9 + gap, 260, 5)
     insert_sample(restored, path=db)
     assert [e["kind"] for e in detect_ce_events(restored, path=db)] == expected
+
+
+@pytest.mark.parametrize("phase", ["a", "b", "c"])
+@pytest.mark.parametrize("missing, kind", [
+    ("current", "current_spike"), ("voltage", "voltage_up"),
+])
+def test_ce_recovery_baselines_one_quantity_on_one_phase(tmp_path, phase, missing, kind):
+    db = tmp_path / "hist.db"
+    start = 1_700_020_800
+    phases = ("a", "b", "c")
+
+    def reading(offset, voltage=230, current=1):
+        snap = _ce(start + offset, voltage, current)
+        snap["ce"][0]["voltage"] = dict.fromkeys(phases, voltage)
+        snap["ce"][0]["current"] = dict.fromkeys(phases, current)
+        return snap
+
+    def record(snap):
+        insert_sample(snap, path=db)
+        return [(e["phase"], e["kind"]) for e in detect_ce_events(snap, path=db)]
+
+    for i in range(10):
+        insert_sample(reading(i), path=db)
+    gap = reading(2000)
+    gap["ce"][0][missing][phase] = None
+    assert record(gap) == []
+
+    # Other phases and the other quantity on the affected phase are still valid.
+    expected = [(ph.upper(), event) for ph in phases for event in ("voltage_up", "current_spike")
+                if (ph, event) != (phase, kind)]
+    assert record(reading(2001, 260, 5)) == expected
+
+    # Only the newly baselined channel changes. An exact 5% current rise is insufficient.
+    boundary = reading(2002, 260, 5)
+    if missing == "current":
+        boundary["ce"][0]["current"][phase] = 5.25
+    assert record(boundary) == []
+    next_sample = reading(2003, 260, 5)
+    next_sample["ce"][0][missing][phase] = 6 if missing == "current" else 280
+    assert record(next_sample) == [(phase.upper(), kind)]
+
+
+def test_ce_zero_current_is_a_valid_baseline(tmp_path):
+    db = tmp_path / "hist.db"
+    start = 1_700_020_800
+    for i in range(10):
+        insert_sample(_ce(start + i, 230), path=db)
+    insert_sample(_ce(start + 2000, 230, 0), path=db)
+    restored = _ce(start + 2001, 230, 5)
+    insert_sample(restored, path=db)
+    assert [e["kind"] for e in detect_ce_events(restored, path=db)] == ["current_spike"]
+
+
+@pytest.mark.parametrize("missing", ["current", "voltage"])
+def test_ce_failed_phase_control_keeps_live_value_but_leaves_history_gap(tmp_path, missing):
+    db = tmp_path / "hist.db"
+    start = 1_700_020_800
+    for i in range(10):
+        insert_sample(_ce(start + i, 230), path=db)
+    controls = {"voltage_a": 230, "current_a": 1}
+    key = missing + "_a"
+    controls[key] = 5 if missing == "current" else 260
+    gap = _cache(tmp_path, "ce02m3-COM2-14", controls, ok=True, errors={key: "r"})
+    gap["ts"] = start + 10
+    insert_sample(gap, path=db)
+    assert gap["ce"][0][missing]["a"] == controls[key]
+    assert detect_ce_events(gap, path=db) == []
+    with closing(sqlite3.connect(db)) as conn:
+        row = conn.execute(
+            "SELECT voltage_a, current_a FROM ce_samples WHERE ts=?", (gap["ts"],),
+        ).fetchone()
+    assert row == ((230, None) if missing == "current" else (None, 1))
+    controls[key] = 6 if missing == "current" else 280
+    restored = _cache(tmp_path, "ce02m3-COM2-14", controls, ok=True, errors={})
+    restored["ts"] = start + 11
+    insert_sample(restored, path=db)
+    assert detect_ce_events(restored, path=db) == []

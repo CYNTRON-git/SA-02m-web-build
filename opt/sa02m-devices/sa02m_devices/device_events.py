@@ -16,7 +16,7 @@ from sa02m_devices.device_history_db import (
     carel_plant_code,
     db_path,
 )
-from sa02m_devices.stand_devices import CAREL_PLANT_RU, parse_device_id
+from sa02m_devices.stand_devices import CAREL_PLANT_RU, ce_phase_readings, parse_device_id
 from sa02m_devices.stand_storage_path import (
     emmc_staging_path,
     journaling_for_fstype,
@@ -395,8 +395,8 @@ def _detect_ce(
         meta = parse_device_id(did)
         port_num = meta.get("port_num")
         addr = meta.get("addr")
-        volt = ce.get("voltage") if isinstance(ce.get("voltage"), dict) else {}
-        curr = ce.get("current") if isinstance(ce.get("current"), dict) else {}
+        volt = ce_phase_readings(ce, "voltage")
+        curr = ce_phase_readings(ce, "current")
         prev = _prev_ce_row(conn, did, ts)
         # A long gap cannot establish a sudden change, even against a daily mean.
         # The writer has already stored this reading as the next baseline.
@@ -452,18 +452,18 @@ def _detect_ce(
                 i_now_f = float(i_now) if i_now is not None else None
             except (TypeError, ValueError):
                 i_now_f = None
+            # A missing phase current cannot establish a rise, even with a daily mean.
+            i_prev = prev.get(f"current_{ph}") if prev else None
             i_avg = day_avg.get(ph)
             if (
                 i_now_f is not None
+                and i_prev is not None
+                and i_now_f > i_prev * 1.05
                 and i_avg is not None
                 and i_avg >= current_spike_abs_a()
                 and i_now_f >= current_spike_min_a()
                 and i_now_f >= i_avg * current_spike_ratio()
             ):
-                # доп. условие: рост относительно предыдущего семпла
-                i_prev = prev.get(f"current_{ph}") if prev else None
-                if i_prev is not None and i_now_f <= i_prev * 1.05:
-                    continue
                 kind = "current_spike"
                 msg = (
                     f"Ток фазы {ph_ru} резко вырос выше среднего за день: "
