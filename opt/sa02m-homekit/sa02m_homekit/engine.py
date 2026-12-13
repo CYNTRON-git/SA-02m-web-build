@@ -303,6 +303,15 @@ class Engine:
                     value = P.hap_value(binding, raw)
                 if value is not None:
                     values.append((i, binding.char, value))
+        # The module can still publish uptime while all of this sensor's
+        # channels have read errors. Without a mapped value, HAP would
+        # serve the last reading as current. Buttons and command-only
+        # accessories legitimately have no persistent value.
+        if available and not values and all(
+            b.source_type in (P.PROP_FLOAT, P.PROP_EVENT) and b.rule != P.RULE_BUTTON
+            for service in spec.services for b in service.bindings
+        ):
+            available = False
         return values, available
 
     def _co2_value(self, device_id: str, index: int, binding: P.CharBinding,

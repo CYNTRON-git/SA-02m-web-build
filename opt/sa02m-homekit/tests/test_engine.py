@@ -159,6 +159,33 @@ class ValueTests(EngineCase):
         self.engine.note_mqtt("/devices/mr02m-COM3-10/meta/error", "", False)
         self.assertTrue(self.updates()["relay"][1])
 
+    def test_missing_temperature_marks_sensor_unavailable_despite_module_heartbeat(self):
+        self.engine.note_mqtt(TEMP, "21.5", False)
+        self.assertTrue(self.updates()["room"][1])
+        self.engine.note_mqtt(TEMP + "/meta/error", "r", False)
+        self.engine.note_mqtt("/devices/dtv-COM2-1/controls/uptime_s", "301", False)
+        self.assertEqual(self.updates()["room"], ([], False))
+        self.engine.mark_all_dirty()
+        self.assertNotIn("room", self.updates())
+        self.engine.note_mqtt(TEMP, "0", False)
+        self.engine.note_mqtt(TEMP + "/meta/error", "", False)
+        self.assertEqual(self.updates()["room"], ([(0, "CurrentTemperature", 0.0)], True))
+
+    def test_another_readable_sensor_on_the_same_accessory_preserves_availability(self):
+        humidity = "/devices/dtv-COM2-1/controls/humidity"
+        doc = copy.deepcopy(DOC)
+        room = next(d for d in doc["devices"] if d["id"] == "room")
+        room["properties"].append({"type": "devices.properties.float", "mqtt": humidity,
+                                  "parameters": {"instance": "humidity", "unit": "unit.percent"}})
+        self.registry.reload(doc)
+        self.engine.rebuild()
+        self.engine.note_mqtt(TEMP, "21.5", False)
+        self.engine.note_mqtt(humidity, "54", False)
+        self.engine.note_mqtt(TEMP + "/meta/error", "r", False)
+        self.assertEqual(self.updates()["room"], ([(1, "CurrentRelativeHumidity", 54.0)], True))
+        self.engine.note_mqtt(humidity + "/meta/error", "r", False)
+        self.assertEqual(self.updates()["room"], ([], False))
+
     def test_stale_non_modbus_reading_goes_unavailable_on_the_heartbeat(self):
         self.engine.note_mqtt(BOARD_TEMP, "48.0", False)
         self.assertTrue(self.updates()["cpu"][1])
@@ -330,6 +357,11 @@ class ButtonEngineTests(EngineCase):
             "properties": [{"type": "devices.properties.event", "mqtt": BTN,
                             "parameters": {"instance": "button",
                                            "events": [{"value": e} for e in events]}}]}])
+
+    def test_stateless_button_does_not_need_a_continuous_reading(self):
+        e = self._engine()
+        e.note_mqtt(BTN, "0", False)
+        self.assertEqual(e.take_updates(), [("wall", [], True)])
 
     def test_counters_are_extra_topics(self):
         e = self._engine()

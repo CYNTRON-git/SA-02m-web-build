@@ -192,6 +192,36 @@ class ReadWriteTests(GlueCase):
         self.assertEqual(gone["status"], self.status.SERVICE_COMMUNICATION_FAILURE)
         self.assertNotIn("value", gone)
 
+    def test_only_sensor_channel_lost_and_recovered_on_a_live_module(self):
+        from sa02m_alice.client.device_registry import DeviceRegistry
+        from sa02m_homekit.aid_store import AidStore
+        from sa02m_homekit.engine import Engine
+        from .test_engine import DOC, TEMP
+
+        registry = DeviceRegistry(DOC, profile=C.CATALOGUE_PROFILE)
+        engine = Engine(registry, AidStore(os.path.join(self.dir, "aids.json")), self.fail)
+        engine.rebuild()
+        runner = self.build()
+        room = runner.accessories["room"]
+        iid = self.iid(room, 0, "CurrentTemperature")
+
+        def read():
+            for did, values, available in engine.take_updates():
+                if did == "room":
+                    room.apply(values, available)
+            return self._read(runner.driver, room.aid, iid)
+
+        engine.note_mqtt(TEMP, "21.5", False)
+        self.assertEqual(read()["value"], 21.5)
+        engine.note_mqtt(TEMP + "/meta/error", "r", False)
+        engine.note_mqtt("/devices/dtv-COM2-1/controls/uptime_s", "301", False)
+        unavailable = read()
+        self.assertEqual(unavailable["status"], self.status.SERVICE_COMMUNICATION_FAILURE)
+        self.assertNotIn("value", unavailable)
+        engine.note_mqtt(TEMP, "22.0", False)
+        engine.note_mqtt(TEMP + "/meta/error", "", False)
+        self.assertEqual(read()["value"], 22.0)
+
     def test_a_write_reaches_the_callback(self):
         runner = self.build()
         relay, lamp = runner.accessories["relay"], runner.accessories["lamp"]
