@@ -886,6 +886,65 @@ class TestFamilyResolution(unittest.TestCase):
 
 
 class TestFailureHandling(unittest.TestCase):
+    def test_partial_snapshot_cannot_refresh_or_revive_the_device(self):
+        for family, bank, tail in (("crst", crst_bank, ca.DI_PUMP),
+                                   ("uaria", uaria_bank, 101)):
+            with self.subTest(family=family), mock.patch.object(
+                    bridge_carel.DeviceLiveCache, "set_online") as cache:
+                p, pub, ser = _poller(family, bank(), poll_s=0)
+                p.poll_io()
+                good = ser.read_discrete_inputs
+
+                def fail_last(addr, start, count):
+                    if start == tail:
+                        raise IOError("timeout on last read")
+                    return good(addr, start, count)
+
+                ser.read_discrete_inputs = fail_last
+                pub.pub_control.reset_mock()
+                cache.reset_mock()
+                for n in range(1, 5):
+                    p.poll_io()
+                    self.assertEqual(p._fail_count, n)
+                    self.assertEqual(p.in_backoff(), n >= 3)
+                    self.assertEqual(p._online, n < 3)
+                    self.assertFalse(any(c.args[1] for c in cache.call_args_list))
+                pub.pub_control.assert_not_called()
+                ser.read_discrete_inputs = good
+                p.poll_io()
+                self.assertFalse(p.in_backoff())
+                self.assertEqual(p._fail_count, 0)
+                self.assertIn("operating_state", _published(pub))
+                self.assertEqual([c.args[1] for c in pub.device_online.call_args_list],
+                                 [True, False, True])
+
+    def test_legacy_alarm_fallback_is_one_success_and_scan_hold_is_neutral(self):
+        p, pub, ser = _poller("crst", crst_bank(), poll_s=0, offline_after_fails=1)
+        good = ser.read_input_registers
+
+        def legacy(addr, start, count):
+            if start == 301 and count == 17:
+                raise IOError("unsupported block")
+            return good(addr, start, count)
+
+        ser.read_input_registers = legacy
+        p.poll_io()
+        self.assertIn("alarm", _published(pub))
+        with mock.patch.object(ser, "read_discrete_inputs", side_effect=bridge_carel.ScanHold):
+            with self.assertRaises(bridge_carel.ScanHold):
+                p.poll_io()
+        self.assertEqual(p._fail_count, 0)
+        self.assertEqual(p._classic_ok_count, 1)
+        pub.device_online.assert_called_once_with(p.device_id, True)
+
+    def test_short_alarm_read_is_not_a_clean_uaria_snapshot(self):
+        p, pub, ser = _poller("uaria", uaria_bank(), offline_after_fails=1)
+        good = ser.read_discrete_inputs
+        ser.read_discrete_inputs = lambda a, s, n: good(a, s, n - (s == 101))
+        p.poll_io()
+        pub.pub_control.assert_not_called()
+        pub.device_online.assert_called_once_with(p.device_id, False)
+
     def test_a_read_failure_publishes_nothing(self):
         p, pub, ser = _poller("crst", crst_bank())
 

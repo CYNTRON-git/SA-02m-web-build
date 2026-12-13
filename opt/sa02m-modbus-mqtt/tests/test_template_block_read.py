@@ -293,6 +293,28 @@ class TestLiveDeviceStaysOnline(_Base):
         self.assertFalse([c for c in pub.pub_error.call_args_list
                           if c.args[2] == "r" and c.args[1] in "wab"])
 
+    def test_legacy_mp02_missing_reaction_keeps_reading_alarm_code(self):
+        with mock.patch.dict("os.environ", {
+                "SA02M_WB_TEMPLATES_DIR": str(BRIDGE_DIR / "templates")}):
+            p = bridge_template.TemplatePoller(
+                {"id": DEVICE_ID, "type": "template", "template": "mp02-ahu",
+                 "port": "/dev/COM5", "address": 1}, mock.Mock())
+        fake = FakeSerial(regs={4209: 2}, fail_addrs={4209})
+        for i in range(12):
+            fake.regs[4210] = 30 + i
+            p.pub.reset_mock()
+            self.assertFalse(p.in_backoff())
+            self._pass(p, fake)
+            self.assertTrue(p._online)
+            self.assertEqual(self._values(p.pub)["alarm_code"], str(30 + i))
+            self.assertNotIn("alarm_reaction", self._values(p.pub))
+            p.pub.pub_error.assert_any_call(DEVICE_ID, "alarm_reaction", "r")
+        fake.fail_addrs.clear()
+        p.pub.reset_mock()
+        self._pass(p, fake)
+        self.assertEqual(self._values(p.pub)["alarm_reaction"], "2")
+        p.pub.pub_error.assert_any_call(DEVICE_ID, "alarm_reaction", "")
+
     def test_mp02_with_four_failing_setpoints_matches_the_ungrouped_wire(self):
         # The shipped MP-02 template (25 channels) on firmware that does not
         # serve HR 190..193: four consecutive failures mid-pass, healthy

@@ -180,16 +180,25 @@ class CarelPoller(DevicePoller):
 
     # --- poll -----------------------------------------------------------------
 
+    def _io(self, fn, addr, start, count):
+        """Carel availability belongs to a complete poll, never to a single
+        block (including a write precheck or a legacy alarm probe)."""
+        data = fn(addr, start, count)
+        if len(data) != count:
+            raise IOError(f"short Carel read at {start}: {len(data)}/{count}")
+        return data
+
     def poll_io(self) -> None:
         now = time.monotonic()
         if now - self._t_poll < self._poll_s:
             return
         self._t_poll = now
         t_read = now
-        snap = self._read_snapshot()
-        if snap is None:
+        controls = self._read_snapshot()
+        if controls is None:
             return
-        for cname, value in self._controls_from_snapshot(snap).items():
+        self.mark_ok()
+        for cname, value in controls.items():
             if cname not in self._names:
                 continue
             if value is None:
@@ -201,14 +210,15 @@ class CarelPoller(DevicePoller):
         DeviceLiveCache.flush_file(self.device_id)
 
     def _read_snapshot(self) -> dict | None:
+        """Decode the complete set before acknowledging any of its blocks."""
         try:
-            if self.family == cc.FAMILY_UARIA:
-                return self._read_uaria()
-            return self._read_crst()
+            snap = self._read_uaria() if self.family == cc.FAMILY_UARIA else self._read_crst()
+            return self._controls_from_snapshot(snap)
         except ScanHold:
             raise
-        except Exception as e:
-            self.log_poll_fail("carel poll", e)
+        except Exception as exc:
+            self.mark_fail()
+            self.log_poll_fail("carel poll", exc)
             return None
 
     def _read_crst(self) -> dict:
