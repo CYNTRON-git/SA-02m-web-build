@@ -265,6 +265,12 @@ if not IS_ROOT:
         sys.exit(result.returncode)  # exit-status: bounded sudo/timeout child process status, not an assertion count
 
 
+# Set this after sudo has rebuilt the environment. The package probes below
+# run in child interpreters and must not leave root-owned caches in the
+# caller's checkout or the mutation harness's temporary source tree.
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
+
 def check(cond: bool, good: str, fail: str) -> None:
     (ok if cond else bad)(good if cond else fail)
 
