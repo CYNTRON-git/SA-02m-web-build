@@ -33,7 +33,7 @@ async function openPanel(t) {
       const key = req.method+' '+url.pathname.split('/').pop();
       calls.push(key);
       res.setHeader('Content-Type','application/json');
-      if (handlers[key]) return handlers[key](res,url);
+      if (handlers[key]) return handlers[key](res,url,req);
       res.end(JSON.stringify(healthy[key.slice(4)] || {}));
       return;
     }
@@ -57,7 +57,7 @@ async function openPanel(t) {
   await context.addCookies([{name:'session_token',value:'test',url:origin}]);
   const page = await context.newPage();
   page.on('pageerror',err=>errors.push(err.message));
-  page.setDefaultTimeout(4000);
+  page.setDefaultTimeout(8000);
   await page.goto(origin+'/index.html');
   await page.evaluate(()=>teardownStatusPolling());
   await page.clock.install();
@@ -135,12 +135,14 @@ test('unreadable gateway settings never become editable defaults and recover wit
   await page.evaluate(()=>switchTab('gateway'));
   await until(()=>count('GET gateway_config.cgi')===1,'config requested');
   await page.locator('[data-gateway-sub="COM1"]').click();
-  await page.waitForTimeout(100);
+  await page.locator('#gw-content').filter({hasText:'Настройки шлюза недоступны'}).waitFor();
   assert.equal(await page.locator('#gw-save-btn-COM1:enabled').count(),0,'must not overwrite unknown COM2–COM5');
   delete handlers['GET gateway_config.cgi'];
   await page.clock.fastForward(5100);
   await page.locator('#gw-save-btn-COM1:enabled').waitFor();
   assert.equal(await page.locator('#gw-tcpport-COM1').inputValue(),'1502');
+  assert.equal(await page.locator('#gw-baud-COM1').inputValue(),'19200');
+  assert.equal(await page.locator('#gw-data-COM1').inputValue(),'8');
 });
 
 test('a gateway outage clears live badges without replacing edits, then resumes',async t=>{
@@ -158,6 +160,8 @@ test('a gateway outage clears live badges without replacing edits, then resumes'
   assert.equal(count('GET gateway_status.cgi'),2,'stalled body must not accumulate requests');
   await page.clock.fastForward(5100);
   await page.locator('.gw-port-form-head .badge-unk').waitFor();
+  if (process.env.SA02M_INTEGRATION_SHOTS) await page.locator('.gw-port-panel').screenshot({
+    path:process.env.SA02M_INTEGRATION_SHOTS+'/gateway-stale.png'});
   delete handlers['GET gateway_status.cgi'];
   await page.clock.fastForward(5100);
   await page.locator('.gw-port-form-head .badge-ok').waitFor();
@@ -193,9 +197,17 @@ for(const [lang,offline,online] of [['ru','Нет связи с облаком',
     report={heartbeat_ok:false,last_heartbeat:null};
     await page.clock.fastForward(5100);
     await until(()=>count('GET cloud.cgi')===2,'failed heartbeat received');
-    await page.waitForTimeout(150);
+    await badge.locator('.badge-err').waitFor();
     assert.equal(await badge.innerText(),offline);
     assert.equal(await page.locator('#cloud-row-ts').isVisible(),false);
+    if (process.env.SA02M_INTEGRATION_SHOTS) {
+      for(const [width,theme] of [[390,'light'],[1440,'dark']]) {
+        await page.setViewportSize({width,height:900});
+        await page.evaluate(theme=>document.documentElement.setAttribute('data-theme',theme),theme);
+        await page.locator('#cloud-card').screenshot({
+          path:process.env.SA02M_INTEGRATION_SHOTS+'/heartbeat-'+lang+'-'+theme+'.png'});
+      }
+    }
     report={heartbeat_ok:true,last_heartbeat:Math.floor(Date.now()/1000)};
     await page.clock.fastForward(5100);
     await badge.locator('.badge-ok').waitFor();
@@ -251,3 +263,50 @@ test('tab and section navigation under repeated theme, viewport, language and bo
   }
   assert.equal(total,304);
 });
+
+test('one rejected gateway save cannot taint another port',async t=>{
+  const {page,handlers,count}=await openPanel(t);
+  const submitted=[];
+  handlers['POST gateway_config.cgi']=async (res,url,req)=>{
+    let raw='';
+    for await (const chunk of req) raw+=chunk;
+    submitted.push(JSON.parse(raw).ports);
+    res.end(JSON.stringify(submitted.length===1?{ok:false,error:'rejected'}:{ok:true}));
+  };
+  await page.evaluate(()=>switchTab('gateway'));
+  await page.locator('#gw-ports-table').waitFor();
+  await page.locator('[data-gateway-sub="COM1"]').click();
+  await page.locator('#gw-tcpport-COM1').fill('2502');
+  await page.locator('#gw-save-btn-COM1').click();
+  await page.locator('#gw-save-status-COM1').filter({hasText:'rejected'}).waitFor();
+  await page.locator('[data-gateway-sub="COM2"]').click();
+  await page.locator('#gw-save-btn-COM2').click();
+  await until(()=>submitted.length===2,'second save received');
+  assert.equal(count('POST gateway_config.cgi'),2);
+  assert.equal(submitted[0].COM1.tcp_port,2502);
+  assert.equal(submitted[1].COM1.tcp_port,1502);
+});
+
+for(const [action,button] of [['gateway_config.cgi','#gw-save-btn-COM1'],['gateway_ctrl.cgi','#gw-btn-restart']]) {
+  test(action+' blocks duplicate submits during a lost response and recovers',async t=>{
+    const {page,handlers,count}=await openPanel(t);
+    handlers['POST '+action]=res=>res.write('{');
+    await page.evaluate(()=>switchTab('gateway'));
+    await page.locator('#gw-ports-table').waitFor();
+    if(action==='gateway_config.cgi') await page.locator('[data-gateway-sub="COM1"]').click();
+    const submit=page.locator(button);
+    await submit.evaluate(el=>{el.click();el.click();});
+    await until(()=>count('POST '+action)>0,'action sent');
+    await page.clock.fastForward(5100);
+    await page.waitForTimeout(100);
+    assert.equal(await submit.isDisabled(),true);
+    await page.clock.fastForward(26000);
+    if(action==='gateway_config.cgi') {
+      await page.locator('#gw-content').filter({hasText:'Настройки шлюза недоступны'}).waitFor();
+    }
+    await page.clock.fastForward(5100);
+    await until(async()=>await submit.isEnabled(),'controls recovered from a lost response');
+    if(action==='gateway_config.cgi') assert.equal(count('GET gateway_config.cgi'),2,'read actual settings after an unconfirmed write');
+    assert.equal(count('POST '+action),1);
+  });
+}

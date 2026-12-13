@@ -803,6 +803,7 @@
   'Температура в помещении': 'Room temperature',
   'Температура снаружи': 'Outdoor temperature',
   'Состояние установки': 'Unit state',
+  'Режим работы установки': 'Unit operating state',
   'Статус установки (текст)': 'Unit status (text)',
   'Авария': 'Alarm',
   // Carel chart labels — the server-side CAREL_METRIC_META set (devices API
@@ -984,6 +985,7 @@
     'Активация запущена': 'Activation started',
     'Ошибка соединения с устройством': 'Failed to reach the device',
     'Подключено': 'Connected',
+    'Нет связи с облаком': 'Cloud unreachable',
     'Не подключено': 'Not connected',
     'Ожидание кода в облаке': 'Waiting for code in cloud',
     'Код истёк': 'Code expired',
@@ -1550,6 +1552,7 @@
     'Аналоговый выход': 'Analog Output',
     'Аналоговый вход': 'Analog Input',
     'Загрузка настроек': 'Loading settings',
+    'Настройки шлюза недоступны. Повторяем запрос…': 'Gateway settings unavailable. Retrying…',
     'Настройка датчика': 'Sensor Configuration',
     'Настройка анализатора сети': 'Power Analyzer Configuration',
     'Настройка модуля расширения': 'Expansion Module Configuration',
@@ -2530,9 +2533,11 @@
     [/^Запись рег\. (\d+): Таймаут$/u, 'Writing register $1: timeout'],
     // Flasher job failures (jobs.failed_targets_text, runner identity read; FL-01/02/03): the text the
     // tab shows is whole-string matched, so the rule translates each «адр.N SN …: причина» part itself.
-    [/^Не прошито: (.+)$/u, (_m, rest) => 'Not flashed: ' + rest.split('; адр.').map((part, i) => {
-      const m = (i ? 'адр.' + part : part).match(/^адр\.(\d+)( SN 0x[0-9A-F]{8})?: (.+)$/u);
-      return m ? 'addr ' + m[1] + (m[2] || '') + ': ' + translateText(m[3]) : translateText(part);
+    [/^Не прошито: (.+)$/u, (_m, rest) => 'Not flashed: ' + rest.split(/; (?=адр\.)/u).map(part => {
+      const m = part.match(/^адр\.(\d+|None|null)( SN 0x[0-9A-F]{8})?: (.+)$/u);
+      if (!m) return translateText(part).replace(/^адр\./u, 'addr ');
+      const address = /^\d+$/u.test(m[1]) ? 'addr ' + m[1] : 'address unknown';
+      return address + (m[2] || '') + ': ' + translateText(m[3]);
     }).join('; ')],
     [/^Нет ответа устройства \(таймаут чтения серийного номера\)\.$/u, 'The device did not answer (serial number read timed out).'],
     [/^Нет ответа устройства адр\.(\d+): таймаут чтения серийного номера на линиях (.+)\. Прошивка не начата, запись не отправлялась\. Проверьте скорость линии модуля и адрес\.$/u, 'No answer from the device at address $1: the serial number read timed out on lines $2. Flashing was not started and nothing was written. Check the module line speed and address.'],

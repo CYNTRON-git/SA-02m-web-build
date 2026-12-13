@@ -857,7 +857,7 @@ function formatLiveDisplay(controlName, rec, devId) {
     if (v === '1' || v === '1.0') return 'вкл';
     if (v === '0' || v === '0.0') return 'выкл';
   }
-  if (controlName === 'plant_state') {
+  if (controlName === 'plant_state' || controlName === 'operating_state') {
     if (v === 'run') return 'Работает';
     if (v === 'stop') return 'Остановлена';
     if (v === 'alarm') return 'Авария';

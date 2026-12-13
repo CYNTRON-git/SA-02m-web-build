@@ -55,27 +55,32 @@ let _config      = {};
 let _status      = {};
 let _activeSub   = 'device';
 let _pollTimer   = null;
+let _read        = null;
+let _configReady = false;
+let _configFailed = false;
+let _submitting  = false;
 let _initialized = false;
 let _dirty       = {};
 
 // ── Public API ────────────────────────────────────────────────────────────────
-window.gatewayInit = async function () {
+window.gatewayInit = function () {
   _openSubNav();
-  if (_initialized) {
-    _startPolling();
-    _selectSub(_activeSub);
-    return;
+  if (!_initialized) {
+    _initialized = true;
+    _buildContentArea();
+    _bindSubNavClicks();
   }
-  _initialized = true;
-  _buildContentArea();
-  _bindSubNavClicks();
-  await _loadAll();
+  if (_read || _pollTimer) return;
+  _configReady = _configFailed = false;
   _selectSub(_activeSub);
-  _startPolling();
+  return _pollGateway();
 };
 
 window.gatewayDestroy = function () {
-  _stopPolling();
+  clearTimeout(_pollTimer);
+  _pollTimer = null;
+  if (_read) _read.abort();
+  _read = null;
   _closeSubNav();
 };
 
@@ -131,6 +136,10 @@ function _selectSub(key) {
   });
   const area = document.getElementById('gw-content');
   if (!area) return;
+  if (!_configReady) {
+    area.textContent = _configFailed ? uiT('Настройки шлюза недоступны. Повторяем запрос…') : uiT('Загрузка настроек');
+    return;
+  }
   if (key === 'device') {
     _renderDevicePanel(area);
   } else if (PORTS.includes(key)) {
@@ -244,7 +253,7 @@ function _renderDevicePanel(area) {
               <td><a href="#" class="gw-port-link" data-port="${p}">${p}</a></td>
               <td class="gw-ports-muted">${on ? modeLabel : '—'}</td>
               <td class="gw-ports-muted">${on ? (cfg.tcp_port || _defaultTcpPort(p, shown)) : '—'}</td>
-              <td class="gw-ports-muted">${on ? (cfg.baudrate || 9600) : '—'}</td>
+              <td class="gw-ports-muted">${on ? (cfg.baudrate || _defaultPortCfg(p).baudrate) : '—'}</td>
               <td>${dot}</td>
             </tr>`;
           }).join('')}
@@ -261,11 +270,13 @@ function _renderDevicePanel(area) {
   });
   area.querySelector('#gw-btn-toggle').onclick = () => _svcCtrl(active ? 'stop' : 'start');
   area.querySelector('#gw-btn-restart').onclick = () => _svcCtrl('restart');
+  _syncControls();
 }
 
 // ── Port panel ────────────────────────────────────────────────────────────────
 function _renderPortPanel(area, port) {
   const cfg  = _config[port] || _defaultPortCfg(port);
+  const defaults = _defaultPortCfg(port);
   const st   = (_status.ports || {})[port] || {};
   const mode = _shownMode(cfg.mode);
   const toggleOn = _portToggleOn(cfg);
@@ -275,11 +286,11 @@ function _renderPortPanel(area, port) {
     <div class="widget gw-port-panel">
       <div class="widget-title">${port}</div>
       <div class="gw-port-form-head">
-        ${_statusBadgeHtml(st, cfg)}
+        <span id="gw-status-${port}">${_statusBadgeHtml(st, cfg)}</span>
         <div id="gw-counters-${port}" class="gw-counters">${_countersHtml(st)}</div>
       </div>
 
-      ${_ownershipScopeHtml(port)}
+      <div id="gw-owner-${port}">${_ownershipScopeHtml(port)}</div>
       <div class="gw-form-rows">
 
         <div class="gw-form-row">
@@ -324,7 +335,7 @@ function _renderPortPanel(area, port) {
             <span class="gw-field-label">Скорость (бод)</span>
             <select id="gw-baud-${port}" class="gw-field-control">
               ${BAUDS.map(b =>
-                `<option value="${b}"${parseInt(cfg.baudrate) === b ? ' selected' : ''}>${b}</option>`
+                `<option value="${b}"${parseInt(cfg.baudrate ?? defaults.baudrate) === b ? ' selected' : ''}>${b}</option>`
               ).join('')}
             </select>
           </label>
@@ -333,7 +344,7 @@ function _renderPortPanel(area, port) {
             <span class="gw-field-label">Биты данных</span>
             <select id="gw-data-${port}" class="gw-field-control">
               ${DATABITS.map(d =>
-                `<option value="${d}"${parseInt(cfg.databits) === d ? ' selected' : ''}>${d}</option>`
+                `<option value="${d}"${parseInt(cfg.databits ?? defaults.databits) === d ? ' selected' : ''}>${d}</option>`
               ).join('')}
             </select>
           </label>
@@ -413,6 +424,7 @@ function _renderPortPanel(area, port) {
     const el = area.querySelector(`#${prefix}${port}`);
     if (el) el.addEventListener('change', () => _updateAccessWarn(port));
   });
+  _syncControls();
 }
 
 // True when this port will accept connections from anyone on the network:
@@ -492,23 +504,38 @@ function _onModeChange(port) {
 }
 
 // ── Save port ─────────────────────────────────────────────────────────────────
+function _syncControls() {
+  document.querySelectorAll('#gw-content button, #gw-content input, #gw-content select').forEach(el => {
+    const service = el.id === 'gw-btn-toggle' || el.id === 'gw-btn-restart';
+    el.disabled = _submitting || !_configReady || (service && typeof _status.service_active !== 'boolean');
+  });
+}
+
 async function _savePort(port) {
+  if (_submitting || !_configReady) return;
   const cfg = _readFormCfg(port);
   if (!cfg) return;
 
-  _config[port] = cfg;
+  _submitting = true;
+  _syncControls();
   const statusEl = document.getElementById(`gw-save-status-${port}`);
   if (statusEl) { statusEl.textContent = 'Сохранение'; statusEl.style.color = 'var(--text-sec)'; }
 
   try {
-    const resp = await fetch('cgi-bin/gateway_config.cgi', {
+    const resp = await fetchWithTimeout('cgi-bin/gateway_config.cgi', {
       method: 'POST',
       headers: withCsrfHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ ports: _config }),
-    });
+      body: JSON.stringify({ ports: { ..._config, [port]: cfg } }),
+    }, 25000);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const data = await resp.json();
     if (data.ok) {
+      // The next port save submits the whole map, including this port.
+      // Keep only confirmed settings in that map.
+      _config[port] = cfg;
       delete _dirty[port];
+      if (_activeSub === port && !statusEl?.isConnected) _selectSub(port);
+      _refreshActivePanel();
       _updateSubNavDots();
       if (statusEl) { statusEl.textContent = 'Сохранено'; statusEl.style.color = 'var(--green)'; }
       if (typeof toast === 'function') toast(`${port} сохранён`, 'ok');
@@ -516,7 +543,18 @@ async function _savePort(port) {
       if (statusEl) { statusEl.textContent = 'Ошибка: ' + (data.error || '?'); statusEl.style.color = 'var(--red)'; }
     }
   } catch (e) {
-    if (statusEl) { statusEl.textContent = 'Сетевая ошибка: ' + e.message; statusEl.style.color = 'var(--red)'; }
+    // The controller might have applied the write before losing the reply.
+    // Read it back before another full-map save can overwrite the result.
+    if (typeof toast === 'function') toast(uiT('Ошибка соединения с устройством'), 'error');
+    if (_isGatewayTabActive()) {
+      _configReady = false;
+      _configFailed = true;
+      _selectSub(_activeSub);
+      if (!_read) _queuePoll(1200);
+    }
+  } finally {
+    _submitting = false;
+    _syncControls();
   }
 }
 
@@ -543,52 +581,74 @@ function _readFormCfg(port) {
 
 // ── Service control ────────────────────────────────────────────────────────────
 async function _svcCtrl(action) {
+  if (_submitting || !_configReady) return;
+  _submitting = true;
+  _syncControls();
   try {
-    const resp = await fetch('cgi-bin/gateway_ctrl.cgi', {
+    const resp = await fetchWithTimeout('cgi-bin/gateway_ctrl.cgi', {
       method: 'POST',
       headers: withCsrfHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ action }),
-    });
+    }, 25000);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const data = await resp.json();
     if (data.ok) {
       if (typeof toast === 'function') toast(`Команда «${action}» выполнена`, 'ok');
-      setTimeout(_loadStatus, 1200);
     } else {
       if (typeof toast === 'function') toast(`Ошибка: ${data.error || '?'}`, 'error');
     }
   } catch (e) {
     if (typeof toast === 'function') toast('Сетевая ошибка: ' + e.message, 'error');
+  } finally {
+    _submitting = false;
+    _syncControls();
+    if (_isGatewayTabActive() && !_read) _queuePoll(1200);
   }
 }
 
 // ── Load / refresh ─────────────────────────────────────────────────────────────
-async function _loadAll() {
-  await Promise.all([_loadConfig(), _loadStatus()]);
-}
-
-async function _loadConfig() {
-  try {
-    const resp = await fetch('cgi-bin/gateway_config.cgi');
-    const data = await resp.json();
-    if (data.ports) {
-      _config = data.ports;
-      for (const p of PORTS) {
-        if (!_config[p]) _config[p] = _defaultPortCfg(p);
-      }
-    }
-  } catch (e) {
-    console.error('[gateway] loadConfig:', e);
+async function _readGateway(file, signal) {
+  const resp = await fetchWithTimeout('cgi-bin/' + file, {cache: 'no-store', signal}, 8000);
+  if (!resp.ok) throw new Error('HTTP ' + resp.status);
+  const data = await resp.json();
+  // A YAML read failure returns both error and an empty ports map. Do not
+  // let a save of those defaults replace all five configured ports.
+  if (!data || data.error || !data.ports || typeof data.ports !== 'object' || Array.isArray(data.ports)) {
+    throw new Error('Invalid gateway data');
   }
+  return data;
 }
 
-async function _loadStatus() {
+async function _pollGateway() {
+  if (_read || !_isGatewayTabActive()) return;
+  const controller = new AbortController();
+  _read = controller;
   try {
-    const resp = await fetch('cgi-bin/gateway_status.cgi');
-    _status = await resp.json();
+    const [config, status] = await Promise.all([
+      _configReady ? null : _readGateway('gateway_config.cgi', controller.signal).catch(() => null),
+      _readGateway('gateway_status.cgi', controller.signal).catch(() => null)
+    ]);
+    if (_read !== controller) return;
+    _status = status || {stale: true, ports: {}};
+    if (!_configReady) {
+      _configFailed = !config;
+      if (config) {
+        _config = config.ports;
+        for (const p of PORTS) {
+          if (!_config[p]) _config[p] = _defaultPortCfg(p);
+        }
+        _configReady = true;
+      }
+      _selectSub(_activeSub);
+    } else {
+      _refreshActivePanel();
+    }
     _updateSubNavDots();
-    _refreshActivePanel();
-  } catch (e) {
-    console.error('[gateway] loadStatus:', e);
+  } finally {
+    if (_read === controller) {
+      _read = null;
+      _queuePoll(5000);
+    }
   }
 }
 
@@ -599,18 +659,21 @@ function _refreshActivePanel() {
     _renderDevicePanel(area);
   } else if (PORTS.includes(_activeSub)) {
     const countersEl = document.getElementById(`gw-counters-${_activeSub}`);
+    const badge = document.getElementById(`gw-status-${_activeSub}`);
+    const owner = document.getElementById(`gw-owner-${_activeSub}`);
     const st = (_status.ports || {})[_activeSub] || {};
+    if (badge) badge.innerHTML = _statusBadgeHtml(st, _config[_activeSub]);
+    if (owner) owner.innerHTML = _ownershipScopeHtml(_activeSub);
     if (countersEl) countersEl.innerHTML = _countersHtml(st);
   }
 }
 
-function _startPolling() {
-  _stopPolling();
-  _pollTimer = setInterval(_loadStatus, 5000);
-}
-
-function _stopPolling() {
-  if (_pollTimer) { clearInterval(_pollTimer); _pollTimer = null; }
+function _queuePoll(delay) {
+  clearTimeout(_pollTimer);
+  _pollTimer = setTimeout(() => {
+    _pollTimer = null;
+    _pollGateway();
+  }, delay);
 }
 
 // ── Sub-nav dot badges ─────────────────────────────────────────────────────────
@@ -621,7 +684,7 @@ function _updateSubNavDots() {
     if (!dot) continue;
     const st  = portStatus[port];
     const cfg = _config[port];
-    if (!_portToggleOn(cfg)) {
+    if (!_configReady || _status.stale || !_portToggleOn(cfg)) {
       dot.textContent = '';
       dot.className = 'gw-sub-dot';
     } else if (st && st.running) {

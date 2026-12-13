@@ -151,6 +151,9 @@ check(r.toasts.length === 1 && r.toasts[0][0].startsWith('Not flashed: addr 5 SN
 r = await run('error', { state: 'error', error: 'Не прошито: адр.5 SN 0x0E0A7530: Серийный номер устройства не совпал с выбранной целью.; адр.6: Серийный номер загрузчика не совпал с номером приложения.', params: {} }, 'en');
 check(r.toasts.length === 1 && r.toasts[0][0] === 'Not flashed: addr 5 SN 0x0E0A7530: The device serial number does not match the selected target.; addr 6: The bootloader serial number does not match the application serial number.',
   'EN: a continued batch names every failed target, each reason translated');
+check(translateText('Не прошито: адр.None SN 0x00000007: Нет ответа устройства (таймаут чтения серийного номера).; адр.5 legacy result') ===
+  'Not flashed: address unknown SN 0x00000007: The device did not answer (serial number read timed out).; addr 5 legacy result',
+  'EN: missing addresses are explicit, and an unrecognised target format retains its address marker');
 r = await run('done', { state: 'done', error: null, params: { errors: [{ address: 5, serial: 0x0E0A7530, error: 'Серийный номер устройства не совпал с выбранной целью.' }] } }, 'en');
 check(r.toasts.length === 1 && r.toasts[0][0] === 'Not flashed: addr 5 SN 0x0E0A7530: The device serial number does not match the selected target.',
   'EN: an older daemon (done + params.errors) renders the same target text, translated');

@@ -111,11 +111,19 @@ async function aliceApi(body, signal) {
     aliceRetireReads();
     _aliceMutations += 1;
   }
+  let timer;
   try {
-    const r = await fetch('cgi-bin/sa02m_alice_api.cgi', opt);
-    return await r.json();
+    const response = fetch('cgi-bin/sa02m_alice_api.cgi', opt).then(r => r.json());
+    if (!body) return await response;
+    // Allow the 18 s CGI dispatch and 20 s FastCGI timeout to finish first.
+    // Retire only the UI wait. A missing reply cannot block every card's GET.
+    const deadline = new Promise(function (_resolve, reject) {
+      timer = setTimeout(() => reject(new Error('Alice command reply timed out')), 25000);
+    });
+    return await Promise.race([response, deadline]);
   } finally {
     if (body) {
+      clearTimeout(timer);
       _aliceMutations -= 1;
       if (!_aliceMutations) aliceRefresh();
     }

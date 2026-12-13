@@ -146,13 +146,22 @@ function cloudApplyReachability(d) {
 }
 
 async function cloudPostAction(body) {
-  const r = await fetch('cgi-bin/cloud.cgi', {
-    method: 'POST',
-    headers: withCsrfHeaders({ 'Content-Type': 'application/json' }),
-    credentials: 'same-origin',
-    body: JSON.stringify(body),
-  });
-  return r.json();
+  // A status response must not unlock an action whose reply is still pending.
+  if (_cloudCommandPending) throw new Error('Cloud command already pending');
+  _cloudCommandPending = true;
+  cloudRetireStatus();
+  try {
+    const r = await fetchWithTimeout('cgi-bin/cloud.cgi', {
+      method: 'POST',
+      headers: withCsrfHeaders({ 'Content-Type': 'application/json' }),
+      credentials: 'same-origin',
+      body: JSON.stringify(body),
+    }, 25000);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  } finally {
+    _cloudCommandPending = false;
+  }
 }
 
 function cloudAgentWantEnable(d) {
@@ -327,14 +336,16 @@ function cloudRenderStatus(d) {
 
   cloudUpdateAgentBtn(d);
 
+  const live = d.state === CLOUD_LIVE_STATE && svcActive;
   const stateEntry = CLOUD_STATE_MAP[d.state] || ['Неизвестно', 'unk'];
   if (!svcActive && svcDisabled) {
     cloudSetBadgeEl($('cloud-conn-state'), 'Отключен', 'unk');
+  } else if (live && d.heartbeat_ok === false) {
+    cloudSetBadgeEl($('cloud-conn-state'), 'Нет связи с облаком', 'err');
   } else {
     cloudSetBadgeEl($('cloud-conn-state'), stateEntry[0], stateEntry[1]);
   }
 
-  const live = d.state === CLOUD_LIVE_STATE && svcActive;
   if (live && d.tunnel) {
     cloudShowRow('cloud-row-tunnel', true);
     const tEntry = CLOUD_TUNNEL_MAP[d.tunnel] || [d.tunnel, 'unk'];
@@ -431,10 +442,17 @@ function cloudRenderStatus(d) {
 }
 
 let _cloudTabActive = false;
+let _cloudCommandPending = false;
 let _cloudStatusPending = null;
 let _cloudStatusController = null;
 let _cloudStatusSeq = 0;
 let _cloudFollowupTimers = [];
+function cloudRetireStatus() {
+  ++_cloudStatusSeq;
+  if (_cloudStatusController) _cloudStatusController.abort();
+  _cloudStatusController = null;
+  _cloudStatusPending = null;
+}
 function cloudRefreshLater(ms) {
   if (!_cloudTabActive) return;
   const timer = setTimeout(function () {
@@ -443,21 +461,35 @@ function cloudRefreshLater(ms) {
   }, ms);
   _cloudFollowupTimers.push(timer);
 }
-function cloudRefreshStatus() {
-  if (!_cloudTabActive || !$('cloud-card')) return Promise.resolve(null);
+function cloudRefreshStatus(recheck) {
+  if (!_cloudTabActive || _cloudCommandPending || !$('cloud-card')) return Promise.resolve(null);
+  if (recheck) cloudRetireStatus();
   if (_cloudStatusPending) return _cloudStatusPending;
   const seq = ++_cloudStatusSeq;
   const controller = new AbortController();
   _cloudStatusController = controller;
-  const pending = fetchWithTimeout('cgi-bin/cloud.cgi', {
+  const pending = fetchWithTimeout('cgi-bin/cloud.cgi' + (recheck ? '?recheck=1' : ''), {
     cache: 'no-store', credentials: 'same-origin', signal: controller.signal
-  }, 10000).then(function (r) { return r.json(); }).then(function (d) {
+  }, 10000).then(function (r) {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }).then(function (d) {
     if (seq !== _cloudStatusSeq || controller.signal.aborted) return null;
     if (d && d.error === 'unauthorized') return null;
     cloudRenderStatus(d);
     return d;
   }).catch(function () {
-    if (seq === _cloudStatusSeq) cloudSetBadgeEl($('cloud-conn-state'), 'Ошибка', 'err');
+    if (seq === _cloudStatusSeq) {
+      cloudSetBadgeEl($('cloud-conn-state'), 'Ошибка', 'err');
+      cloudSetBadgeEl($('cloud-svc-state'), 'Данные устарели', 'unk');
+      cloudShowRow('cloud-row-tunnel', false);
+      cloudShowRow('cloud-row-ts', false);
+      cloudShowRow('cloud-pair-active', false);
+      cloudShowRow('cloud-pair-idle', false);
+      cloudShowRow('cloud-token-fallback', false);
+      const btn = $('cloud-btn-agent');
+      if (btn) btn.disabled = true;
+    }
     return null;
   }).finally(function () {
     if (_cloudStatusPending === pending) _cloudStatusPending = null;
@@ -497,18 +529,19 @@ window.cloudCopyPairCode = function cloudCopyPairCode() {
 
 window.cloudRecheck = async function cloudRecheck() {
   // Force a fresh reachability probe (busts the 60 s CGI cache).
+  const btn = $('cloud-recheck');
+  if (!btn || btn.disabled || _cloudCommandPending) return;
+  btn.disabled = true;
   cloudSetMsg(uiT('Проверка соединения'), true);
   try {
-    const r = await fetch('cgi-bin/cloud.cgi?recheck=1', { cache: 'no-store', credentials: 'same-origin' });
-    const d = await r.json();
-    cloudRenderStatus(d);
-    cloudSetMsg('', true);
-  } catch (e) {
-    cloudSetBadgeEl($('cloud-conn-state'), 'Ошибка', 'err');
+    await cloudRefreshStatus(true);
+  } finally {
+    btn.disabled = false;
   }
 };
 
 window.cloudStartPairing = async function cloudStartPairing() {
+  if (_cloudCommandPending || $('cloud-btn-pair')?.disabled) return;
   // Defensive: the pair button is hidden offline, but never fire a pairing
   // request (and its "code arrives shortly" message) when we know the WAN is down.
   if (_cloudReachable === false) {
@@ -540,16 +573,24 @@ window.cloudStartPairing = async function cloudStartPairing() {
 };
 
 window.cloudCancelPairing = async function cloudCancelPairing() {
+  const btn = $('cloud-btn-cancel');
+  if (!btn || btn.disabled || _cloudCommandPending) return;
+  btn.disabled = true;
   try {
-    await cloudPostAction({ action: 'cancel' });
-    cloudSetMsg(uiT('Сопряжение отменено'), true);
-  } catch (e) { /* ignore */ }
+    const d = await cloudPostAction({ action: 'cancel' });
+    if (d.ok) cloudSetMsg(uiT('Сопряжение отменено'), true);
+    else cloudSetMsg(d.error || uiT('Ошибка'), false);
+  } catch (e) {
+    cloudSetMsg(uiT('Ошибка соединения с устройством'), false);
+  } finally {
+    btn.disabled = false;
+  }
   cloudRefreshLater(1500);
 };
 
 window.cloudToggleAgent = async function cloudToggleAgent() {
   const btn = $('cloud-btn-agent');
-  if (!btn || btn.disabled) return;
+  if (!btn || btn.disabled || _cloudCommandPending) return;
   const action = btn.dataset.action === 'enable' ? 'enable' : 'disable';
   btn.disabled = true;
   const prev = btn.textContent;
@@ -578,6 +619,7 @@ window.cloudToggleAgent = async function cloudToggleAgent() {
 };
 
 window.cloudActivate = async function cloudActivate() {
+  if (_cloudCommandPending || $('cloud-btn-activate')?.disabled) return;
   const tokenEl = $('cloud-token');
   const serverEl = $('cloud-server');
   const btn = $('cloud-btn-activate');
@@ -630,10 +672,7 @@ window.cloudTabInit = function cloudTabInit() {
 
 window.cloudTabDestroy = function cloudTabDestroy() {
   _cloudTabActive = false;
-  ++_cloudStatusSeq;
-  if (_cloudStatusController) _cloudStatusController.abort();
-  _cloudStatusController = null;
-  _cloudStatusPending = null;
+  cloudRetireStatus();
   _cloudFollowupTimers.forEach(clearTimeout);
   _cloudFollowupTimers = [];
   clearTimeout(_cloudCopyToastTimer);
