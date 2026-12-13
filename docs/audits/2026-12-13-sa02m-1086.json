@@ -1,12 +1,13 @@
 {
   "date": "2026-12-13",
   "version": "1.0.8.6",
-  "application_commit": "5f419146ad49a7ba00199f45fcd1f953dbc1c7be",
+  "application_commit": "189c35ac7c63e5f2bb1d198d89292b0d5c29a536",
   "cloud_candidate": "82754eb929267e7031c71dd04867e9749d479669",
   "scope": "Cumulative command results across development stages and separate environments. A successful command is not a complete strict CI run on the final commit. No acceptance on a physical target.",
-  "registry_sha256": "f69f8718b1c1b75af03551e3f29e22f6e8df0af78b2449c70b40f1a3a51d968c",
-  "python_unit_tests": 5865,
+  "registry_sha256": "21f62331e9a74a08a33e26abdaa50ce51cd7cce7370890a558055e03d24acfa4",
+  "python_unit_tests": 5872,
   "environments": {
+    "installer-final": "Linux arm64, after the logrotate installer fix",
     "imaging": "Linux arm64, disposable tmpfs, no host devices",
     "linux-baseline": "Linux arm64, combined sources before additional regressions",
     "gates": "Linux arm64, build commands on integration tree",
@@ -14,7 +15,10 @@
     "equipped": "Linux arm64, isolated PID namespace with PTY inspection, xz and BusyBox",
     "changed2": "Linux arm64, revised pollers and agents",
     "final-check": "Linux arm64, versioned candidate, focused rerun",
-    "stress-1086": "Chromium, Linux arm64, versioned candidate, extended stress"
+    "stress-1086": "Chromium, Linux arm64, versioned candidate, extended stress",
+    "final-recovery-check": "Linux arm64, alias handling and client retry tests",
+    "fingerprint-final": "Linux arm64, updated HomeKit inventory",
+    "combined": "Linux arm64 after OPC UA integration"
   },
   "phases": {
     "build": {
@@ -24,8 +28,8 @@
           "seconds": 0.11
         },
         "runtime-delivery": {
-          "run": "gates",
-          "seconds": 1.02
+          "run": "combined",
+          "seconds": 0.87
         },
         "systemctl-deadline": {
           "run": "gates",
@@ -56,8 +60,8 @@
           "seconds": 0.48
         },
         "release-admission-policy": {
-          "run": "final-check",
-          "seconds": 2.35
+          "run": "combined",
+          "seconds": 2.3
         },
         "nodered-admission-policy": {
           "run": "gates",
@@ -72,8 +76,8 @@
           "seconds": 0.32
         },
         "ethernet-full-archive": {
-          "run": "gates",
-          "seconds": 0.27
+          "run": "fingerprint-final",
+          "seconds": 0.25
         },
         "nodered-delivery": {
           "run": "gates",
@@ -95,8 +99,8 @@
           "seconds": 15.32
         },
         "home-api-pilot-package": {
-          "run": "final-check",
-          "seconds": 0.27
+          "run": "final-recovery-check",
+          "seconds": 0.25
         },
         "update-optional-unit-parity": {
           "run": "gates",
@@ -154,8 +158,8 @@
           "seconds": 0.17
         },
         "home-api-v1": {
-          "run": "final-check",
-          "seconds": 7.0
+          "run": "final-recovery-check",
+          "seconds": 7.03
         },
         "js-unit-mqtt-dtv-channels": {
           "run": "gates",
@@ -250,16 +254,16 @@
           "seconds": 0.06
         },
         "py-syntax": {
-          "run": "final-check",
+          "run": "combined",
           "seconds": 0.98
         },
         "py-unit": {
-          "run": "final-check",
-          "seconds": 56.93,
+          "run": "combined",
+          "seconds": 55.57,
           "tests": 1264
         },
         "py-unit-cloud": {
-          "run": "final-check",
+          "run": "combined",
           "seconds": 0.49,
           "tests": 162
         },
@@ -292,12 +296,12 @@
           "seconds": 0.11
         },
         "py-unit-alice": {
-          "run": "changed2",
-          "seconds": 14.89,
-          "tests": 1036
+          "run": "combined",
+          "seconds": 13.54,
+          "tests": 1038
         },
         "alice-reload-handshake": {
-          "run": "gates",
+          "run": "final-recovery-check",
           "seconds": 0.06
         },
         "alice-topics-cgi": {
@@ -315,8 +319,8 @@
           "tests": 21
         },
         "py-unit-devices": {
-          "run": "final-check",
-          "seconds": 14.79,
+          "run": "combined",
+          "seconds": 14.36,
           "tests": 613
         },
         "py-unit-spodes": {
@@ -376,8 +380,8 @@
           "seconds": 0.07
         },
         "kernel-policy-contract": {
-          "run": "gates",
-          "seconds": 0.06
+          "run": "combined",
+          "seconds": 0.04
         },
         "journal-on-disk-policy": {
           "run": "gates",
@@ -452,8 +456,8 @@
           "seconds": 0.77
         },
         "installer-svc-policy-gate": {
-          "run": "gates",
-          "seconds": 0.27
+          "run": "final-recovery-check",
+          "seconds": 0.17
         },
         "health-gate-operator-disabled": {
           "run": "gates",
@@ -584,9 +588,9 @@
           "seconds": 0.52
         },
         "py-unit-opcua": {
-          "run": "linux-baseline",
-          "seconds": 0.06,
-          "tests": 53
+          "run": "combined",
+          "seconds": 0.04,
+          "tests": 58
         },
         "py-unit-snmp": {
           "run": "linux-baseline",
@@ -614,8 +618,8 @@
           "seconds": 0.03
         },
         "no-absolute-api-paths": {
-          "run": "gates",
-          "seconds": 0.11
+          "run": "combined",
+          "seconds": 0.1
         },
         "flasher-auth-header-strip": {
           "run": "gates",
@@ -638,8 +642,8 @@
           "seconds": 0.01
         },
         "install-profile": {
-          "run": "gates",
-          "seconds": 2.48
+          "run": "combined",
+          "seconds": 2.39
         },
         "js-unit-agentapi-card": {
           "run": "gates",
@@ -654,7 +658,7 @@
           "seconds": 0.07
         },
         "version-consistency": {
-          "run": "final-check",
+          "run": "combined",
           "seconds": 0.04
         },
         "sync-app-version-import-specs": {
@@ -717,12 +721,16 @@
           "seconds": 0.12
         },
         "js-unit-devices-stale": {
-          "run": "final-check",
-          "seconds": 8.29
+          "run": "combined",
+          "seconds": 7.96
+        },
+        "install-logrotate": {
+          "run": "combined",
+          "seconds": 0.49
         },
         "install-atomic": {
-          "run": "gates",
-          "seconds": 0.26
+          "run": "final-recovery-check",
+          "seconds": 0.25
         },
         "daemon-least-privilege": {
           "run": "gates",
@@ -733,8 +741,8 @@
           "seconds": 2.47
         },
         "installer-order": {
-          "run": "gates",
-          "seconds": 0.27
+          "run": "combined",
+          "seconds": 0.22
         },
         "offline-update-wrapper": {
           "run": "gates",
@@ -777,8 +785,8 @@
           "seconds": 0.92
         },
         "py-unit-homekit": {
-          "run": "final-check",
-          "seconds": 4.13,
+          "run": "combined",
+          "seconds": 3.58,
           "tests": 344
         },
         "homekit-wheelhouse": {
@@ -980,12 +988,16 @@
           "seconds": 10.23
         },
         "install-sh-syntax": {
-          "run": "final-check",
+          "run": "final-recovery-check",
           "seconds": 0.0
         },
         "shellcheck": {
-          "run": "final-check",
-          "seconds": 28.85
+          "run": "final-recovery-check",
+          "seconds": 28.5
+        },
+        "comment-mutation-proof": {
+          "run": "Linux arm64 on the earlier 27a48862 snapshot, before the final installer, client and OPC UA corrections",
+          "cases": 339
         },
         "ui-layout": {
           "run": "Chromium on Linux arm64"
@@ -1007,15 +1019,16 @@
           "run": "macOS, Chromium, integration tree"
         }
       },
-      "not_run_as_registered": [
-        "comment-mutation-proof"
-      ]
+      "not_run_as_registered": []
     },
     "ship": {
       "passed_commands": {
         "rc6-opt-in-tun": {
           "run": "imaging",
           "seconds": 0.04
+        },
+        "opcua-managed-protocol": {
+          "run": "Mosquitto 2.1.4, legacy on Linux arm64, managed on emulated ARMv7 with the pinned wheels"
         },
         "runtime-image-capture": {
           "run": "imaging",
@@ -1027,7 +1040,6 @@
       },
       "not_run_as_registered": [
         "site-vpn-systemd",
-        "opcua-managed-protocol",
         "runtime-old-online-systemd",
         "runtime-image-seal",
         "runtime-transition-systemd",
@@ -1043,18 +1055,44 @@
       ]
     }
   },
+  "automatic_reconnect_s": [
+    5.785,
+    10.344
+  ],
   "loopback_rejoin_ms": [
-    56.92,
-    50.88,
-    55.82,
-    58.4,
-    58.58,
-    58.41,
-    58.05,
-    53.42,
-    59.38,
-    51.01,
-    58.73,
-    60.16
-  ]
+    46.43,
+    46.51,
+    46.31,
+    45.87,
+    46.21,
+    47.02,
+    46.19,
+    47.02,
+    46.77,
+    46.06,
+    46.33,
+    46.43
+  ],
+  "cloud_repeat": {
+    "runtime_commit": "8bd75f51eca40487d58bfb3fa74420aec5b8b929",
+    "loopback_rejoin_ms": [
+      55.84,
+      46.31,
+      57.24,
+      58.13,
+      57.2,
+      49.08,
+      59.19,
+      63.82,
+      66.19,
+      64.84,
+      58.01,
+      61.78
+    ],
+    "automatic_reconnect_s": [
+      5.499,
+      11.347
+    ],
+    "tests": 4
+  }
 }

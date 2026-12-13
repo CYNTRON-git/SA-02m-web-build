@@ -1,0 +1,410 @@
+{
+  "samples": 13,
+  "seconds": 65.85,
+  "mem_available_kib": [
+    25564,
+    24872,
+    25908,
+    22604,
+    25760,
+    18716,
+    24240,
+    25868,
+    25876,
+    26044,
+    26528,
+    22052,
+    25752
+  ],
+  "load_one_min": [
+    9.67,
+    9.13,
+    8.56,
+    7.88,
+    7.89,
+    7.74,
+    7.28,
+    7.65,
+    7.04,
+    6.8,
+    6.41,
+    7.15,
+    6.58
+  ],
+  "io_wait_pct": 9.1,
+  "idle_pct": 56.26,
+  "major_fault_delta": 9170,
+  "allocation_stalls_delta": 1488,
+  "eth_delta": {
+    "rx_dropped": 20,
+    "rx_packets": 478,
+    "rx_errors": 0,
+    "rx_crc_errors": 0,
+    "rx_missed_errors": 0,
+    "tx_errors": 0
+  },
+  "mmc_read_MiB": 1042.012,
+  "mmc_written_MiB": 1.453,
+  "mmc_busy_ms": 33387,
+  "stand_api_pss_kib_first_last": [
+    78043,
+    78075
+  ],
+  "samples_online_of_total": {
+    "mr02m-COM3-5": 13,
+    "ce02m3-COM2-14": 13,
+    "dtv-COM4-3": 13,
+    "mr02m-COM3-16": 13,
+    "mr02m-COM3-4": 13,
+    "mr02m-COM3-6": 13,
+    "mr02m-COM3-10": 13,
+    "mr02m-COM3-9": 13,
+    "mr02m-COM4-14": 13,
+    "mr02m-COM4-13": 13,
+    "mr02m-COM4-12": 13,
+    "mr02m-COM4-11": 13,
+    "mr02m-COM3-8": 13,
+    "mr02m-COM4-10": 13,
+    "carel-p1": 13,
+    "mtdx62-mb-COM3-20": 0,
+    "dtv-COM3-15": 0,
+    "mp02-ahu-tcp-192_168_1_20-1": 0
+  },
+  "cloud_report_count": 7,
+  "status_counts": {
+    "home": {
+      "connected": 13
+    },
+    "alice": {
+      "connected": 13
+    },
+    "cloud": {
+      "active": 13
+    }
+  },
+  "mqtt_status": {
+    "alice": true,
+    "home": true
+  },
+  "host": "bench .135, existing software 1.0.8.2, not the new candidate",
+  "when": "2026-12-13 MSK",
+  "proc_read_only": true,
+  "max_healthy_device_sample_age_s": 2.7,
+  "bridge_cpu_percent_single_core": [
+    24.55,
+    23.41,
+    25.14,
+    27.64,
+    29.78,
+    26.56,
+    22.24,
+    26.32,
+    28.19,
+    26.59,
+    30.04,
+    25.09
+  ],
+  "second_interval": {
+    "seconds_requested": 24,
+    "read_mib": 388.70703125,
+    "workingset_refault_file": 95517,
+    "pgmajfault": 3506,
+    "pgscan_file": 144707,
+    "oom_kill": 0
+  },
+  "http_samples": {
+    "login_first_12_seconds": [
+      0.058037,
+      0.031562,
+      0.02417,
+      0.017038,
+      0.039763,
+      0.055778,
+      0.127049,
+      0.024123,
+      0.04746,
+      0.107271,
+      0.031475,
+      0.024519
+    ],
+    "follow_up_timeout_s": 6,
+    "recheck_seconds": [
+      0.052026,
+      0.026154,
+      0.059833,
+      0.061206,
+      0.173628
+    ]
+  },
+  "device_api_unauthenticated_http": {
+    "responses": 5,
+    "status": 401,
+    "disclaimer": "listener check only"
+  },
+  "logrotate": {
+    "state": "failed",
+    "bad_file": "sedugpz00",
+    "size": 112,
+    "nul_bytes": 112,
+    "sha256": "b5fdab78d8947eacc864bfeecb4d2100780e5afe1cd8efafb124887913ac49fa"
+  },
+  "login_10min": {
+    "summary": {
+      "n": 31,
+      "good": 31,
+      "p50_ms": 45.571,
+      "p95_ms": 75.792,
+      "max_ms": 81.042
+    },
+    "measurements": [
+      {
+        "offset": 0,
+        "status": 200,
+        "connect_s": 0.01599,
+        "t_s": 0.028977,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 20,
+        "status": 200,
+        "connect_s": 0.025507,
+        "t_s": 0.049303,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 40,
+        "status": 200,
+        "connect_s": 0.029033,
+        "t_s": 0.058567,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 60,
+        "status": 200,
+        "connect_s": 0.007321,
+        "t_s": 0.014747,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 80,
+        "status": 200,
+        "connect_s": 0.011989,
+        "t_s": 0.020502,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 100,
+        "status": 200,
+        "connect_s": 0.013982,
+        "t_s": 0.021918,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 120,
+        "status": 200,
+        "connect_s": 0.025021,
+        "t_s": 0.075792,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 140,
+        "status": 200,
+        "connect_s": 0.016234,
+        "t_s": 0.031641,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 160,
+        "status": 200,
+        "connect_s": 0.031111,
+        "t_s": 0.063458,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 180,
+        "status": 200,
+        "connect_s": 0.0241,
+        "t_s": 0.042119,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 200,
+        "status": 200,
+        "connect_s": 0.03241,
+        "t_s": 0.067785,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 220,
+        "status": 200,
+        "connect_s": 0.028225,
+        "t_s": 0.051754,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 240,
+        "status": 200,
+        "connect_s": 0.032929,
+        "t_s": 0.057364,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 260,
+        "status": 200,
+        "connect_s": 0.026033,
+        "t_s": 0.056037,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 280,
+        "status": 200,
+        "connect_s": 0.025381,
+        "t_s": 0.048749,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 300,
+        "status": 200,
+        "connect_s": 0.018955,
+        "t_s": 0.045571,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 320,
+        "status": 200,
+        "connect_s": 0.030051,
+        "t_s": 0.081042,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 340,
+        "status": 200,
+        "connect_s": 0.01019,
+        "t_s": 0.023172,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 360,
+        "status": 200,
+        "connect_s": 0.017507,
+        "t_s": 0.028466,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 380,
+        "status": 200,
+        "connect_s": 0.008287,
+        "t_s": 0.017113,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 400,
+        "status": 200,
+        "connect_s": 0.019393,
+        "t_s": 0.042067,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 420,
+        "status": 200,
+        "connect_s": 0.016374,
+        "t_s": 0.031626,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 440,
+        "status": 200,
+        "connect_s": 0.021237,
+        "t_s": 0.048653,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 460,
+        "status": 200,
+        "connect_s": 0.013387,
+        "t_s": 0.031037,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 480,
+        "status": 200,
+        "connect_s": 0.016804,
+        "t_s": 0.041055,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 500,
+        "status": 200,
+        "connect_s": 0.026604,
+        "t_s": 0.050415,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 520,
+        "status": 200,
+        "connect_s": 0.045012,
+        "t_s": 0.073602,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 540,
+        "status": 200,
+        "connect_s": 0.012405,
+        "t_s": 0.025943,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 560,
+        "status": 200,
+        "connect_s": 0.026915,
+        "t_s": 0.051404,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 580,
+        "status": 200,
+        "connect_s": 0.027974,
+        "t_s": 0.071501,
+        "bytes": 2516,
+        "rc": 0
+      },
+      {
+        "offset": 600,
+        "status": 200,
+        "connect_s": 0.018272,
+        "t_s": 0.040199,
+        "bytes": 2516,
+        "rc": 0
+      }
+    ]
+  }
+}
