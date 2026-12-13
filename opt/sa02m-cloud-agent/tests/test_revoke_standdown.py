@@ -327,6 +327,7 @@ def _run_active_loop(fs, monkeypatch, responses, *, ticks=40):
         return status, body
 
     monkeypatch.setattr(agent.time, "time", fake_time)
+    monkeypatch.setattr(agent.time, "monotonic", fake_time)
     monkeypatch.setattr(agent.time, "sleep", fake_sleep)
     monkeypatch.setattr(agent, "api_post", fake_api_post)
     monkeypatch.setattr(agent, "ensure_frpc_running", lambda: "running")
@@ -416,6 +417,7 @@ def _drive_frps_ticks(fs, monkeypatch, journal, on_tick, ticks):
         on_tick(n["tick"])
 
     monkeypatch.setattr(agent.time, "time", lambda: clock["t"])
+    monkeypatch.setattr(agent.time, "monotonic", lambda: clock["t"])
     monkeypatch.setattr(agent.time, "sleep", fake_sleep)
     monkeypatch.setattr(agent.subprocess, "run", journal)
     monkeypatch.setattr(agent, "api_post", lambda url, payload, timeout=15: (200, {"ok": True}))
@@ -828,6 +830,7 @@ def test_every_non_active_writer_path_leaves_no_live_keys(cloud_fs, monkeypatch,
     elif scenario == "pair_expired":
         clock = {"t": 1000.0}
         monkeypatch.setattr(agent.time, "time", lambda: clock["t"])
+        monkeypatch.setattr(agent.time, "monotonic", lambda: clock["t"])
         open(agent.PAIR_REQUEST_FILE, "w").close()
 
         def api(url, payload, timeout=15):
@@ -916,3 +919,120 @@ def test_refusal_channel_reads_only_status_and_error_of_a_non_200(monkeypatch):
 
 def test_classifier_signature_is_status_and_error_only():
     assert list(inspect.signature(agent.classify_refusal).parameters) == ["status", "error"]
+
+
+def test_heartbeat_clock_steps_and_recovery(cloud_fs, monkeypatch):
+    """Repeat a link loss around NTP corrections without advancing the last ACK."""
+    from types import SimpleNamespace
+
+    states = []
+    ticks = []
+    watchdog = []
+    answers = [0, 200, 503, 0, 200] * 100
+    elapsed = 0
+
+    def wall():
+        # One minute backwards every other tick, one day forward on the next.
+        return 1700000000 + elapsed + (86400 if elapsed % 20 == 0 else -60)
+
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+        if elapsed >= len(answers) * 10:
+            raise _Budget()
+
+    def post(url, payload, timeout=15):
+        ticks.append(elapsed)
+        status = answers[len(ticks) - 1]
+        agent._note_heartbeat(url, status, None)
+        return status, None
+
+    monkeypatch.setattr(agent, "time", SimpleNamespace(
+        time=wall, sleep=sleep, monotonic=lambda: elapsed))
+    monkeypatch.setattr(agent, "ensure_frpc_running", lambda: "running")
+    monkeypatch.setattr(agent, "frpc_reject_reason", lambda: watchdog.append(elapsed))
+    monkeypatch.setattr(agent, "collect_telemetry", lambda prev=None: ({"uptime_s": elapsed}, None))
+    monkeypatch.setattr(agent, "api_post", post)
+    monkeypatch.setattr(agent, "_write_status", lambda state, **kw: states.append((state, kw, wall())))
+    with pytest.raises(_Budget):
+        agent.active_loop(cloud_fs["cfg"], cloud_fs["conf"])
+    assert ticks == list(range(0, len(answers) * 10, 10))
+    assert watchdog == list(range(0, len(answers) * 10, agent.WATCHDOG_S))
+    assert len(states) == len(ticks)
+    last_success = None
+    for status, (state, data, epoch) in zip(answers, states):
+        if status == 200:
+            last_success = epoch
+        assert state == "active"
+        assert data["last_heartbeat"] == last_success
+        assert data["heartbeat_ok"] is (status == 200)
+    assert _conf(cloud_fs)["cloud"]["enrolled"] == "true"
+
+
+def test_truncated_error_body_is_a_transport_failure(monkeypatch):
+    import http.client
+
+    def open_error(*args, **kwargs):
+        body = io.BytesIO()
+        body.read = lambda *a: (_ for _ in ()).throw(http.client.IncompleteRead(b"part"))
+        raise urllib.error.HTTPError("https://bench.local/heartbeat", 503, "busy", {}, body)
+
+    monkeypatch.setattr(agent.urllib.request, "urlopen", open_error)
+    assert agent.api_post("https://bench.local/heartbeat", {}) == (0, None)
+    assert agent.heartbeat_refusal()["status"] == 0
+
+
+def test_heartbeat_failure_keeps_last_ack_on_disk(cloud_fs, monkeypatch):
+    with pytest.raises(_Budget):
+        _run_active_loop(cloud_fs, monkeypatch, [(200, {}), (503, {})], ticks=6)
+    status = _status(cloud_fs)
+    assert status["last_heartbeat"] == 1000
+    assert status["heartbeat_ok"] is False
+    agent._write_status("standby", heartbeat_ok=True)
+    assert "heartbeat_ok" not in _status(cloud_fs)
+
+
+def test_status_publish_never_exposes_a_partial_file(cloud_fs, monkeypatch):
+    agent._write_status("standby")
+    old = _status(cloud_fs)
+    real_replace = os.replace
+    observed = []
+
+    def inspect_replace(src, dst):
+        observed.append(_status(cloud_fs))
+        with open(src, encoding="utf-8") as candidate:
+            assert json.load(candidate)["state"] == "active"
+        real_replace(src, dst)
+
+    monkeypatch.setattr(agent.os, "replace", inspect_replace)
+    agent._write_status("active", heartbeat_ok=False, last_heartbeat=None)
+    assert observed == [old]
+    assert _status(cloud_fs)["heartbeat_ok"] is False
+    assert os.stat(agent.STATUS_FILE).st_mode & 0o777 == 0o644
+
+
+def test_pairing_ttl_survives_clock_rollback(cloud_fs, monkeypatch):
+    from types import SimpleNamespace
+    elapsed = 0
+    polls = []
+
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+        if elapsed > 10:
+            raise _Budget("pairing outlived its TTL")
+
+    def post(url, payload, timeout=15):
+        if url.endswith("/claim"):
+            return 200, {"claim_code": "AB12", "expires_in_s": 5, "poll_interval_s": 2}
+        polls.append(elapsed)
+        return 200, {"state": "pending"}
+
+    monkeypatch.setattr(agent, "time", SimpleNamespace(
+        time=lambda: 10000 - elapsed, sleep=sleep, monotonic=lambda: elapsed))
+    monkeypatch.setattr(agent, "api_post", post)
+    open(agent.PAIR_REQUEST_FILE, "w").close()
+    assert agent.run_claim_flow(cloud_fs["cfg"], cloud_fs["conf"]) is False
+    assert polls == [0, 2, 4]
+    assert elapsed == 5
+    assert _status(cloud_fs)["state"] == "pair_expired"

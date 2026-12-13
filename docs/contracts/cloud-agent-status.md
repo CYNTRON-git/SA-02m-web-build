@@ -36,14 +36,24 @@
 | `claim_failed` | запрос кода не удался (облако недоступно или не `200`) | `device_id` |
 | `enrolling` | привязка по токену активации идёт | `device_id` |
 | `enroll_failed` | привязка по токену не удалась | `device_id` |
-| `active` | **единственное живое состояние**: привязана, heartbeat идут | `device_id`, `tunnel`, `last_heartbeat` (epoch), `identity` (`present` / `absent`) |
+| `active` | плата привязана, агент отправляет отчёты | `device_id`, `tunnel`, `last_heartbeat` (epoch или null), `heartbeat_ok` (bool), `identity` (`present` / `absent`) |
 | `revoked` | stand-down по отказу класса `revoked` | `reason`, `reason_class`, `unlinked_at`; `restored` — только после восстановления при старте |
 | `unlinked` | stand-down по отказу класса `unlinked` или `unknown` | те же, что у `revoked` |
 | `unlink_failed` | отказ подтверждён, но стереть привязку не удалось; агент повторяет попытку | `reason = "wipe_failed"`, `detail` (сырое сообщение ОС — только для журнала/отладки), `reason_class`, `refusal` |
 
 ### Правило «только в живом состоянии» (`LIVE_ONLY_KEYS`)
 
-`tunnel`, `last_heartbeat`, `identity` пишутся **только** при `state = active`;
+До первого отчёта после привязки поля `heartbeat_ok` и `last_heartbeat` могут
+отсутствовать. Затем `heartbeat_ok` показывает успех последней отправки.
+При ошибке карточка сообщает о потере связи. `last_heartbeat` хранит время
+последнего подтверждения сервера в текущем цикле работы агента или `null`
+до первого подтверждения. При сетевой ошибке это время сохраняется. Каждый
+читатель видит либо старый, либо новый полный JSON благодаря атомарной замене.
+Интервалы отправки, проверки туннеля и срок действия кода привязки измеряются
+монотонными часами. Системное время используется для отображения дат.
+Проверка — `tests/test_revoke_standdown.py::test_heartbeat_clock_steps_and_recovery`.
+
+`tunnel`, `last_heartbeat`, `heartbeat_ok`, `identity` пишутся **только** при `state = active`;
 в любом другом состоянии писатель отбрасывает их по построению (иначе карточка
 показывала «Туннель: Работает» на плате без привязки — стенд 1.135, 2026-09-03).
 Тесты: `tests/test_revoke_standdown.py::test_status_writer_drops_live_only_keys_outside_active`,

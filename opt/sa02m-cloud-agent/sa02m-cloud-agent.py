@@ -30,6 +30,7 @@ Activation modes (no SSH needed):
 import argparse
 import configparser
 import contextlib
+import http.client
 import json
 import logging
 import os
@@ -92,7 +93,7 @@ ALLOWED_LOCAL_PORTS = frozenset({80, 9999})
 # must not carry them: the file is rewritten whole on every write, but a
 # writer that passed a stale `tunnel` through would put «Туннель: Работает»
 # on the card of a board that has no binding (bench 1.135, 2026-09-03).
-LIVE_ONLY_KEYS = ("tunnel", "last_heartbeat", "identity")
+LIVE_ONLY_KEYS = ("tunnel", "last_heartbeat", "heartbeat_ok", "identity")
 
 
 def _write_status(state: str, **kw):
@@ -103,11 +104,23 @@ def _write_status(state: str, **kw):
         for key in LIVE_ONLY_KEYS:
             kw.pop(key, None)
     payload = {"state": state, "ts": int(time.time()), **kw}
+    tmp = None
     try:
-        with open(STATUS_FILE, "w") as f:
+        # CGI can read the file concurrently. Publish only complete JSON on
+        # the same tmpfs and preserve read access for the panel.
+        with tempfile.NamedTemporaryFile(
+                mode="w", dir=os.path.dirname(STATUS_FILE) or ".",
+                prefix=".sa02m-cloud-status.", delete=False) as f:
+            tmp = f.name
             json.dump(payload, f)
-    except Exception:
-        pass
+            f.flush()
+            os.fchmod(f.fileno(), 0o644)
+        os.replace(tmp, STATUS_FILE)
+    except (OSError, TypeError, ValueError) as exc:
+        log.warning("cannot update cloud status: %s", exc)
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
 
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -256,7 +269,13 @@ def api_post(url: str, payload: dict, timeout: int = 15):
             _note_heartbeat(url, resp.status, None)
             return resp.status, json.loads(resp.read())
     except urllib.error.HTTPError as e:
-        body = e.read()[:300]
+        try:
+            with e:
+                body = e.read()[:300]
+        except (OSError, http.client.HTTPException) as exc:
+            log.debug("POST %s interrupted error response: %s", url, exc)
+            _note_heartbeat(url, 0, None)
+            return 0, None
         log.warning("POST %s -> HTTP %d: %s", url, e.code, body)
         try:
             parsed = json.loads(body)
@@ -1058,13 +1077,13 @@ def run_claim_flow(cfg: configparser.ConfigParser, config_path: str) -> bool:
     code     = resp["claim_code"]
     ttl      = int(resp.get("expires_in_s", 900))
     poll_s   = max(int(resp.get("poll_interval_s", 5)), 2)
-    deadline = time.time() + ttl
+    deadline = time.monotonic() + ttl
     log.info("Pairing code %s (valid %ds) — enter it at %s",
              code, ttl, cfg["cloud"]["server_host"])
 
-    while time.time() < deadline:
+    while (remaining := deadline - time.monotonic()) > 0:
         _write_status("pairing", claim_code=code, device_id=device_id,
-                      serial=serial, expires_at=int(deadline))
+                      serial=serial, expires_at=int(time.time() + remaining))
         status, st = api_post(f"{api_url}/claim/status",
                               {"device_id": device_id, "claim_code": code})
         if status == 200 and st:
@@ -1078,7 +1097,7 @@ def run_claim_flow(cfg: configparser.ConfigParser, config_path: str) -> bool:
             log.info("pairing cancelled from the web UI")
             _write_status("standby", serial=serial)
             return False
-        time.sleep(poll_s)
+        time.sleep(max(0, min(poll_s, deadline - time.monotonic())))
 
     log.info("pairing code expired")
     _write_status("pair_expired", device_id=device_id, serial=serial)
@@ -1155,9 +1174,10 @@ def active_loop(cfg: configparser.ConfigParser, config_path: str = DEFAULT_CONFI
     log.info("SA-02m Cloud Agent active (device %s, heartbeat %ds). "
              "Send-only: no command channel.", device_id, h_interval)
 
-    last_heartbeat = 0.0
-    last_watchdog  = 0.0
-    tunnel         = ensure_frpc_running()
+    # A board may boot without RTC and step its wall clock in either
+    # direction on NTP sync. Schedule from elapsed time, report wall time.
+    last_attempt = last_watchdog = None
+    last_success = None
     cpu_snap       = None
     hb_refusals    = RefusalTracker()
     frps_refusals  = RefusalTracker()
@@ -1171,9 +1191,9 @@ def active_loop(cfg: configparser.ConfigParser, config_path: str = DEFAULT_CONFI
              "present" if device_secret else "absent (legacy grace path)")
 
     while True:
-        now = time.time()
+        now = time.monotonic()
 
-        if now - last_watchdog > WATCHDOG_S:
+        if last_watchdog is None or now - last_watchdog >= WATCHDOG_S:
             tunnel = ensure_frpc_running()
             last_watchdog = now
             # The journal is read on EVERY tick, not only when the unit is
@@ -1192,7 +1212,7 @@ def active_loop(cfg: configparser.ConfigParser, config_path: str = DEFAULT_CONFI
             else:
                 frps_refusals.note_success()
 
-        if now - last_heartbeat > h_interval:
+        if last_attempt is None or now - last_attempt >= h_interval:
             telemetry, cpu_snap = collect_telemetry(cpu_snap)
             payload = {
                 "device_id":  device_id,
@@ -1212,7 +1232,9 @@ def active_loop(cfg: configparser.ConfigParser, config_path: str = DEFAULT_CONFI
             # left on the side channel by api_post, never a 200 body.
             api_post(f"{api_url}/heartbeat", payload)
             verdict = heartbeat_refusal()
-            if verdict["status"] == 200:
+            heartbeat_ok = verdict["status"] == 200
+            if heartbeat_ok:
+                last_success = int(time.time())
                 hb_refusals.note_success()
             else:
                 cls = binding_core.refusal_verdict(
@@ -1222,8 +1244,8 @@ def active_loop(cfg: configparser.ConfigParser, config_path: str = DEFAULT_CONFI
             _write_status("active", device_id=device_id, tunnel=tunnel,
                           serial=cfg["device"]["serial"],
                           identity="present" if device_secret else "absent",
-                          last_heartbeat=int(now))
-            last_heartbeat = now
+                          last_heartbeat=last_success, heartbeat_ok=heartbeat_ok)
+            last_attempt = now
 
         time.sleep(2)
 
