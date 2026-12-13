@@ -437,6 +437,12 @@ def _build_dtv(raw: dict[str, Any] | None, *, fallback_id: str = "") -> dict[str
     ok_flag = bool(raw.get("ok", True)) and bool(controls)
     if age is not None and age > STALE_S:
         ok_flag = False
+    # Retained values from an errored input are not samples. Filter before
+    # choosing the preferred chip, composing sensor lists and converting units.
+    errors = raw.get("errors")
+    if isinstance(errors, dict) and errors:
+        controls = {key: value for key, value in controls.items() if not errors.get(key)}
+        ok_flag = ok_flag and bool(controls)
     press_kpa = _first_float(controls, _DTV_PRESS_KPA_KEYS, lo=50.0, hi=120.0)
     # Onboard 5 temp sensors (band −40..85), then the external analog input
     # appended AFTER them when present, not Off, and not a break sentinel. The
@@ -530,7 +536,12 @@ def _build_ce(raw: dict[str, Any] | None, *, fallback_id: str = "") -> dict[str,
     if age is not None and age > STALE_S:
         ok_flag = False
     errors = raw.get("errors") if isinstance(raw.get("errors"), dict) else {}
-    e_wh = _f(controls.get("energy_active_import"))
+    # Phase currents and voltages retain their last values for diagnostics.
+    # The remaining measurements feed both raw and aggregated history.
+    def measurement(key: str) -> float | None:
+        return None if errors.get(key) else _f(controls.get(key))
+
+    e_wh = measurement("energy_active_import")
     label = device_label("ce", meta.get("addr"), meta.get("port_num"), host=meta.get("host", ""))
     return {
         "id": device_id,
@@ -554,12 +565,12 @@ def _build_ce(raw: dict[str, Any] | None, *, fallback_id: str = "") -> dict[str,
             "c": _f(controls.get("current_c")),
         },
         "power_w": {
-            "a": _f(controls.get("power_a")),
-            "b": _f(controls.get("power_b")),
-            "c": _f(controls.get("power_c")),
-            "total": _f(controls.get("power_total")),
+            "a": measurement("power_a"),
+            "b": measurement("power_b"),
+            "c": measurement("power_c"),
+            "total": measurement("power_total"),
         },
-        "frequency_hz": _f(controls.get("frequency")),
+        "frequency_hz": measurement("frequency"),
         "energy_kwh_import": _energy_kwh(e_wh, CE_ENERGY_DECIMALS),
         "invalid_metrics": [key for key in _CE_PHASE_KEYS if errors.get(key)],
         "alerts": [],

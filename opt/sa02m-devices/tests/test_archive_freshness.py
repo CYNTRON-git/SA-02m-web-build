@@ -176,3 +176,47 @@ def test_ce_failed_phase_control_keeps_live_value_but_leaves_history_gap(tmp_pat
     restored["ts"] = start + 11
     insert_sample(restored, path=db)
     assert detect_ce_events(restored, path=db) == []
+
+
+def test_dtv_bad_preferred_channels_fall_back_and_recover(tmp_path):
+    db = tmp_path / "dtv.db"
+    controls = dict(temp_hdc1080=29, temp_bme280=0, humidity_hdc1080=81,
+                    humidity_bme280=45, pressure_bme280_kpa=101, eco2_zmod=650,
+                    tvoc_zmod=0.3, temp_ext=14, ext_temp_mode=5, light_pct=0, presence=1)
+    failed = ("temp_hdc1080", "humidity_hdc1080", "pressure_bme280_kpa",
+              "eco2_zmod", "tvoc_zmod", "ext_temp_mode", "presence")
+    for i, faults in enumerate((failed, ())):
+        snap = _cache(tmp_path, "dtv-COM4-3", controls, ok=True,
+                      errors=dict.fromkeys(faults, "r"))
+        snap["ts"] = 1700020800 + i
+        insert_sample(snap, path=db)
+        assert snap["dtv"][0]["room_temp"] == (0 if faults else 29)
+    with closing(sqlite3.connect(db)) as conn:
+        rows = conn.execute(
+            "SELECT room_temp, temp_hdc1080, temp_bme280, humidity, humidity_hdc1080, "
+            "pressure_mmhg, eco2_ppm, tvoc_mg_m3, temp_ext, light_pct, presence "
+            "FROM dtv_samples ORDER BY ts").fetchall()
+    assert rows == [(0, None, 0, 45, None, None, None, None, None, 0, None),
+                    (29, 29, 0, 81, 81, 757.6, 650, 0.3, 14, 0, 1)]
+
+
+def test_ce_power_frequency_and_energy_errors_skip_rollups(tmp_path):
+    db = tmp_path / "ce.db"
+    controls = dict(voltage_a=230, power_a=0, power_b=40, power_c=25, power_total=65,
+                    frequency=50, energy_active_import=12000)
+    bad = ("power_b", "power_total", "frequency", "energy_active_import")
+    for i, errors in enumerate(((), bad, ())):
+        controls["energy_active_import"] = (12000, 999999, 12500)[i]
+        snap = _cache(tmp_path, "ce02m3-COM2-14", controls, ok=True,
+                      errors=dict.fromkeys(errors, "r"))
+        snap["ts"] = 1700020800 + i
+        insert_sample(snap, path=db)
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute(
+            "SELECT power_w_a, power_w_b, power_w_c, power_w_total, frequency_hz, "
+            "energy_kwh_import FROM ce_samples ORDER BY ts").fetchall() == [
+                (0, 40, 25, 65, 50, 12), (0, None, 25, None, None, None),
+                (0, 40, 25, 65, 50, 12.5)]
+        assert conn.execute(
+            "SELECT pa_n, pb_n, pc_n, pt_n, e_delta FROM ce_roll ORDER BY grain"
+        ).fetchall() == [(3, 2, 3, 2, 0.5)] * 2

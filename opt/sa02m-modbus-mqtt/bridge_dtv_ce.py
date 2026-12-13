@@ -461,6 +461,8 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
         try:
             t_read = time.monotonic()
             regs = self.read_input_registers(self.address, start, count)
+            if len(regs) != count:
+                raise IOError("short sensor block")
             self._note_read_floor(FMB_EVT_INPUT, start, count, t_read)
             if self._fw_version is None and not self._detect_pending:
                 self._read_fw_version()
@@ -472,6 +474,10 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
         except ScanHold:
             raise
         except Exception as e:
+            for reg in range(start, start + count):
+                entry = self.DTV_REGS.get(reg)
+                if entry and entry[0] in self._sensors_present:
+                    self.pub.pub_error(self.device_id, entry[0], "r")
             self.log_poll_fail("sensor poll", e)
 
     def _poll_coils(self) -> None:
@@ -601,10 +607,11 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
             r = self.read_holding_registers(self.address, 6, 1)
             self._note_ext_temp_mode(int(r[0]) & 0xFFFF)
             self.pub.pub_control(self.device_id, "ext_temp_mode", str(int(r[0]) & 0xFFFF))
+            self.pub.pub_error(self.device_id, "ext_temp_mode", "")
         except ScanHold:
             raise
         except Exception:
-            pass
+            self.pub.pub_error(self.device_id, "ext_temp_mode", "r")
 
     def _writeback_coil(self, coil: int, name: str, on: bool) -> None:
         if self._wb_offline_skip(name):
@@ -790,6 +797,7 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
         # marker waits for all enabled ones (docs/contracts/ce-energy-mqtt.md).
         self._energy_converted: set[str] = set()
         self._energy_unit_announced = False
+        self._failed_batches: set[str] = set()
         self._meter_link_lost = False
         self._cycles_sample: int | None = None
 
@@ -910,13 +918,36 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
             return
         self._meter_link_lost = lost
         if lost:
+            # Restoring the power block cannot validate retained counters.
+            self._failed_batches.update(self._energy_converted)
             self.log.warning("measuring chip link lost: Input 500-679 read 0;"
                              " measurements flagged meta/error=r, not published")
         else:
             self.log.info("measuring chip link restored")
-        err = "r" if lost else ""
-        for name, _units in self._power_controls() + self._energy_controls():
-            self.pub.pub_error(self.device_id, name, err)
+        for batch in ("power", "totals", "phases"):
+            self._publish_batch_error(batch, lost or batch in self._failed_batches)
+
+    def _publish_batch_error(self, batch: str, failed: bool) -> None:
+        if batch == "power":
+            controls = self._power_controls()
+        else:
+            energy = self._energy_controls()
+            controls = energy[:5] if batch == "totals" else energy[5:]
+        for name, _units in controls:
+            self.pub.pub_error(self.device_id, name, "r" if failed else "")
+
+    def _batch_result(self, batch: str, ok: bool) -> None:
+        # A healthy slow energy read cannot validate a failed power block or
+        # vice versa. Emit only transitions, including the first recovery.
+        if ok:
+            if batch not in self._failed_batches:
+                return
+            self._failed_batches.remove(batch)
+        else:
+            if batch in self._failed_batches:
+                return
+            self._failed_batches.add(batch)
+        self._publish_batch_error(batch, not ok or self._meter_link_lost)
 
     def _current_amps(self, raw_ma: int, raw_x10: int | None) -> str | None:
         """Input 510-513 is uint16 mA that saturates at 65534 (65535 is the
@@ -958,6 +989,8 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
             for attempt in range(3):
                 try:
                     part = port.read_input_registers(self.address, start, n)
+                    if len(part) != n:
+                        raise IOError("short power block")
                     last_err = None
                     break
                 except ScanHold:
@@ -985,6 +1018,7 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
         except ScanHold:
             raise
         except Exception as e:
+            self._batch_result("power", False)
             self.log_poll_fail("power poll", e)
             return
         self._note_read_floor(FMB_EVT_INPUT, 500, 48, t_read)
@@ -1027,6 +1061,7 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
         if len(regs) > 47:
             self.pub.pub_control(self.device_id, "asic_temp",
                                  str(self._s16(regs[47])))
+        self._batch_result("power", True)
 
     # Fast Modbus events (CE-02m-3 firmware EN_METER set, 2026-07-18):
     # U phases Input 500-502 (V×10), I phases+N Input 510-513 (A×1000).
@@ -1143,12 +1178,16 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
             return
         factors = self._energy_factors()
         if factors is None:
+            for batch in self._energy_converted:
+                self._batch_result(batch, False)
             return
         units, k = factors
         self._energy_skip_reason = None
         try:
             # 580-599: 5 × uint64 (total AP, AN, RP, RN, S); totals carry K̄
             regs = self.read_input_registers(self.address, 580, 20)
+            if len(regs) != 20:
+                raise IOError("short total energy block")
             if not any(regs):
                 # A fresh meter or a lost chip link: 542-547 tell them apart
                 # (a live chip reports at least its own temperature).
@@ -1169,12 +1208,15 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
         except ScanHold:
             raise
         except Exception as e:
+            self._batch_result("totals", False)
             self.log.debug("energy poll: %s", e)
 
         if self._per_phase_energy:
             try:
                 # 600-611: per-phase active import A,B,C, each with its own K
                 regs = self.read_input_registers(self.address, 600, 12)
+                if len(regs) != 12:
+                    raise IOError("short phase energy block")
                 for i, ph in enumerate(["a", "b", "c"]):
                     val = self._uint64(regs[i*4], regs[i*4+1], regs[i*4+2], regs[i*4+3])
                     self.pub.pub_control(self.device_id, f"energy_active_import_{ph}",
@@ -1183,6 +1225,7 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
             except ScanHold:
                 raise
             except Exception as e:
+                self._batch_result("phases", False)
                 self.log.debug("per-phase energy poll: %s", e)
 
     def _energy_batch_done(self, batch: str) -> None:
@@ -1190,6 +1233,7 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
         after every enabled energy batch has been published converted — never
         at setup or while fail-closed, where a raw value retained by an old
         bridge would still sit under the marker."""
+        self._batch_result(batch, True)
         self._energy_converted.add(batch)
         if self._energy_unit_announced:
             return
