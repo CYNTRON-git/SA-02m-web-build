@@ -1,0 +1,253 @@
+// comment-mutation-proof-exempt: Chromium drives shipped tabs against delayed and failed CGI responses, asserting DOM, request counts and resumed polling.
+import {test, before, after} from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {readFile} from 'node:fs/promises';
+import {chromium} from 'playwright';
+
+const web = new URL('../../www/network_config/', import.meta.url);
+let browser;
+before(async () => { browser = await chromium.launch(); });
+after(async () => { await browser?.close(); });
+const device = {id:'ahu', type:'carel', transport:'tcp', host:'192.0.2.1', address:1};
+const healthy = {
+  'cloud.cgi': {state:'standby', service_active:'active', server_reachable:true},
+  'sa02m_alice_api.cgi': {ok:true, client_enabled:true, status:{state:'connected'}, gateway:{available:true}},
+  'gateway_config.cgi': {ports:{COM1:{enabled:true, mode:'modbus_tcp', tcp_port:1502}}},
+  'gateway_status.cgi': {service_active:true, service_state:'active', ports:{COM1:{running:true}}},
+  'mqtt_config.cgi': {devices:[device]},
+  'mqtt_live.cgi': {ok:true, device:'ahu', controls:{plant_state:'alarm', operating_state:'run'}, errors:{}},
+};
+const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
+async function until(predicate, message) {
+  const until = Date.now() + 4000;
+  while (!await predicate() && Date.now() < until) await wait(15);
+  assert.ok(await predicate(), message);
+}
+
+async function openPanel(t) {
+  const calls = [], errors = [], handlers = {};
+  const server = createServer(async (req,res) => {
+    const url = new URL(req.url,'http://localhost');
+    if (url.pathname.startsWith('/cgi-bin/') || url.pathname.startsWith('/api/')) {
+      const key = req.method+' '+url.pathname.split('/').pop();
+      calls.push(key);
+      res.setHeader('Content-Type','application/json');
+      if (handlers[key]) return handlers[key](res,url);
+      res.end(JSON.stringify(healthy[key.slice(4)] || {}));
+      return;
+    }
+    const file = new URL('.'+url.pathname,web);
+    try {
+      assert.ok(file.href.startsWith(web.href));
+      const data = await readFile(file);
+      res.setHeader('Content-Type',url.pathname.endsWith('.js')?'text/javascript':url.pathname.endsWith('.css')?'text/css':'text/html');
+      res.end(data);
+    } catch { res.writeHead(404); res.end(); }
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const origin = 'http://127.0.0.1:'+server.address().port;
+  const context = await browser.newContext({viewport:{width:1440,height:960}});
+  t.after(async () => {
+    await context.close();
+    server.closeAllConnections();
+    server.close();
+    assert.deepEqual(errors,[]);
+  });
+  await context.addCookies([{name:'session_token',value:'test',url:origin}]);
+  const page = await context.newPage();
+  page.on('pageerror',err=>errors.push(err.message));
+  page.setDefaultTimeout(4000);
+  await page.goto(origin+'/index.html');
+  await page.evaluate(()=>teardownStatusPolling());
+  await page.clock.install();
+  return {page,handlers,count:key=>calls.filter(k=>k===key).length};
+}
+
+test('cloud action is single-flight across polls and recovers from a truncated response',async t=>{
+  const {page,handlers,count}=await openPanel(t);
+  handlers['POST cloud.cgi']=res=>res.write('{');
+  await page.evaluate(()=>systemSelectSub('cloud'));
+  const button=page.locator('#cloud-btn-agent');
+  await button.click();
+  await until(()=>count('POST cloud.cgi')===1,'toggle was submitted');
+  await page.clock.fastForward(5100);
+  await page.waitForTimeout(150);
+  assert.equal(await button.isDisabled(),true,'a poll must not unlock a pending action');
+  await button.evaluate(el=>el.click());
+  await page.clock.fastForward(26000);
+  await page.clock.fastForward(5100);
+  await until(async()=>await button.isEnabled(),'the timeout allows a fresh action after readback');
+  assert.equal(count('POST cloud.cgi'),1);
+});
+
+test('cancel reports CGI rejection instead of success',async t=>{
+  const {page,handlers,count}=await openPanel(t);
+  handlers['GET cloud.cgi']=res=>res.end(JSON.stringify({...healthy['cloud.cgi'],state:'pairing',claim_code:'DEMO'}));
+  handlers['POST cloud.cgi']=res=>res.end(JSON.stringify({ok:false,error:'rejected'}));
+  await page.evaluate(()=>{
+    window.notices=[];
+    window.cardNotice=(text,ok)=>window.notices.push(ok);
+    systemSelectSub('cloud');
+  });
+  await page.locator('#cloud-btn-cancel').click();
+  await page.waitForFunction(()=>window.notices.length);
+  assert.deepEqual(await page.evaluate(()=>window.notices),[false]);
+  assert.equal(count('POST cloud.cgi'),1);
+});
+
+test('manual cloud probe cannot replace a newer status after leaving and returning',async t=>{
+  const {page,handlers,count}=await openPanel(t);
+  let held, reachable=false;
+  handlers['GET cloud.cgi']=(res,url)=>{
+    if(url.searchParams.has('recheck')) {held=res;return;}
+    res.end(JSON.stringify({...healthy['cloud.cgi'],server_reachable:reachable}));
+  };
+  await page.evaluate(()=>systemSelectSub('cloud'));
+  await page.locator('#cloud-recheck').click();
+  await until(()=>!!held,'manual check started');
+  reachable=true;
+  await page.evaluate(()=>{switchTab('dashboard');systemSelectSub('cloud');});
+  await page.locator('#cloud-offline').waitFor({state:'hidden'});
+  held.end(JSON.stringify({...healthy['cloud.cgi'],server_reachable:false}));
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator('#cloud-offline').isVisible(),false);
+  assert.equal(count('GET cloud.cgi'),3);
+});
+
+test('gateway stops when initial status finishes after leaving the tab',async t=>{
+  const {page,handlers,count}=await openPanel(t);
+  let held;
+  handlers['GET gateway_status.cgi']=res=>{held=res;};
+  await page.evaluate(()=>switchTab('gateway'));
+  await until(()=>!!held,'initial status started');
+  await page.evaluate(()=>switchTab('dashboard'));
+  held.end(JSON.stringify(healthy['gateway_status.cgi']));
+  await page.waitForTimeout(150);
+  await page.clock.fastForward(5500);
+  await page.waitForTimeout(150);
+  assert.equal(count('GET gateway_status.cgi'),1,'no polls on a closed gateway');
+});
+
+test('unreadable gateway settings never become editable defaults and recover without F5',async t=>{
+  const {page,handlers,count}=await openPanel(t);
+  handlers['GET gateway_config.cgi']=res=>res.end(JSON.stringify({error:'unavailable',ports:{}}));
+  await page.evaluate(()=>switchTab('gateway'));
+  await until(()=>count('GET gateway_config.cgi')===1,'config requested');
+  await page.locator('[data-gateway-sub="COM1"]').click();
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('#gw-save-btn-COM1:enabled').count(),0,'must not overwrite unknown COM2–COM5');
+  delete handlers['GET gateway_config.cgi'];
+  await page.clock.fastForward(5100);
+  await page.locator('#gw-save-btn-COM1:enabled').waitFor();
+  assert.equal(await page.locator('#gw-tcpport-COM1').inputValue(),'1502');
+});
+
+test('a gateway outage clears live badges without replacing edits, then resumes',async t=>{
+  const {page,handlers,count}=await openPanel(t);
+  await page.evaluate(()=>switchTab('gateway'));
+  await page.locator('#gw-ports-table').waitFor();
+  await page.locator('[data-gateway-sub="COM1"]').click();
+  await page.locator('.gw-port-form-head .badge-ok').waitFor();
+  await page.locator('#gw-tcpport-COM1').fill('2502');
+  handlers['GET gateway_status.cgi']=res=>res.write('{');
+  await page.clock.fastForward(5100);
+  await until(()=>count('GET gateway_status.cgi')===2,'stalled poll started');
+  await page.clock.fastForward(5100);
+  await page.waitForTimeout(100);
+  assert.equal(count('GET gateway_status.cgi'),2,'stalled body must not accumulate requests');
+  await page.clock.fastForward(5100);
+  await page.locator('.gw-port-form-head .badge-unk').waitFor();
+  delete handlers['GET gateway_status.cgi'];
+  await page.clock.fastForward(5100);
+  await page.locator('.gw-port-form-head .badge-ok').waitFor();
+  assert.equal(await page.locator('#gw-tcpport-COM1').inputValue(),'2502');
+});
+
+for(const [lang,label,status] of [['ru','Режим работы установки','Работает'],['en','Unit operating state','Running']]) {
+  test('Carel operating state is readable and read-only in '+lang,async t=>{
+    const {page}=await openPanel(t);
+    await page.evaluate(lang=>window.sa02mI18n.setLang(lang),lang);
+    await page.waitForFunction(lang=>document.documentElement.lang===lang,lang);
+    await page.locator('[data-tab=mqtt]').click();
+    await page.locator('#acc-body-ahu').locator('..').locator('.mqtt-accordion-header').click();
+    const row=page.locator('.mqtt-ch-row').filter({has:page.getByText('operating_state',{exact:true})});
+    await row.locator('.mqtt-ch-live').filter({hasText:/run|Работает|Running/}).waitFor();
+    assert.equal(await row.locator('.mqtt-ch-name').innerText(),label);
+    assert.equal(await row.locator('.mqtt-ch-live').innerText(),status);
+    assert.equal(await row.locator('input,button,select').count(),0);
+  });
+}
+
+for(const [lang,offline,online] of [['ru','Нет связи с облаком','Подключено'],['en','Cloud unreachable','Connected']]) {
+  test('cloud heartbeat failure and recovery in '+lang+' including legacy agents',async t=>{
+    const {page,handlers,count}=await openPanel(t);
+    let report={};
+    handlers['GET cloud.cgi']=res=>res.end(JSON.stringify({...healthy['cloud.cgi'],state:'active',...report}));
+    await page.evaluate(lang=>window.sa02mI18n.setLang(lang),lang);
+    await page.waitForFunction(lang=>document.documentElement.lang===lang,lang);
+    await page.evaluate(()=>systemSelectSub('cloud'));
+    const badge=page.locator('#cloud-conn-state');
+    await badge.locator('.badge-ok').waitFor();
+    assert.equal(await badge.innerText(),online);
+    report={heartbeat_ok:false,last_heartbeat:null};
+    await page.clock.fastForward(5100);
+    await until(()=>count('GET cloud.cgi')===2,'failed heartbeat received');
+    await page.waitForTimeout(150);
+    assert.equal(await badge.innerText(),offline);
+    assert.equal(await page.locator('#cloud-row-ts').isVisible(),false);
+    report={heartbeat_ok:true,last_heartbeat:Math.floor(Date.now()/1000)};
+    await page.clock.fastForward(5100);
+    await badge.locator('.badge-ok').waitFor();
+    assert.equal(await badge.innerText(),online);
+    assert.equal(await page.locator('#cloud-row-ts').isVisible(),true);
+  });
+}
+
+test('tab and section navigation under repeated theme, viewport, language and board changes',async t=>{
+  const {page}=await openPanel(t);
+  const checks=await page.evaluate(async()=>{
+    const views=[];
+    for(const [kind,n] of [['tab',8],['system-sub',5],['gateway-sub',6]]) {
+      const keys=Array.from(document.querySelectorAll('[data-'+kind+']'),el=>el.getAttribute('data-'+kind));
+      if(keys.length!==n) throw Error('Update navigation coverage for '+kind);
+      for(const key of keys) views.push([kind,key]);
+    }
+    return views;
+  });
+  let total=0;
+  for(const width of [390,1440]) {
+    await page.setViewportSize({width,height:900});
+    for(const theme of ['dark','light']) for(const variant of ['sa02m-1eth','sa02m-2eth']) for(const lang of ['ru','en']) {
+      await page.evaluate(({theme,variant,lang})=>{
+        document.documentElement.setAttribute('data-theme',theme);
+        applyVariantVisibility(variant);
+        window.sa02mI18n.setLang(lang);
+      },{theme,variant,lang});
+      await page.waitForFunction(()=>!document.getElementById('lang-toggle').disabled);
+      const failures=await page.evaluate(async ({checks,variant})=>{
+        const failures=[];
+        const click=(kind,key)=>document.querySelector('[data-'+kind+'="'+key+'"]').click();
+        const frame=()=>new Promise(requestAnimationFrame);
+        for(const [kind,key] of checks) {
+          const tab=kind==='tab'?key:kind.split('-')[0];
+          if(!document.querySelector('#tab-'+tab+'.active') && kind!=='tab') click('tab',tab);
+          click(kind,key);
+          await frame();
+          const panel=document.querySelector('#tab-'+tab+'.active');
+          const r=panel?.getBoundingClientRect();
+          if(!r?.width||r.left < -1||r.right>innerWidth+1||document.documentElement.scrollWidth>innerWidth+1)
+            failures.push([kind,key,r?.left,r?.right]);
+          if(kind!=='tab'&&!document.querySelector('[data-'+kind+'="'+key+'"].active')) failures.push([kind,key,'inactive']);
+          if(kind==='system-sub'&&document.getElementById('sys-pane-'+key).hidden) failures.push([kind,key,'hidden']);
+          if(tab==='network'&&!!panel.querySelector('[data-hide-for="sa02m-1eth"]').getBoundingClientRect().width!==(variant==='sa02m-2eth'))
+            failures.push([kind,key,'wrong Ethernet variant']);
+        }
+        return failures;
+      },{checks,variant});
+      assert.deepEqual(failures,[],JSON.stringify({width,theme,variant,lang,failures}));
+      total+=checks.length;
+    }
+  }
+  assert.equal(total,304);
+});

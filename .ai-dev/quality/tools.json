@@ -2430,6 +2430,15 @@
       "init": "python3 + bash (Linux: AF_UNIX, /proc; reads status.cgi as UTF-8) — run under WSL / Linux CI: python3 scripts/dev/test-status-coordinator-projection.py"
     },
     {
+      "id": "integration-recovery-browser",
+      "checks": "Chromium drives tab lifetimes, cloud actions and heartbeat, serial gateway outages, Carel state, navigation geometry, RU/EN and both boards.",
+      "config": null,
+      "run": "node --test scripts/dev/integration-recovery-browser.mjs",
+      "beat": "build",
+      "covers": ["www/network_config/", "scripts/dev/integration-recovery-browser.mjs", "docs/contracts/cloud-agent-status.md"],
+      "init": "Existing scripts/dev Playwright and Chromium. Local synthetic CGI only."
+    },
+    {
       "id": "status-reliability-browser",
       "checks": "Chromium verifies rendered service state, long labels, failed optional GET lifecycles and actual service actions through the global fetch guard: unfinished JSON bodies, bounded recovery, no duplicate POST and independent state verification before button unlock in desktop/mobile RU/EN.",
       "config": null,

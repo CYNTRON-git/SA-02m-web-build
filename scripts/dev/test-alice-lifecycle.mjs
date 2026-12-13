@@ -240,3 +240,29 @@ test('a locally unserializable command cannot poison the shared read gate',async
     assert.deepEqual(w.received,['initial','still-live']);
   } finally {w.close();}
 });
+
+for (const stalled of ['headers','body']) {
+  test('a missing Alice POST '+stalled+' response cannot permanently stop all shared readers',async()=>{
+    const w=world();
+    try {
+      w.context.aliceTabInit();await w.settle(0,payload('initial'));
+      const result=w.context.sa02mAliceApi({action:'enable'}).then(()=>false,()=>true);
+      let finish;
+      if(stalled==='body') {
+        w.requests[1].resolve({ok:true,json:()=>new Promise(resolve=>{finish=resolve;})});
+        await flush();
+      }
+      await w.advance(24999);
+      assert.equal(w.requests.length,2,'a pending mutation holds back the poll');
+      await w.advance(1);
+      assert.equal(w.requests.length,3,'resume one read after the command reply deadline');
+      assert.equal(await result,true,'an unconfirmed command must not report success');
+      assert.equal(w.requests[1].options.signal,undefined);
+      await w.settle(2,payload('recovered'));
+      if(finish) finish({ok:true}); else await w.settle(1,{ok:true});
+      await w.advance(5000);
+      assert.deepEqual(w.requests.map(r=>r.options.method),['GET','POST','GET','GET']);
+      assert.deepEqual(w.received,['initial','recovered']);
+    } finally {w.close();}
+  });
+}
