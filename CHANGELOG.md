@@ -5,6 +5,18 @@
 
 ---
 
+## 1.0.8.6 - Recovery and measurement validity (December 2026, bench candidate)
+
+- **Cloud**. Measure report intervals, pairing lifetime and watchdog checks with a monotonic clock. Preserve the last acknowledged report on transport failures and publish status atomically.
+- **Panel**. Resume polling after a lost response. Protect the COM configuration and service state from late reads, avoid duplicate submissions, and distinguish a stopped agent from a working connection.
+- **Measurements**. Confirm Carel availability on a complete poll, flag non-finite readings, and keep the operating state separate from the alarm indication. Read the MP02 alarm reaction where available. Exclude failed DTV, CE and MTD readings from live values and history. Keep energy stale until its own read succeeds.
+- **HomeKit**. Mark a sensor unavailable when it loses all mapped measurement properties. A zero reading remains valid.
+- **Board**. Include the reviewed RTC result and shared-bus retry changes. See [qualification and remaining device tests](docs/audits/2026-12-13-sa02m-1086.md) before any deployment.
+
+## 1.0.8.5 - Mixed device discovery (December 2026, previous test build)
+
+- The 1ETH trial included mixed WB and MR identification. The assembly baseline for the next candidate is the audited application tree at `8fd7ac8d`. The [R2 board record](docs/audits/2026-12-10-sa136-postflash-r2.md) describes a specific installed image.
+
 ## 1.0.8.4 - Показания выходов и управление службами (декабрь 2026)
 
 - При загрузке СА-02м применяет постоянный MAC каждого Ethernet-порта до DHCP. MPLC проверяет адрес основного порта перед запуском, в том числе после позднего переименования интерфейса.
