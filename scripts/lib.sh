@@ -699,6 +699,106 @@ $//' "$dst/$(basename "$f")" 2>/dev/null || true
     return 0
 }
 
+# sa02m_install_logrotate SRC DST [install|system] [BACKUPS]
+# logrotate scans regular files in its include directory, including
+# leftovers from sed -i. Stage in a private subdirectory on the same filesystem.
+# The system step also recovers zero-filled rules left by old images.
+sa02m_install_logrotate() {
+    python3 - "$1" "$2" "${3:-install}" "${4:-/var/backups}" <<'PY'
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+
+source, target = map(Path, sys.argv[1:3])
+mode, backups = sys.argv[3], Path(sys.argv[4])
+live = target.parent
+live.mkdir(mode=0o755, exist_ok=True)
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+def backup(path, reason):
+    backups.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=backups, prefix=f"{path.name}.logrotate.{reason}.", delete=False) as f:
+        f.write(path.read_bytes())
+        f.flush()
+        os.fsync(f.fileno())
+    sync_dir(backups)
+    print(f"logrotate: {path} -> {f.name}")
+
+def install(src, dest):
+    if dest.is_symlink() or (dest.exists() and not dest.is_file()):
+        raise ValueError(f"not a regular rule: {dest}")
+    data = src.read_bytes().replace(b"\r\n", b"\n")
+    if not data.strip() or b"\0" in data or b"\r" in data:
+        raise ValueError(f"invalid rule bytes: {src}")
+    if not data.endswith(b"\n"):
+        data += b"\n"
+    if dest.exists() and dest.read_bytes() == data:
+        meta = dest.stat()
+        if meta.st_mode & 0o7777 == 0o644 and meta.st_uid == meta.st_gid == 0:
+            return
+    with tempfile.TemporaryDirectory(dir=live, prefix=".sa02m-rule.") as tmp:
+        staged = Path(tmp) / dest.name
+        with staged.open("xb") as f:
+            f.write(data)
+            f.flush()
+            os.fchown(f.fileno(), 0, 0)
+            os.fchmod(f.fileno(), 0o644)
+            os.fsync(f.fileno())
+        if dest.exists():
+            backup(dest, "previous")
+        os.replace(staged, dest)
+        sync_dir(live)
+
+def retire(path, reason):
+    backup(path, reason)
+    path.unlink()
+    sync_dir(live)
+
+if mode == "system":
+    # Ubuntu Noble logrotate 3.21 default taboo extensions. A symlink to
+    # a regular vendor rule counts, but never quarantine a symlink.
+    ignored = ("~", ",v", ".bak", ".cfsaved", ".disabled", ".dpkg-bak", ".dpkg-del",
+               ".dpkg-dist", ".dpkg-new", ".dpkg-old", ".dpkg-tmp", ".rpmnew",
+               ".rpmorig", ".rpmsave", ".swp", ".ucf-dist", ".ucf-new", ".ucf-old")
+    vendor = None
+    for path in sorted(live.iterdir()):
+        if path.name.endswith(ignored) or ".rhn-cfg-tmp-" in path.name:
+            continue
+        if path == target or not path.is_file():
+            continue
+        data = path.read_bytes()
+        if data and not any(data):
+            if path.is_symlink():
+                continue
+            reference = source.parent / path.name
+            if reference.is_file():
+                install(reference, path)
+            else:
+                retire(path, "corrupt")
+        elif re.search(rb"^[^#\n]*/var/log/mplc4/", data, re.MULTILINE):
+            vendor = path
+    # The vendor's rule takes precedence. Duplicate paths break every rotation.
+    if vendor:
+        print(f"logrotate: /var/log/mplc4 handled by {vendor}")
+        if target.is_file() and not target.is_symlink():
+            retire(target, "superseded")
+    elif source.is_file():
+        install(source, target)
+    elif target.is_file() and not target.is_symlink() and target.stat().st_size and not any(target.read_bytes()):
+        retire(target, "corrupt")
+else:
+    install(source, target)
+PY
+}
+
 # sa02m_atomic_install [-m MODE] [-o OWNER] [-g GROUP] SRC DST
 # Land a LIVE-PATH file (a systemd unit / drop-in under /etc/systemd/system, a
 # helper under /usr/local/*) so that a hard reset at ANY instant leaves DST

@@ -60,7 +60,7 @@ sa02m_atomic_install -m 0644 "$UNIT_SRC/sa02m-agent-api.service" /etc/systemd/sy
 sa02m_atomic_install -m 0644 "$UNIT_SRC/sa02m-user@.service" /etc/systemd/system/sa02m-user@.service
 sa02m_install_sudoers "$BASE_DIR/etc/sudoers.d/sa02m-agent-api" /etc/sudoers.d/sa02m-agent-api
 install -m 0644 -o root -g root "$BASE_DIR/etc/tmpfiles.d/sa02m-agent-api.conf" /etc/tmpfiles.d/sa02m-agent-api.conf
-install -m 0644 -o root -g root "$BASE_DIR/etc/logrotate.d/sa02m-agent-api" /etc/logrotate.d/sa02m-agent-api
+sa02m_install_logrotate "$BASE_DIR/etc/logrotate.d/sa02m-agent-api" /etc/logrotate.d/sa02m-agent-api || exit 1
 if command -v systemd-tmpfiles >/dev/null 2>&1; then
     systemd-tmpfiles --create /etc/tmpfiles.d/sa02m-agent-api.conf || true
 fi

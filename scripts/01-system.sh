@@ -523,65 +523,8 @@ if [ -f "$ETC_REPO/systemd/sa02m-journald.conf" ]; then
     fi
 fi
 
-# ── logrotate для /var/log/mplc4 ───────────────────────────────────────────
-# Каталог MPLC4 не ротировался никем: на стендовой плате это 45 МБ из 51 МБ
-# всего /var/log.
-# Ставится ДО самопочинки и `logrotate -d` ниже по двум причинам: (a) 09-mplc.sh
-# выходит рано, когда vendor-payload отсутствует, и плата с MPLC из базового
-# образа правила бы не получила; (b) установка перед валидацией заставляет этот
-# же запуск доказать, что новый конфиг парсится.
-# Страховка от двойной ротации (несущая, не декоративная): ротирует ли вендор
-# свои логи сам, из репозитория не видно. logrotate считает один и тот же путь в
-# двух конфигах фатальной ошибкой и валит ВЕСЬ прогон — тот же класс «один битый
-# конфиг роняет logrotate.service», что и в блоке ниже. Поэтому при чужом
-# правиле на /var/log/mplc4 своё не ставим.
-if [ -f "$ETC_REPO/logrotate.d/sa02m-mplc4" ]; then
-    LR_MPLC_DUP=""
-    for lr_other in /etc/logrotate.d/*; do
-        [ -f "$lr_other" ] || continue
-        case "$lr_other" in */sa02m-mplc4) continue ;; esac
-        if grep -qE '^[^#]*/var/log/mplc4/' "$lr_other" 2>/dev/null; then
-            LR_MPLC_DUP="$lr_other"
-            break
-        fi
-    done
-    if [ -n "$LR_MPLC_DUP" ]; then
-        # Снимаем и своё правило, если его поставил прошлый запуск: вендор мог
-        # добавить своё позже, и тогда конфликт разрешается в его пользу —
-        # главное, чтобы logrotate продолжал работать.
-        rm -f /etc/logrotate.d/sa02m-mplc4
-        log WARN "logrotate: /var/log/mplc4 уже описан в $LR_MPLC_DUP — своё правило не ставим/снимаем (дублирующий путь валит весь прогон logrotate)"
-    else
-        install -m 0644 -o root -g root "$ETC_REPO/logrotate.d/sa02m-mplc4" /etc/logrotate.d/sa02m-mplc4
-        # CRLF в конфиге logrotate роняет его на каждой загрузке — это уже
-        # происходило с sa02m-flasher (BUGLOG [2026-06-03 09:40]). В репозитории
-        # закрыто .gitattributes, здесь — на случай checkout'а без него.
-        sed -i 's/\r$//' /etc/logrotate.d/sa02m-mplc4
-        log OK "logrotate: правило sa02m-mplc4 установлено (/var/log/mplc4/*.log + nginx)"
-    fi
-fi
-
-# ── logrotate: самопочинка конфигов после клонирования образа ───────────────
-# После PiShrink-клона на .136 встречался NUL-обнулённый /etc/logrotate.d/wtmp
-# (ext4 zero-fill: метаданные записаны, данные не доехали) и осиротевший
-# sed-темпфайл. Один битый конфиг валит logrotate.service целиком (exit 1),
-# и приёмка hardpy (test_66, systemctl --failed) корректно падает.
-rm -f /etc/logrotate.d/sed?????? 2>/dev/null || true
-for lr_cfg in /etc/logrotate.d/*; do
-    [ -f "$lr_cfg" ] || continue
-    # непустой файл без единой печатной строки = NUL-мусор
-    if [ -s "$lr_cfg" ] && ! grep -q . "$lr_cfg"; then
-        lr_base=$(basename "$lr_cfg")
-        if [ -f "$ETC_REPO/logrotate.d/$lr_base" ]; then
-            install -m 644 -o root -g root "$ETC_REPO/logrotate.d/$lr_base" "$lr_cfg"
-            sed -i 's/\r$//' "$lr_cfg"
-            log OK "logrotate: восстановлен битый $lr_cfg из репо"
-        else
-            mv -f "$lr_cfg" "/var/backups/$lr_base.logrotate.corrupt"
-            log WARN "logrotate: $lr_cfg был NUL-мусором, убран в /var/backups (эталона в репо нет)"
-        fi
-    fi
-done
+# Keep the MPLC rule in the system step even on images without a vendor payload.
+sa02m_install_logrotate "$ETC_REPO/logrotate.d/sa02m-mplc4" /etc/logrotate.d/sa02m-mplc4 system || exit 1
 if logrotate -d /etc/logrotate.conf >/dev/null 2>&1; then
     log OK "logrotate: конфигурация валидна (logrotate -d)"
 else
