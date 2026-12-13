@@ -124,8 +124,8 @@
     "sha256": "08e725f24e14eb85c7eed5d95bedb031c0fc05fdd1f68318ac98101f359637cf"
   },
   "opt/sa02m-alice/sa02m_alice/config/topics.py": {
-    "bytes": 12086,
-    "sha256": "8b422f3f4004a542f448fea000fe098367a406c30f052846baa2d0b226c41ad1"
+    "bytes": 12109,
+    "sha256": "21dd8f7cae018d6a795db6ad448a4acb47c8cf6ca8180eacab6369b3d2731b4e"
   },
   "opt/sa02m-alice/sa02m_alice/home/__init__.py": {
     "bytes": 77,
@@ -192,8 +192,8 @@
     "sha256": "ecde42cdbbdf79734cca82b3a889fe5870d800cb87be0b3ea3e72a9aa9ba83ec"
   },
   "opt/sa02m-homekit/sa02m_homekit/engine.py": {
-    "bytes": 18456,
-    "sha256": "d6dcb1b496c45ec21949b6dff98f091c6745f861171502dbc09f7df289a8119e"
+    "bytes": 18970,
+    "sha256": "e7be92900aa0b7b37ff51db85ad2700563bed2602521409940b7c591259a8a63"
   },
   "opt/sa02m-homekit/sa02m_homekit/fsutil.py": {
     "bytes": 4839,
@@ -244,8 +244,8 @@
     "sha256": "b9c755d6569d4b13ae6e8b845c21b76adfb4cfdcd2228da7db21d9e94af52ea2"
   },
   "opt/sa02m-modbus-mqtt/bridge_carel.py": {
-    "bytes": 30390,
-    "sha256": "17aa8abc54256a7429617df28e35df0c29a158ddcbd041363406c5fee80749d6"
+    "bytes": 31015,
+    "sha256": "6c1a2db25d65a25da547081979f22ef18166fbe1d5301f63cb380c6c01784ffe"
   },
   "opt/sa02m-modbus-mqtt/bridge_device.py": {
     "bytes": 31038,
@@ -256,8 +256,8 @@
     "sha256": "78b4f70bd8862e11203040ef5e7a96316d4d06ad8bf45f965472d87f0247684c"
   },
   "opt/sa02m-modbus-mqtt/bridge_dtv_ce.py": {
-    "bytes": 60471,
-    "sha256": "27d0a7df6569ea61f8141828671ea290842f44615b04533439e97827a38d3f07"
+    "bytes": 62614,
+    "sha256": "570aae2c1eac2298ab41aac710bfd09b03ef8433d3a9c6e2e67cc2817fbe5661"
   },
   "opt/sa02m-modbus-mqtt/bridge_fmb.py": {
     "bytes": 54974,
@@ -332,8 +332,8 @@
     "sha256": "9e54ed2e30eafd5c96a3c93b4caab24b2b45165aa461d66495a8367e6a98fb42"
   },
   "opt/sa02m-modbus-mqtt/mqtt_bus_scan.py": {
-    "bytes": 47958,
-    "sha256": "a0b7bba6298ac3afb8954effb049fdd8baaacd148bc93e8458cb2c13900fb7b5"
+    "bytes": 56517,
+    "sha256": "78d007ae3ade478ff7fa687d6ad0698d2d3cc01bbeb21b3a304c911125b74919"
   },
   "opt/sa02m-modbus-mqtt/mqtt_live_snapshot.py": {
     "bytes": 4291,
@@ -348,8 +348,8 @@
     "sha256": "07a694f3e6f18b97c0c24c5d710cddcc7446df3ed5e7ea7801a70567cfa44c69"
   },
   "opt/sa02m-modbus-mqtt/sa02m_telemetry.py": {
-    "bytes": 89323,
-    "sha256": "2e095beb0711c8a0522af82d9af6347d2d97e5f02914f188f1e1d9764c32cede"
+    "bytes": 90176,
+    "sha256": "c718aae0bdbd6bd7d87838917abd8ad91651ffa7c24603f7fb713c856c65a9d8"
   },
   "opt/sa02m-rules/sa02m_rules/__init__.py": {
     "bytes": 95,

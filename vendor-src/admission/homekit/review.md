@@ -16,6 +16,18 @@ uses the web account and the bridge's existing config parser. The separate
 Home Connect branch of the worker imports its own config parser and file helpers.
 The wheelhouse, Python distributions, bundled provider and two SBOMs are unchanged.
 
+Source compatibility addendum, 13 December 2026. The candidate changes
+six files relative to the 4 December inventory. The scan now identifies mixed
+WB and MR modules and imports the standard signal module. Telemetry delays
+retries on an occupied bus. Carel adds a read-only operating state and counts
+complete polls. DTV and CE mark failed readings. The HomeKit engine signals
+an unavailable sensor when all of its mapped readings are missing. Buttons
+and command targets keep their existing semantics. The engine and registry
+tests include lost readings, recovery and zero values. No native dependency
+or installer changed. The earlier artifact review below remains historical.
+ARMv7 installation, physical pairing and current release admission for this
+candidate have not been established by this source check.
+
 The complete upstream archive contains 313 CNA records. Upstream npm semver
 evaluated all 411 supported ranges. The previous 4.0.3 version matched 16
 advisories. Version 4.1.1 matched zero. The independent historical review
@@ -78,7 +90,7 @@ Python dependencies run in their respective admission scopes.
     "wheel_sha256": "fe98363c62de07fa9ac1644432df4981eeefede15d14284b75dd365493b0a4dd"
   },
   "assessment": "OpenSSL upstream range evaluation, independently repeated on 2026-12-04",
-  "builder_inputs_sha256": "338e30779c5066a3a977ce966e4b6556842ee65a28b007509b46ee4189167d03",
+  "builder_inputs_sha256": "1969d76e54f792cc79ea651beb5cc2baa9c996c83e7c4eeded5a6f24b11d8a40",
   "extra_source_files": {
     "etc/sa02m-homekit/sa02m-homekit.conf": "7ef6ec23074899765c6e9aed2266b87d1d8ad38f7b4782857efe926cd61ba5f2",
     "etc/sudoers.d/sa02m-homeconnect": "d36e8d94a2b1d028592609725679dd248ec91c07c7e6d040249dc52decc0d85f",
@@ -143,7 +155,7 @@ Python dependencies run in their respective admission scopes.
     "rows_sha256": "13d1841850fbe1665496e888d4f8e233bf51bce2bef9835e80f8d54f712c1544"
   },
   "package_files_sha256": "09f4f673b70c7b2c0f0e338497de54eff82182a895a3de1bb24bc2daf16b71c0",
-  "product_files_sha256": "96fc31e94519d37dbd4e45cd7da92b05b009b8f70458b1f797dd4326aa186e9f",
+  "product_files_sha256": "00d5a81db1901bcf8a3cc42ad6e1607b328995c3efcf088e81c59f54a032246a",
   "records": [],
   "schema": 2,
   "scope": "Exact optional HomeKit ARM payload and verified absent factory module on target 136",
