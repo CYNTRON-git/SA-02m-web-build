@@ -1,0 +1,81 @@
+{
+  "commit": "ab2e81cf269e518602c6b97ad29f47424624735a",
+  "source_sha256": "dba538741fc0bc2acf749adba00055c04c0b49f76df84208f7b0fc7feb9a8079",
+  "registry_sha256": "21f62331e9a74a08a33e26abdaa50ce51cd7cce7370890a558055e03d24acfa4",
+  "script_sha256": "da9031fb7af1e6c3e9815976a7628091125791d738523e5c6ca04a84988ba987",
+  "log_sha256": "957fdfc11353edfb2ab80cc6c181b9500ead9bd5e5074876060ecd4e105addd5",
+  "guest": {
+    "kernel": "Linux sa02m-disposable 6.8.0-155-generic #155-Ubuntu SMP PREEMPT_DYNAMIC Wed Dec  2 12:46:24 UTC 2026 aarch64 aarch64 aarch64 GNU/Linux",
+    "engine": "podman version 4.9.3",
+    "systemd": "systemd 255 (255.4-1ubuntu8.19)",
+    "os": "PRETTY_NAME=\"Ubuntu 24.04.5 LTS\"",
+    "hardware": "QEMU HVF, arm64, no network adapters, no host mounts"
+  },
+  "results": {
+    "rc6-opt-in-tun": {
+      "run": "python3 scripts/dev/test-rc6-tun.py",
+      "status": 0,
+      "seconds_with_setup": 0.5
+    },
+    "runtime-image-capture": {
+      "run": "bash scripts/dev/test-imaging-donor-cleanup.sh && bash scripts/dev/test-managed-image-capture.sh && bash scripts/dev/test-managed-image-stream.sh && python3 scripts/dev/test-final-image-zerofill.py && python3 scripts/dev/test-image-bench-staging.py && python3 scripts/dev/test-image-codesys-state.py",
+      "status": 0,
+      "seconds_with_setup": 1.4
+    },
+    "install-code-modes": {
+      "run": "python3 scripts/dev/run-disposable-systemd-test.py install-code-modes",
+      "status": 0,
+      "seconds_with_setup": 1.17
+    },
+    "rootfs-policy-loop": {
+      "run": "python3 scripts/dev/run-disposable-systemd-test.py rootfs-loop",
+      "status": 0,
+      "seconds_with_setup": 0.5
+    },
+    "runtime-image-seal": {
+      "run": "python3 scripts/dev/run-disposable-systemd-test.py runtime-image",
+      "status": 0,
+      "seconds_with_setup": 2.05
+    },
+    "system-actions-systemd": {
+      "run": "python3 scripts/dev/run-disposable-systemd-test.py system-actions",
+      "status": 0,
+      "seconds_with_setup": 3.12
+    },
+    "service-worker-systemd": {
+      "run": "python3 scripts/dev/run-disposable-systemd-test.py service-worker",
+      "status": 0,
+      "seconds_with_setup": 4.79
+    },
+    "journal-completion-systemd": {
+      "run": "python3 scripts/dev/run-disposable-systemd-test.py journal",
+      "status": 0,
+      "seconds_with_setup": 7.44
+    },
+    "runtime-old-online-systemd": {
+      "run": "python3 scripts/dev/run-disposable-systemd-test.py old-online",
+      "status": 0,
+      "seconds_with_setup": 16.35
+    },
+    "site-vpn-systemd": {
+      "run": "python3 -B scripts/dev/test-site-vpn-systemd.py",
+      "status": 0,
+      "seconds_with_setup": 13.46
+    },
+    "runtime-transition-systemd": {
+      "run": "python3 scripts/dev/run-disposable-systemd-test.py runtime-transition",
+      "status": 0,
+      "seconds_with_setup": 42.59
+    },
+    "mplc-systemd": {
+      "run": "python3 scripts/dev/run-disposable-systemd-test.py mplc",
+      "status": 0,
+      "seconds_with_setup": 125.04
+    },
+    "console-root-auth": {
+      "run": "sudo -n --preserve-env=SA02M_ROOT_AUTH_DISPOSABLE python3 -B scripts/dev/test-root-auth.py",
+      "status": 0,
+      "seconds_with_setup": 83.28
+    }
+  }
+}
