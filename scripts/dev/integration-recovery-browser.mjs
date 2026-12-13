@@ -454,3 +454,49 @@ test('a late settings read after reopening the gateway cannot undo an accepted p
   assert.equal(submitted[1].ports.COM1.baudrate,115200,'the later COM2 save preserves COM1');
   assert.equal(stale.length,0,'no old full-map reads during the pending save');
 });
+
+test('repeated temporary HTTP 503 on gateway and cloud with tab churn', async t=>{
+  const {page,handlers,count}=await openPanel(t);
+  const cycles=process.env.SA02M_RECOVERY_STRESS==='1' ? 50 : 3;
+  const expectedPolls=2*cycles+1;
+  let down=false;
+  const key='GET cloud.cgi';
+  handlers[key]=res=>{
+    if(down) res.writeHead(503);
+    res.end(JSON.stringify(down?{}:{...healthy['cloud.cgi'],state:'active',heartbeat_ok:true}));
+  };
+  await page.evaluate(()=>systemSelectSub('cloud'));
+  await page.locator('#cloud-conn-state .badge-ok').waitFor();
+  const twoStates=async (success,failure)=>{
+    for(let i=0;i<cycles;i++) {
+      down=true;
+      await page.clock.fastForward(5100);
+      await page.locator(failure).waitFor();
+      down=false;
+      await page.clock.fastForward(5100);
+      await page.locator(success).waitFor();
+    }
+  };
+  await twoStates('#cloud-conn-state .badge-ok','#cloud-conn-state .badge-err');
+  assert.equal(count(key),expectedPolls);
+  await page.evaluate(()=>switchTab('gateway'));
+  await page.locator('#gw-ports-table').waitFor();
+  await page.locator('[data-gateway-sub="COM1"]').click();
+  handlers['GET gateway_status.cgi']=res=>{
+    if(down) res.writeHead(503);
+    res.end(JSON.stringify(down?{}:healthy['gateway_status.cgi']));
+  };
+  await twoStates('.gw-port-form-head .badge-ok','.gw-port-form-head .badge-unk');
+  assert.equal(count('GET gateway_status.cgi'),expectedPolls);
+  assert.equal(count('GET gateway_config.cgi'),1);
+  assert.equal(count(key),expectedPolls);
+  assert.equal(count('POST cloud.cgi'),0);
+  assert.equal(count('POST gateway_config.cgi'),0);
+  await page.evaluate(()=>{for(let i=0;i<100;i++){systemSelectSub('home');systemSelectSub('cloud');switchTab('gateway');switchTab('dashboard');}});
+  await page.waitForTimeout(300);
+  const snapshot=()=>[key,'GET gateway_status.cgi','GET sa02m_alice_api.cgi','GET sa02m_homekit_api.cgi','GET sa02m_homeconnect_api.cgi'].map(count);
+  const baseline=snapshot();
+  for(let i=0;i<50;i++) await page.clock.fastForward(5100);
+  assert.deepEqual(snapshot(),baseline);
+  t.diagnostic(cycles+' recoveries per card, 100 navigation cycles, 255 s idle');
+});
