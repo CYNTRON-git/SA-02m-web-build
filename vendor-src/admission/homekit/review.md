@@ -31,6 +31,18 @@ steps and native dependencies are unchanged. The earlier artifact review below r
 ARMv7 installation, physical pairing and current release admission for this
 candidate have not been established by this source check.
 
+Follow-up for the same TEST application. Eight additional inputs changed
+from the 93a44002 tree. The event bridge rechecks CE firmware after a
+line interruption, invalidates pending replies on a new lease and filters
+unconfirmed measurements. The Alice client,
+Socket.IO adapter, binding helpers and configuration API handle interrupted
+unlink, stale enrollment responses and incomplete issue results. Readers
+and writers share a lock during publication of a replacement enrollment.
+The config service publishes its local socket after listen succeeds. The
+HomeKit engine, Python dependencies, wheel hashes and installation recipe
+are unchanged by this follow-up. This inventory only binds the changed
+sources. Release admission still requires the target evidence.
+
 Installer addendum, 13 December 2026. The shared library gains one
 logrotate helper called by the system, flasher and agent installation steps.
 It is not called by the HomeKit, Alice or rules install steps. No interpreter,
@@ -99,7 +111,7 @@ Python dependencies run in their respective admission scopes.
     "wheel_sha256": "fe98363c62de07fa9ac1644432df4981eeefede15d14284b75dd365493b0a4dd"
   },
   "assessment": "OpenSSL upstream range evaluation, independently repeated on 2026-12-04",
-  "builder_inputs_sha256": "45685daf2bac8f20df8fdbc35d75e748925114435640d621d75aabad8781e720",
+  "builder_inputs_sha256": "20a5db38f86d1846204214799614c95482c7b4ccef347d0d6811d89eefbba613",
   "extra_source_files": {
     "etc/sa02m-homekit/sa02m-homekit.conf": "7ef6ec23074899765c6e9aed2266b87d1d8ad38f7b4782857efe926cd61ba5f2",
     "etc/sudoers.d/sa02m-homeconnect": "d36e8d94a2b1d028592609725679dd248ec91c07c7e6d040249dc52decc0d85f",
@@ -164,7 +176,7 @@ Python dependencies run in their respective admission scopes.
     "rows_sha256": "13d1841850fbe1665496e888d4f8e233bf51bce2bef9835e80f8d54f712c1544"
   },
   "package_files_sha256": "09f4f673b70c7b2c0f0e338497de54eff82182a895a3de1bb24bc2daf16b71c0",
-  "product_files_sha256": "802f81e004d880f24f4664d9740c2a7013a4afc0f3d64e962106e581151e262f",
+  "product_files_sha256": "2fd8ec184c03a879dbbe30696aba5627bf12f55da10ed124bf730ee14d5eb6a3",
   "records": [],
   "schema": 2,
   "scope": "Exact optional HomeKit ARM payload and verified absent factory module on target 136",

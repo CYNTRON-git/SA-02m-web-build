@@ -7,6 +7,9 @@
 
 ## 1.0.8.6 - Recovery and measurement validity (December 2026, bench candidate)
 
+- **Alice and cloud control**. Retire disconnected sessions before retrying. Ignore delayed commands, names and unlink replies from previous sessions or enrollments. Keep the cleanup failure visible until recovery and restore the prior enrollment on an isolated write failure. Publish the local configuration socket only when it is listening.
+- **CE-02m-3**. Check firmware and renew subscriptions after a line handover. Discard old acknowledgements, malformed subscription replies and measurements outside confirmed ranges.
+- **Update**. Fail the health check if the transaction delivered the version file and it disappeared before commit. Test a normal update from the 1.0.8.2 runner and rollback on a stale application version.
 - **Cloud**. Measure report intervals, pairing lifetime and watchdog checks with a monotonic clock. Preserve the last acknowledged report on transport failures and publish status atomically. Reload the current catalogue before the gateway can request it during reconnection.
 - **Panel**. Resume polling after a lost response. Protect the COM configuration and service state from late reads, avoid duplicate submissions, and distinguish a stopped agent from a working connection.
 - **Measurements**. Confirm Carel availability on a complete poll, flag non-finite readings, and keep the operating state separate from the alarm indication. Read the MP02 alarm reaction where available. Exclude failed DTV, CE and MTD readings from live values and history. Keep energy stale until its own read succeeds.

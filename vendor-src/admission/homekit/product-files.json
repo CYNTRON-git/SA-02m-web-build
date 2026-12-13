@@ -32,8 +32,8 @@
     "sha256": "4ca9fd088734ebb5f6011dc06c069200aed288488a880bb717de72fc24df8892"
   },
   "opt/sa02m-alice/sa02m_alice/client/main.py": {
-    "bytes": 43910,
-    "sha256": "cf8459102471e187efd59843f4070f05f7a130a72b2ab1eba63d23651919061f"
+    "bytes": 45680,
+    "sha256": "f073313c5746038f5ddb03d01ff42d064a02100691cdb02b10a62d53d62bc4a2"
   },
   "opt/sa02m-alice/sa02m_alice/client/mqtt_link.py": {
     "bytes": 13283,
@@ -44,8 +44,8 @@
     "sha256": "e1684ad1d4f1137e31722defdbdf8c67749d679c3e48803bafa555794decbdb2"
   },
   "opt/sa02m-alice/sa02m_alice/client/sio_connection.py": {
-    "bytes": 20971,
-    "sha256": "3d1640b986655e3d3a5e0cc23acf049c352cce128cb036a0c809f97d376411ae"
+    "bytes": 21172,
+    "sha256": "4e48182c92f54c7e46c20999747999233ce6e706ebb90a6560fe0bddb1f8103b"
   },
   "opt/sa02m-alice/sa02m_alice/client/sio_handlers.py": {
     "bytes": 11239,
@@ -68,16 +68,16 @@
     "sha256": "1e688b962339ea52e525487d355fa87af487b19ac0ed269370bc776e6c2789f0"
   },
   "opt/sa02m-alice/sa02m_alice/common/binding_sources.py": {
-    "bytes": 8044,
-    "sha256": "e4fa5add6c14c1c01cc4fe81dc9ee07eccc2b6f541c464c2aad0d671048d230f"
+    "bytes": 8560,
+    "sha256": "ae07638dc580b5be49e99c07ecf59f788e87e741744806f7a34baf955f8d14bd"
   },
   "opt/sa02m-alice/sa02m_alice/common/carel_import.py": {
     "bytes": 4277,
     "sha256": "8d343e9eb82aee0320e9f35fd7aba93f2e9afe0efdc60ebf90ce52e7febc8f4b"
   },
   "opt/sa02m-alice/sa02m_alice/common/config_store.py": {
-    "bytes": 12586,
-    "sha256": "7146dc78b77056b96308049232c009e939ac60351edfc25b03f60564b1d99b6a"
+    "bytes": 12628,
+    "sha256": "afe5e073aee8124a2ce4c2f6dbe92d85b87f929935bbf74c02a06a915c0a12ee"
   },
   "opt/sa02m-alice/sa02m_alice/common/constants.py": {
     "bytes": 12886,
@@ -96,8 +96,8 @@
     "sha256": "7dbd0d57c5238604831de2d21a72b8ad620a9227cf0a5576d47d7bebe366095c"
   },
   "opt/sa02m-alice/sa02m_alice/config/api.py": {
-    "bytes": 69957,
-    "sha256": "cb5c1c6de71d90ecbca13470370c288812caa3e69396f817290ecd3a548602be"
+    "bytes": 74543,
+    "sha256": "067a90e7f6f6ca01c65fef6292fe4c30d1a44fcc7b1a6b0c4468a4a9970e4a6f"
   },
   "opt/sa02m-alice/sa02m_alice/config/bridge_families.py": {
     "bytes": 3476,
@@ -248,8 +248,8 @@
     "sha256": "307328062e98ab9a7c57f137bbe1d167b9eca8253b2f560acfd185ffbf0babc0"
   },
   "opt/sa02m-modbus-mqtt/bridge_device.py": {
-    "bytes": 31038,
-    "sha256": "43a485907631495d6bdeeaa7ccab8f64decf89b47dd616298b0a53fc91e83321"
+    "bytes": 31316,
+    "sha256": "375ee0832c3ca54de6bd4916746185f5ad683b5266526c4fda6a1a1311c718b7"
   },
   "opt/sa02m-modbus-mqtt/bridge_dtv_catalog.py": {
     "bytes": 2701,
@@ -260,8 +260,8 @@
     "sha256": "570aae2c1eac2298ab41aac710bfd09b03ef8433d3a9c6e2e67cc2817fbe5661"
   },
   "opt/sa02m-modbus-mqtt/bridge_fmb.py": {
-    "bytes": 54974,
-    "sha256": "51ee11d7edfc3533a522d3c71008817d74cc286f093bd059a4d96b2206bd2965"
+    "bytes": 57498,
+    "sha256": "7a4774f3a8d5b33193bf5efd1c18f606e67bc6ae9e1569b734b721d51f637206"
   },
   "opt/sa02m-modbus-mqtt/bridge_led.py": {
     "bytes": 41058,
@@ -300,8 +300,8 @@
     "sha256": "a7a809c63b49fae29a058bc7d879c32f46f02cefa8829aecd2e7c1610e2a8191"
   },
   "opt/sa02m-modbus-mqtt/bridge_serial.py": {
-    "bytes": 38897,
-    "sha256": "5a47933cef87b083759fe2f786ab4d23ac655d72265cffb63604ac8140327453"
+    "bytes": 39205,
+    "sha256": "6063f5b2e5bc98f3b95b15c388e54d987ec4eed378330ff69fff96c4f5ae04cb"
   },
   "opt/sa02m-modbus-mqtt/bridge_spodes.py": {
     "bytes": 13090,
