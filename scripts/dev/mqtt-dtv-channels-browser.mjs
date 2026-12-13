@@ -287,8 +287,42 @@ async function edgeCases(browser) {
   console.log('PASS DTV ALL/null/missing/explicit/unknown/last-toggle/sys/errors/unavailable/future cases');
 }
 
+async function meterChannels(browser, lang, width) {
+  const dev = { id: 'ce02m3-COM2-14', type: 'ce02m3', port: '/dev/COM2', address: 14 };
+  const f = await fixture(browser, { lang, width, theme: lang === 'ru' ? 'dark' : 'light', devices: [dev] });
+  const body = await f.open(dev.id);
+  const toggle = key => body.locator('[data-ce-channel="' + key + '"]');
+  const toggles = body.locator('[data-ce-channel]');
+  assert.equal(await toggles.count(), 36);
+  await f.counts(dev.id, '29/36', '32');
+  await f.save(f.initial);
+  await toggle('apparent_a').check();
+  assert.equal(await toggle('apparent_total').isChecked(), true);
+  await toggle('energy_active_import_a').check();
+  assert.equal(await toggle('energy_active_import_c').isChecked(), true);
+  await f.counts(dev.id, '36/36', '39');
+  const expected = clone(f.initial);
+  Object.assign(expected.devices[0], { channels_enabled: { power_apparent: true }, publish_per_phase_energy: true });
+  await f.save(expected);
+  const badCards = await toggles.evaluateAll(nodes => nodes.filter(node => {
+    const card = node.closest('.mqtt-ch-widget');
+    const header = card.querySelector('.widget-title').getBoundingClientRect();
+    const content = card.querySelector('.mqtt-ch-widget-body').getBoundingClientRect();
+    const rect = node.getBoundingClientRect();
+    return !rect.width || !rect.height || rect.left < 0 || rect.right > innerWidth
+      || content.top < header.bottom || content.bottom > card.getBoundingClientRect().bottom;
+  }).map(node => node.dataset.ceChannel));
+  assert.deepEqual(badCards, [], 'Channel list must fit below its title and inside its card');
+  assert.ok(await f.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await f.page.screenshot({ path: path.join(output, 'ce-' + lang + '-' + width + '.png') });
+  assert.deepEqual(f.commands, []);
+  await f.finish();
+  console.log('PASS CE native channels ' + lang + ' ' + width);
+}
+
 const browser = await chromium.launch({ headless: true });
 try {
+  for (const lang of ['ru', 'en']) for (const width of [500, 1600]) await meterChannels(browser, lang, width);
   for (const lang of ['ru', 'en']) for (const theme of ['dark', 'light']) for (const width of [1600, 500]) {
     await primary(browser, lang, theme, width, width === 1600 ? 'sa02m-1eth' : 'sa02m-2eth');
   }

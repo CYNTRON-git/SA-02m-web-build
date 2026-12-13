@@ -2222,15 +2222,6 @@
     return { lo: (lim[0] / 10).toFixed(1) + ' °C', hi: (lim[1] / 10).toFixed(1) + ' °C' };
   }
 
-  // Дифф-режимы 36 (±50 мВ) и 37 (±2 В) задают шкалу пределами измерения —
-  // числовая подсказка соответствия raw = физ. значение. Числовая, без i18n.
-  function aiActiveLimitHint(code) {
-    const c = Number(code) & 0xFFFF;
-    if (c === 36) return '-100 = ' + (-100 / 10).toFixed(1);   // ±50 мВ, шкала 10, .1f
-    if (c === 37) return '100 = ' + (100 / 100).toFixed(2);    // ±2 В, шкала 100, .2f
-    return '';
-  }
-
   // Содержимое блока пределов #cfg-mr-ai-limits-*. Для активных аналоговых
   // режимов (volt/curr) — два редактируемых поля (Holding base+5/base+6, int16),
   // засеянных из снапшота; для температурных — справочный (read-only) блок.
@@ -2239,10 +2230,6 @@
     if (bucket === 'volt' || bucket === 'curr') {
       const lo = ai && ai.limit_low != null ? ai.limit_low : 0;
       const hi = ai && ai.limit_high != null ? ai.limit_high : 0;
-      const hint = aiActiveLimitHint(code);
-      const hintHtml = hint
-        ? `<div class="flasher-config-note" id="cfg-mr-ai-limit-hint-${channel}">${escapeHtml(hint)}</div>`
-        : '';
       return `
       <div class="ai-limits-row">
         <span>Нижний предел:</span>
@@ -2253,7 +2240,7 @@
         <span>Верхний предел:</span>
         <input id="cfg-mr-ai-limit-hi-${channel}" type="number" min="-32768" max="32767"
           value="${escapeHtml(String(hi))}" data-mr-ai-limit="${channel}" data-mr-ai-limit-which="hi" class="ai-cal-input-sm" />
-      </div>${hintHtml}`;
+      </div>`;
     }
     const lim = aiSensorRefLimits(code);
     return lim ? `
@@ -2371,15 +2358,8 @@
     const v = Number(scaledInt);
     if (!Number.isFinite(v) || v === _AI_ENG_S32_MAX) return '—';
     if (k === 'temp')        return (v / 10).toFixed(1) + ' °C';
-    // S16_MIN (-32768) — прошивочный сентинел «значение недействительно» для
-    // 16-битного пересчитанного (reg+3). Эталон format_ai_scaled_display.
-    if (v === -32768) return '—';
-    // Ток (0-5/0-20/4-20 мА) и напряжение (0-10/0-30 В): пересчитанное — сырое
-    // целое из регистра, без единицы и без масштаба. Эталон: str(v).
-    if (k === 'current')     return String(v);
-    if (k === 'voltage_010') return String(v);
-    if (k === 'diff_mv')     return (v / 10).toFixed(1) + ' мВ';
-    if (k === 'diff_v')      return (v / 100).toFixed(2) + ' В';
+    // Active inputs use the configured engineering span at offsets +5/+6.
+    // Firmware saturates to int16, so both endpoints are valid values.
     return String(v);
   }
 

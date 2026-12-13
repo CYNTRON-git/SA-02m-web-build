@@ -2,7 +2,7 @@
   "device_type": "dtv-sensor",
   "title": {"ru": "DTV RTU-Сенсор", "en": "DTV RTU-Sensor"},
   "protocol": "modbus_rtu",
-  "baudrate": 19200,
+  "baudrate": 115200,
   "poll_sensors_s": 10,
   "poll_presence_s": 2,
   "poll_diag_s": 60,

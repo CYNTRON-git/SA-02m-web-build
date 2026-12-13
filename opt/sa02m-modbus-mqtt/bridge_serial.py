@@ -661,7 +661,7 @@ class ModbusSerial:
     # --- Fast Modbus ----------------------------------------------------------
 
     def fmb_send_recv(self, frame: bytes, min_resp: int, max_resp: int,
-                      timeout: float) -> bytes:
+                      timeout: float, line_return_pending: threading.Event | None = None) -> bytes:
         """
         Send a Fast Modbus frame and read variable-length response.
         Temporarily overrides serial timeout for faster event polling.
@@ -670,6 +670,10 @@ class ModbusSerial:
         # приоритезация, что у поллерских чтений).
         self._yield_to_writer()
         with self._lock:
+            # A short lease may already have released this UART while we
+            # waited. The frame still belongs to the previous owner.
+            if line_return_pending is not None and line_return_pending.is_set():
+                raise ScanHold()
             ser = self._ensure_open()
             old_t = ser.timeout
             try:

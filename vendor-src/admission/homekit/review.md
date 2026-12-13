@@ -18,6 +18,28 @@ The HomeKit scene reader imports the Alice rules store. The store imports the Ru
 
 The independently captured factory profile reported the HomeKit package and interpreter absent, its unit inactive and missing, and zero matching processes. I compared all twelve raw CVE response digests and the candidate ranges, severities and component bytes with the original review. The 445 preserved rows cover 236 CVEs and retain their original digest. Of these, 443 affected rows have an exclusive upper bound on release line 0.x or 1.x. The other two retain the historical FIPS lineage and explicitly unaffected singleton described below. The R3 scope therefore retains the twelve recorded dispositions only when the release checker independently confirms a fresh, matching absent-donor profile, the common graph, one complete installer triple, the registered ARM artifact and the provider records. Installed or unknown profiles remain under investigation.
 
+### 1.0.8.7 source and installation delta, 13 December 2026
+
+Compared with a4b81c64, eleven Python modules in the Modbus MQTT producer
+changed and one standard-library-only module, `wb_profile.py`, was added.
+The changes cover CYNTRON channel maps and quality, gateway transport,
+event handling, scanning and WB register templates. Alice's
+`bridge_roster.admitted_families` still reaches the producer through
+`prepare_poller_registration` without a publisher. Template construction
+returns before reading the profile file. An isolated host check exercised
+the supplied WB profiles, PI diagnostics and four native families with
+the template loader, WB index reader and poller port getter set to fail
+if called. Only the native LED row was classified as LED.
+
+The shared installer now copies `wb_profile.py` in
+`sa02m_install_mqtt_web_deps`. The Alice, Rules and HomeKit installers
+source the library but do not call that helper. The HomeKit service,
+package inputs, installation entry points and transport code are unchanged.
+The updated product list and qualified installer triple bind this source
+delta only. The historical ARM observations and advisory records below
+have not been rerun for this version. This check provides no new donor
+evidence or release decision.
+
 ```json
 {
   "schema": 1,
@@ -71,7 +93,7 @@ The independently captured factory profile reported the HomeKit package and inte
     "wheel": "cryptography-50.0.2-cp311-abi3-manylinux_2_31_armv7l.whl",
     "wheel_sha256": "ac9ed99d81760c62fe89d5f0815cdfa1ba9a35141cf30f1c2d044f04b4803d2e"
   },
-  "product_files_sha256": "151d4216b60621530372749d3356a5a0e836b747c6c27062f01809e8264ec235",
+  "product_files_sha256": "a9afe1ddfbabb6b5e4f87ac8c9516e365d51168886777b824d88731d984bdfa7",
   "package_files_sha256": "7e6de1db32a22786ac25788f83d286db6ac50088f2c9a8f3d2973daea7a01cfc",
   "builder_inputs_sha256": "a37d21eff438470322e48d79ab5c10c22d873c367428628d3cbf2afd2f2f0867",
   "extra_source_files": {
@@ -365,7 +387,7 @@ The independently captured factory profile reported the HomeKit package and inte
     "qualified_51d45e": {
       "scripts/06-alice.sh": "40d2ef3edd1cfb09d1a6cde9d401789d74ab11a766cc34265fb1aed00aefde47",
       "scripts/06b-rules.sh": "7a629e70cce22343a83a28d4c1e4518f4838e68522ff488d83abaaf64d244446",
-      "scripts/lib.sh": "c2d2a8fdbc7f59a16412cea7363bf4e47b1a904949cb8c7b1d62505468ccd047"
+      "scripts/lib.sh": "d4bfe9b6b9bbfbcd724c7cdaafa497d4a6cc56ae84edd47088e79627a062a4e8"
     }
   }
 }

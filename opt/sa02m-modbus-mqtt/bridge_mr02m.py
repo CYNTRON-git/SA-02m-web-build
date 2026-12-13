@@ -33,7 +33,8 @@ from bridge_mr02m_map import (
     MR_INP_DI_CNT_BASE, MR_INP_MCU_DIAG_START, MR_RESET_REASON_LABELS,
     MR_REG_DI_MODE_BASE, MR_DI_MODE_BUTTON,
     MR_INP_DI_SHORT_CNT_BASE, MR_INP_DI_LONG_CNT_BASE,
-    MR_INP_DI_DOUBLE_CNT_BASE,
+    MR_INP_DI_DOUBLE_CNT_BASE, MR_INP_DI_SHORTLONG_CNT_BASE, MR_INP_DI_FREQ_BASE,
+    MR_INP_DO_CNT_BASE, ai_custom_limits,
     MR02M_SYS_CONTROLS, AI_RTD_CODES_3_WIRE, AI_TC_K_CODE,
     _resolve_ai_sensor_type,
     AI_SENSOR_TYPES, _TEMP,
@@ -163,7 +164,7 @@ class _AiApply:
         return self.observe(changes, affected, generation)
 
     def observe(self, changes, affected, generation):
-        channels = {ch: self.read(self.reg(ch), 4) for ch in affected}
+        channels = {ch: self.read(self.reg(ch), MR02M_AI_CHANNEL_STRIDE) for ch in affected}
         observed = {ch: words[0] for ch, words in channels.items()}
         if any(code > 42 for code in observed.values()) or any(
                 observed[ch] != code for ch, code in changes.items()):
@@ -171,7 +172,7 @@ class _AiApply:
         if self.status() != (1, generation, generation):
             raise IOError("AI generation changed during final verification")
         self.check_boot()
-        return observed, {ch: words[3] for ch, words in channels.items()}
+        return observed, channels
 
 
 # ── MR-02m poller ─────────────────────────────────────────────────────────────
@@ -193,6 +194,7 @@ class MR02mPoller(DevicePoller):
         self._ai_chunk_regs = resolve_ai_read_chunk_regs(cfg)
         self._channels      = cfg.get("channels", {})
         self._ai_types: dict[int, int] = {}
+        self._ai_spans: dict[int, tuple[int, int] | None] = {}
         self._ai_state_lock = threading.RLock()
         self._ai_unconfirmed: set[int] = set()
         self._ai_startup_observe: set[int] = set()
@@ -203,6 +205,7 @@ class MR02mPoller(DevicePoller):
         self._ai_event_floor: dict[int, float] = {}
         # DI channels in «Кнопка» mode (holding 630+): press counters polled.
         self._di_button: set[int] = set()
+        self._di_pulse: set[int] = set()
         self._press_fails = 0
         self._press_disabled = False  # older firmware w/o regs 695+ (until retry)
         self._t_diag        = 0.0
@@ -285,8 +288,6 @@ class MR02mPoller(DevicePoller):
 
     def fmb_dispatch_observed(self, evt_type: int, reg: int, val: int,
                               *, query_started_at: float, context: int | None) -> None:
-        did = self.device_id
-
         if evt_type in (FMB_EVT_COIL, FMB_EVT_HOLDING) and 1 <= reg <= self._fmb_do:
             if self._ch_enabled("do", reg):
                 self._fmb_output_observed(f"do_{reg}", val, query_started_at, context)
@@ -296,10 +297,7 @@ class MR02mPoller(DevicePoller):
             # (NOT as FMB_EVT_DISCRETE; configure_events type 0x03=INPUT, same address as FC04 reg 18+)
             if self._fmb_di > 0 and 18 <= reg < 18 + self._fmb_di:
                 di_n = reg - 17
-                if not self._ch_enabled("di", di_n):
-                    return
-                self.pub.pub_control(did, f"di_{di_n}", str(val & 1))
-                self.pub.pub_error(did, f"di_{di_n}", "")
+                self._publish_di(di_n, val)
             elif (self._fmb_ai > 0 and reg >= MR02M_AI_HOLDING_BASE + 3
                     and (reg - MR02M_AI_HOLDING_BASE - 3) % MR02M_AI_CHANNEL_STRIDE == 0):
                 # AI: «пересчитанное значение» канала (403 + 7*(ch-1)),
@@ -323,6 +321,7 @@ class MR02mPoller(DevicePoller):
             self._ai_epoch += 1
             self._ai_boot_epoch += 1
             self._ai_types.clear()
+            self._ai_spans.clear()
             self._ai_read_floor.clear()
             self._ai_event_floor.clear()
             self._ai_fifo_waiting.clear()
@@ -529,13 +528,22 @@ class MR02mPoller(DevicePoller):
                           mt, type_name, self._do, self._di, self._ao, self._ai)
             self._refresh_di_modes()
             self._publish_channel_meta()
-            self._apply_configured_ai_sensor_types()
+            if self._profile_matches():
+                self._apply_configured_ai_sensor_types()
+            else:
+                self.log.warning("MR profile mismatch, polling without control writes")
             return True
         except ScanHold:
             raise
         except Exception as e:
             self.log_poll_fail("init_module", e)
             return False
+
+    def _profile_matches(self) -> bool:
+        """Subscriptions may precede discovery. Commands require a known layout."""
+        declared = self.cfg.get("module_type")
+        return self._mod_type is not None and (
+            declared is None or str(declared).strip() == str(self._mod_type))
 
     def _apply_configured_ai_sensor_types(self) -> None:
         """Compare saved intent first, then submit all changed channels once."""
@@ -551,6 +559,8 @@ class MR02mPoller(DevicePoller):
 
     def _publish_channel_meta(self) -> None:
         for i in range(1, self._do + 1):
+            if not self._ch_enabled("do", i):
+                continue
             n = f"do_{i}"
             enum = self._ch_enum("do", i)
             ctrl_type = "enum" if enum else "switch"
@@ -561,8 +571,12 @@ class MR02mPoller(DevicePoller):
             title = self._ch_title("do", i, f"DO{i}")
             if title:
                 self.pub.pub_control_meta(self.device_id, n, "title", title)
+            if self._ch_cfg("do", i).get("counter", True) is not False:
+                self._counter_meta(f"do_{i}_count", f"DO{i}", "число включений", "activations")
 
         for i in range(1, self._di + 1):
+            if not self._ch_enabled("di", i):
+                continue
             n = f"di_{i}"
             enum = self._ch_enum("di", i)
             ctrl_type = "enum" if enum else "switch"
@@ -580,10 +594,10 @@ class MR02mPoller(DevicePoller):
                 ct = self._ch_title("di", i, f"DI{i} счётчик")
                 if ct:
                     self.pub.pub_control_meta(self.device_id, cn, "title", ct)
-            if i in self._di_button:
-                self._publish_press_meta(i)
 
         for i in range(1, self._ao + 1):
+            if not self._ch_enabled("ao", i):
+                continue
             n = f"ao_{i}"
             self.pub.pub_control_meta(self.device_id, n, "type", "range")
             self.pub.pub_control_meta(self.device_id, n, "min", "0")
@@ -596,6 +610,8 @@ class MR02mPoller(DevicePoller):
                 self.pub.pub_control_meta(self.device_id, n, "title", title)
 
         for i in range(1, self._ai + 1):
+            if not self._ch_enabled("ai", i):
+                continue
             n = f"ai_{i}"
             self.pub.pub_control_meta(self.device_id, n, "readonly", "1")
             self.pub.pub_control_meta(self.device_id, n, "type", "value")
@@ -645,9 +661,7 @@ class MR02mPoller(DevicePoller):
                 # DI -- Input Reg 18..(17+N), FC04 (as FMB_EVT_INPUT and device_config).
                 regs = self.read_input_registers(self.address, 18, self._di)
                 for i, raw in enumerate(regs, 1):
-                    if self._ch_enabled("di", i):
-                        self.pub.pub_control(self.device_id, f"di_{i}", str(raw & 1))
-                        self.pub.pub_error(self.device_id, f"di_{i}", "")
+                    self._publish_di(i, raw)
             except ScanHold:
                 raise
             except Exception as e:
@@ -655,36 +669,60 @@ class MR02mPoller(DevicePoller):
         self._poll_di_counters()
         self._poll_di_press_counters()
 
+    def _publish_di(self, ch: int, raw: int) -> None:
+        if not self._ch_enabled("di", ch):
+            return
+        name = f"di_{ch}"
+        if raw not in (0, 1):
+            self.pub.pub_error(self.device_id, name, "r")
+            return
+        self.pub.pub_control(self.device_id, name, str(int(raw)))
+        self.pub.pub_error(self.device_id, name, "")
+
     def _poll_di_counters(self) -> None:
         """DI pulse counters: Input Reg 77+2*(ch-1).. (uint32 lo-hi), FC04."""
         if self._di <= 0:
             return
         chs = [i for i in range(1, self._di + 1)
                if self._ch_enabled("di", i) and self._di_counter_on(i)]
+        self._read_counters("di", "count", chs, MR_INP_DI_CNT_BASE, 2)
+
+    def _read_counters(self, kind, suffix, chs, base, width=1):
         if not chs:
             return
-        max_ch = max(chs)
         try:
-            regs = self.read_input_registers(
-                self.address, MR_INP_DI_CNT_BASE, max_ch * 2)
+            regs = self.read_input_registers(self.address, base, max(chs) * width)
+            if len(regs) != max(chs) * width:
+                raise IOError("short MR counter block")
             for i in chs:
-                off = (i - 1) * 2
-                if off + 1 >= len(regs):
-                    continue
-                cnt = ((int(regs[off + 1]) & 0xFFFF) << 16
-                       | (int(regs[off]) & 0xFFFF))
-                self.pub.pub_control(self.device_id, f"di_{i}_count", str(cnt))
-                self.pub.pub_error(self.device_id, f"di_{i}_count", "")
+                off = (i - 1) * width
+                count = regs[off]
+                if width == 2:
+                    count |= regs[off + 1] << 16
+                name = f"{kind}_{i}_{suffix}"
+                self.pub.pub_control(self.device_id, name, str(count))
+                self.pub.pub_error(self.device_id, name, "")
         except ScanHold:
             raise
         except Exception as e:
-            self.log_poll_fail("DI counters", e)
+            label = "counters" if suffix == "count" else suffix
+            self.log_poll_fail(f"{kind.upper()} {label}", e)
+
+    def _poll_aux_counters(self):
+        # Extra banks are sampled at diagnostic cadence only. A fast UART
+        # splits FC04 at an even number of registers, preserving uint32 pairs.
+        outputs = [i for i in range(1, self._do + 1) if self._ch_enabled("do", i)
+                   and self._ch_cfg("do", i).get("counter", True) is not False]
+        self._read_counters("do", "count", outputs, MR_INP_DO_CNT_BASE, 2)
+        self._read_counters("di", "shortlong", sorted(self._di_button), MR_INP_DI_SHORTLONG_CNT_BASE)
+        self._read_counters("di", "freq", sorted(self._di_pulse), MR_INP_DI_FREQ_BASE)
 
     # (suffix, title_ru, title_en) — value controls per «Кнопка»-mode DI channel.
     _PRESS_CONTROLS = (
         ("short",  "короткие нажатия", "short presses"),
         ("long",   "длинные нажатия",  "long presses"),
         ("double", "двойные нажатия",  "double presses"),
+        ("shortlong", "короткое и длинное нажатия", "short then long presses"),
     )
 
     def _refresh_di_modes(self) -> None:
@@ -707,22 +745,36 @@ class MR02mPoller(DevicePoller):
         self._press_disabled = False
         self._press_fails = 0
         for i, raw in enumerate(regs, 1):
-            if (int(raw) & 0xFFFF) == MR_DI_MODE_BUTTON:
+            if not self._ch_enabled("di", i):
+                continue
+            if raw == MR_DI_MODE_BUTTON:
                 if i not in self._di_button:
                     self._di_button.add(i)
                     self._publish_press_meta(i)
-            else:
-                self._di_button.discard(i)
+            elif i in self._di_button:
+                self._di_button.remove(i)
+                for suffix, _, _ in self._PRESS_CONTROLS:
+                    self.pub.pub_control(self.device_id, f"di_{i}_{suffix}", "", force=True)
+            if raw == 0 and self._di_counter_on(i):
+                if i not in self._di_pulse:
+                    self._di_pulse.add(i)
+                    name = f"di_{i}_freq"
+                    self._counter_meta(name, f"DI{i}", "частота", "frequency")
+                    self.pub.pub_control_units(self.device_id, name, "Hz")
+            elif i in self._di_pulse:
+                self._di_pulse.remove(i)
+                self.pub.pub_control(self.device_id, f"di_{i}_freq", "", force=True)
+
+    def _counter_meta(self, name, base, ru, en):
+        self.pub.pub_control_meta(self.device_id, name, "type", "value")
+        self.pub.pub_control_meta(self.device_id, name, "readonly", "1")
+        self.pub.pub_control_meta(self.device_id, name, "title",
+                                  _make_title(f"{base}: {ru}", f"{base}: {en}"))
 
     def _publish_press_meta(self, ch: int) -> None:
-        base = self._ch_label("di", ch)
+        base = self._ch_label("di", ch) or f"DI{ch}"
         for suffix, ru, en in self._PRESS_CONTROLS:
-            n = f"di_{ch}_{suffix}"
-            self.pub.pub_control_meta(self.device_id, n, "type", "value")
-            self.pub.pub_control_meta(self.device_id, n, "readonly", "1")
-            self.pub.pub_control_meta(self.device_id, n, "title",
-                                      _make_title(f"{base}: {ru}",
-                                                  f"{base}: {en}"))
+            self._counter_meta(f"di_{ch}_{suffix}", base, ru, en)
 
     def _poll_di_press_counters(self) -> None:
         """Press counters for «Кнопка»-mode DI: Input 695/711/727+ch-1, FC04."""
@@ -838,16 +890,24 @@ class MR02mPoller(DevicePoller):
             self._ai_read_failed(i)
             return
         DeviceLiveCache.set_sensor_type(self.device_id, i, dev_st)
-        if self._ai_types.get(i) != dev_st:
+        span = ai_custom_limits(dev_st, self._s16_word(regs[5]), self._s16_word(regs[6]))
+        if self._ai_types.get(i) != dev_st or self._ai_spans.get(i) != span:
             self._ai_fifo_waiting.add(i)
             self._ai_types[i] = dev_st
+            self._ai_spans[i] = span
             self._publish_ai_scale(i, dev_st)
         self._ai_read_floor[i] = time.monotonic()
         self._publish_ai_sample(i, dev_st, raw_reg)
 
     def _publish_ai_sample(self, ch, code, raw, *, force=False):
         _, _, scale = AI_SENSOR_TYPES.get(code, _TEMP)
-        value = str(round(self._s16_word(raw) * scale, 3))
+        if code == 42 and raw not in (0, 1):
+            self.pub.pub_error(self.device_id, f"ai_{ch}", "r")
+            return
+        if self._ai_spans.get(ch) is not None or code == 42:
+            value = str(self._s16_word(raw))
+        else:
+            value = str(round(self._s16_word(raw) * scale, 3))
         self.pub.pub_control(self.device_id, f"ai_{ch}", value, force=force)
         self.pub.pub_error(self.device_id, f"ai_{ch}", "")
 
@@ -870,6 +930,7 @@ class MR02mPoller(DevicePoller):
 
     def _poll_diag(self) -> None:
         self._refresh_di_modes()
+        self._poll_aux_counters()
         if self._sys_enabled("serial"):
             try:
                 r = self.read_input_registers(self.address, 270, 2)
@@ -937,7 +998,11 @@ class MR02mPoller(DevicePoller):
         """MQTT type + units for one AI channel. Code 0 drops the previous unit."""
         n = f"ai_{ch}"
         mqtt_type, units, _ = AI_SENSOR_TYPES.get(int(code) & 0xFFFF, _TEMP)
+        if self._ai_spans.get(ch) is not None:
+            mqtt_type, units = "value", "raw"
         self.pub.pub_control_meta(self.device_id, n, "type", mqtt_type)
+        if units == "raw" or not units:
+            self.pub.pub_control_meta(self.device_id, n, "precision", "")
         if units:
             self.pub.pub_control_units(self.device_id, n, units)
         else:
@@ -1052,7 +1117,8 @@ class MR02mPoller(DevicePoller):
                     tmp.unlink()
 
     def _writeback_ai_type(self, ch: int, code: int) -> None:
-        if self._wb_offline_skip(f"ai_type_{ch}") or not 0 <= code <= 42:
+        if (self._wb_offline_skip(f"ai_type_{ch}") or not 0 <= code <= 42
+                or not self._ch_enabled("ai", ch) or not self._profile_matches()):
             return
         targets = self._ai_type_write_targets(ch, code)
         if targets:
@@ -1066,12 +1132,14 @@ class MR02mPoller(DevicePoller):
                     and self._ai_mirror_type_from_parent(observed.get(ch - 1, 0))):
                 code = observed[ch - 1]
             self._ai_types[ch] = code
+            words = samples[ch]
+            self._ai_spans[ch] = ai_custom_limits(code, self._s16_word(words[5]), self._s16_word(words[6]))
             DeviceLiveCache.set_sensor_type(self.device_id, ch, code)
             self._ai_fifo_waiting.add(ch)
             self._ai_read_floor[ch] = time.monotonic()
             if self._ch_enabled("ai", ch):
                 self._publish_ai_scale(ch, code)
-                self._publish_ai_sample(ch, code, samples[self._ai_sample_source(ch, code)], force=True)
+                self._publish_ai_sample(ch, code, samples[self._ai_sample_source(ch, code)][3], force=True)
 
     def _observe_startup_ai(self, targets, epoch):
         operation = _AiApply(self)
@@ -1262,7 +1330,7 @@ class MR02mPoller(DevicePoller):
                 def cb(client, userdata, msg):
                     # Retained /on при рестарте моста не переигрывается (A4):
                     # запись реле выполняем только по свежей публикации.
-                    if msg.retain:
+                    if msg.retain or not self._profile_matches():
                         return
                     try:
                         v = msg.payload.decode().strip()
@@ -1282,13 +1350,12 @@ class MR02mPoller(DevicePoller):
             def make_ao_cb(ch: int):
                 def cb(client, userdata, msg):
                     # Retained /on не переигрывается при рестарте (A4).
-                    if msg.retain:
+                    if msg.retain or not self._profile_matches():
                         return
-                    try:
-                        v = int(float(msg.payload.decode().strip()))
-                    except (UnicodeDecodeError, ValueError, OverflowError):
+                    raw = msg.payload.strip()
+                    if not raw.isdigit() or len(raw) > 4 or int(raw) > 1000:
                         return
-                    v = max(0, min(1000, v))
+                    v = int(raw)
                     self._wb_submit(
                         f"ao_{ch}", lambda: self._writeback_ao(ch, v))
                 return cb
@@ -1298,14 +1365,12 @@ class MR02mPoller(DevicePoller):
             def make_ai_cb(ch: int):
                 def cb(client, userdata, msg):
                     # Retained /on не переигрывается при рестарте (A4).
-                    if msg.retain:
+                    if msg.retain or not self._profile_matches():
                         return
-                    try:
-                        v = int(float(msg.payload.decode().strip()))
-                    except (UnicodeDecodeError, ValueError, OverflowError):
+                    raw = msg.payload.strip()
+                    if not raw.isdigit() or len(raw) > 2 or int(raw) > 42:
                         return
-                    if v < 0 or v > 42:
-                        return
+                    v = int(raw)
                     self._wb_submit(
                         f"ai_type_{ch}", lambda c=ch, n=v: self._writeback_ai_type(c, n))
                 return cb
@@ -1326,9 +1391,8 @@ class MR02mPoller(DevicePoller):
         if self._stop.is_set():
             return
         self._init_module()
-        # Always, as before: YAML counts when the module was silent, so /on
-        # from Alice still reaches a coil (the 2026-09-10 case); a late init
-        # adds only the hardware channels the YAML layout lacked.
+        # Subscribe during discovery but accept new commands only when the
+        # reported layout matches. Late init adds any missing subscriptions.
         self._setup_writeback()
 
     def poll_io(self) -> None:

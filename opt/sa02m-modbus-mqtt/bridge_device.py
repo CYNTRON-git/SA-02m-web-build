@@ -397,7 +397,7 @@ class PortCycleScheduler:
         # Set by the lease thread when it takes the line (bridge_scan_lease
         # _arm); consumed here so the FMB manager is only touched by its own
         # port thread.
-        self._fmb_rearm = threading.Event()
+        self._fmb_rearm = getattr(fmb, "line_return_pending", threading.Event())
         self._poll_idx = 0
         tag = port_path.replace("/dev/", "")
         self._log = logging.getLogger(f"port.{tag}")
@@ -494,6 +494,7 @@ class PortCycleScheduler:
             if not self._stop.is_set() and not self._scan_hold.is_set():
                 # Ready devices now; others via retry_unconfigured / only_ready.
                 try:
+                    self._rearm_fmb_if_due()
                     self._fmb.configure_all(only_ready=True)
                 except bridge_serial.ScanHold:
                     pass  # Still eligible for retry_unconfigured after release.
@@ -557,6 +558,8 @@ class PortCycleScheduler:
                 break
             if self._scan_hold.is_set():
                 continue
+            # A short lease can fit entirely inside the deadline wait.
+            self._rearm_fmb_if_due()
 
             now = time.monotonic()
             force_poll = high_time_accum >= FMB_BALANCING_THRESHOLD_S
@@ -567,6 +570,8 @@ class PortCycleScheduler:
                 t0 = time.monotonic()
                 try:
                     self._fmb.reconfigure_pending()
+                    if not self._fmb.has_configured():
+                        continue
                     burst_silent = self._fmb.event_burst()
                 except bridge_serial.ScanHold:
                     self._stop.wait(0.05)

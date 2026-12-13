@@ -1,0 +1,149 @@
+{
+  "_comment": "SA diagnostic-only template: no setup, commands or DALI queue operations.",
+  "device": {
+    "name": "WB-DALI3 (диагностика)",
+    "title": "WB-DALI3 (диагностика)",
+    "device_type": "wb-dali3-diag",
+    "channels": [
+      {
+        "name": "serial",
+        "title": "Серийный номер",
+        "reg_type": "input",
+        "address": 270,
+        "type": "text",
+        "format": "u32",
+        "word_order": "big_endian",
+        "readonly": true
+      },
+      {
+        "name": "bus_1_state",
+        "title": "Шина 1: Состояние",
+        "reg_type": "discrete",
+        "address": 1000,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "bus_1_overheat",
+        "title": "Шина 1: Перегрев",
+        "reg_type": "discrete",
+        "address": 1010,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "bus_1_powered",
+        "title": "Шина 1: Питание",
+        "reg_type": "discrete",
+        "address": 1020,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "bus_1_power_supply_status",
+        "title": "Шина 1: Состояние питания",
+        "reg_type": "discrete",
+        "address": 1030,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "bus_1_temperature",
+        "title": "Шина 1: температура",
+        "reg_type": "input",
+        "address": 4020,
+        "type": "temperature",
+        "format": "s16",
+        "scale": 0.1,
+        "units": "°C",
+        "readonly": true
+      },
+      {
+        "name": "bus_2_state",
+        "title": "Шина 2: Состояние",
+        "reg_type": "discrete",
+        "address": 1001,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "bus_2_overheat",
+        "title": "Шина 2: Перегрев",
+        "reg_type": "discrete",
+        "address": 1011,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "bus_2_powered",
+        "title": "Шина 2: Питание",
+        "reg_type": "discrete",
+        "address": 1021,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "bus_2_power_supply_status",
+        "title": "Шина 2: Состояние питания",
+        "reg_type": "discrete",
+        "address": 1031,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "bus_2_temperature",
+        "title": "Шина 2: температура",
+        "reg_type": "input",
+        "address": 4021,
+        "type": "temperature",
+        "format": "s16",
+        "scale": 0.1,
+        "units": "°C",
+        "readonly": true
+      },
+      {
+        "name": "bus_3_state",
+        "title": "Шина 3: Состояние",
+        "reg_type": "discrete",
+        "address": 1002,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "bus_3_overheat",
+        "title": "Шина 3: Перегрев",
+        "reg_type": "discrete",
+        "address": 1012,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "bus_3_powered",
+        "title": "Шина 3: Питание",
+        "reg_type": "discrete",
+        "address": 1022,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "bus_3_power_supply_status",
+        "title": "Шина 3: Состояние питания",
+        "reg_type": "discrete",
+        "address": 1032,
+        "type": "switch",
+        "readonly": true
+      },
+      {
+        "name": "bus_3_temperature",
+        "title": "Шина 3: температура",
+        "reg_type": "input",
+        "address": 4022,
+        "type": "temperature",
+        "format": "s16",
+        "scale": 0.1,
+        "units": "°C",
+        "readonly": true
+      }
+    ]
+  }
+}

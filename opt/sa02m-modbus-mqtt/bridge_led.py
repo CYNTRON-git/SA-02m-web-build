@@ -146,7 +146,7 @@ class LedPoller(DevicePoller):
 
     def setup(self) -> None:
         name = self.cfg.get("name") or "LED (%s addr=%d)" % (
-            self.port_path.replace("/dev/", ""), self.address)
+            self.bus.label, self.address)
         self.publish_device_meta(name, driver="led")
         for cname, wb_type, units, readonly, _reg in lc.CONTROLS:
             self.pub.pub_control_meta(self.device_id, cname, "type", wb_type)

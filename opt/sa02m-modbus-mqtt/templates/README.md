@@ -21,51 +21,43 @@ family class. Contract + supported schema: `docs/contracts/template-device.md`.
   the 8N1 sweep missed it. Each writable setting carries the maker's `min`/`max`
   in engineering units — the bridge ignores them; the flasher's MTD settings
   window reads them as its write range.
-- `config-mp02-ahu.json` (`template: mp02-ahu`) — the CYNTRON **MP-02** PLC
-  running its air-handling-unit (AHU / ПВУ) program, 24 controls. Authored by
-  the MP-02 firmware team from their own register map, not a Wiren Board file
-  (source: MP-02 firmware repo `CYNTRON-git/PLC_STM32F427` — a **private**
-  repository, readable by CYNTRON staff only —
-  `integrations/sa02m/config-mp02-ahu.json` (their PR #33)); the register
-  map's one home is that repo's `docs/MODBUS_MAP.md` — not restated here.
-  What bites an operator:
-  - Line: RS-485 **19200 8N1, address 1** (MP-02 defaults), or Ethernet —
+- `config-mp02-ahu.json` (`template: mp02-ahu`) — the CYNTRON PLC
+  running the air-handling-unit program, displayed as **ПЛК ПВУ**.
+  The 25 controls follow the PLC team's register map in the private
+  `CYNTRON-git/PLC_STM32F427` repository. See `docs/MODBUS_MAP.md` and
+  `integrations/sa02m/config-mp02-ahu.json` (PR #33). The template key
+  and MQTT device identifier remain unchanged.
+  - Line: RS-485 **19200 8N1, address 1** (PLC defaults), or Ethernet —
     Modbus TCP, unit 1 (`transport: tcp`; grammar and limits:
     `docs/contracts/bridge-modbus-tcp.md`).
   - The setpoints `temp_setpoint` / `humidity_setpoint` / `fan_speed_manual`
-    (holding 190…192, int16 = value ×10) and `run` (coil 16) are the MP-02
-    **operator window** — they need MP-02 firmware with the operator window
+    (holding 190…192, int16 = value ×10) and `run` (coil 16) are the PLC
+    **operator window** — they need PLC firmware with the operator window
     (HR 190…193, coil 16; 2026-09-27) or newer. Out-of-range setpoints are clamped
     by the PLC; the read-back shows the accepted value.
   - `fan_mode` (holding 193, same ×10 window: `0` = auto, `1` = manual, on the
     wire 0/10; the PLC clamps anything else — < 5 → auto, else manual) needs
-    MP-02 firmware of 2026-09-28 or newer; on older firmware it reads 0 and a
+    PLC firmware of 2026-09-28 or newer; on older firmware it reads 0 and a
     write is refused by the PLC (exception 02 → `/meta/error = w`). In manual
     mode the fan runs at `fan_speed_manual` regardless of the unit's own mode,
     within the PLC's min/max limits.
   - `run` reads back the **operator start latch**, not the unit's state: a
     unit started by its schedule reads `run = 0` while running. Use
     `status_code` / `sequencer_state` for the real state.
-  - Every write lands in MP-02's event log as an operator command. The bridge
+  - Every write lands in the PLC's event log as an operator command. The bridge
     writes only on an explicit `/on` command (a retained `/on` is not
     replayed), never on poll.
-  - Holding **129** is MP-02's bootloader entry; the template does not
+  - Holding **129** is the PLC's bootloader entry; the template does not
     include it — never write it outside a flashing scenario.
 
-## Where real templates come from — and the license restriction
+## Built-in SA profiles
 
-This project ships **no Wiren Board template files.** The `wb-mqtt-serial`
-template collection is published under a **hardware-restricted MIT variant**:
-its LICENSE limits use of the software "to Wiren Board controllers … hardware
-manufactured by Contactless Devices, LLC or its affiliates." SA-02m runs on an
-Allwinner A40i SoM — **not** Wiren Board hardware — so those template files are
-**not vendored into this repo** (Operator decision, 2026-08-17: ship the
-license-independent mechanism only).
-
-For third-party devices the **integrator/operator supplies templates** into
-this dir at their own legal discretion — a written WB permission, a
-differently-licensed template source, or a clean-room template re-derived from
-a device's public Modbus datasheet.
+The PI-02m profile reads local Modbus TCP diagnostics on port 9999.
+The WB catalog uses SA register maps for current products and firmware
+variants. See `docs/audits/2026-12-13-wb-catalog.md` for sources and
+selection, and `docs/contracts/template-device.md` for the runtime rules.
+The three `*-diag` profiles keep existing read-only deployments working.
+The upstream wb-mqtt-serial software and Jinja templates are excluded.
 
 ## File naming
 

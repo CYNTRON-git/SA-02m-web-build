@@ -144,6 +144,7 @@ def resolve_ai_read_chunk_regs(cfg: dict) -> int:
 MR_MCU_HOLD_OP_DAYS = 114
 MR_MCU_HOLD_POWER_TEMP = 123
 MR_INP_MCU_UPTIME_LO = 105
+MR_INP_DO_CNT_BASE = 45
 MR_INP_DI_CNT_BASE = 77
 MR_INP_MCU_DIAG_START = 65505
 # DI press counters («Кнопка» mode) — mirrored from sa02m_flasher/device_config.py
@@ -155,6 +156,8 @@ MR_DI_MODE_BUTTON = 1
 MR_INP_DI_SHORT_CNT_BASE = 695   # input, uint16 per channel
 MR_INP_DI_LONG_CNT_BASE = 711
 MR_INP_DI_DOUBLE_CNT_BASE = 727
+MR_INP_DI_SHORTLONG_CNT_BASE = 743
+MR_INP_DI_FREQ_BASE = 759
 # Коды как в MR-02m decode_reset_csr / Input 65508 (MODBUS_VARIABLES.txt, приоритет LPWR→…→V18PWR).
 MR_RESET_REASON_LABELS: dict[int, str] = {
     0: "неизвестно",
@@ -265,8 +268,26 @@ def _migrate_config_ai_sensor_types(cfg: dict) -> None:
 #   CURRENT_0_5  (code 38):  0.01 mA (0..500),  reg × 0.01 = mA
 #   CURRENT_0_20 (code 39):  0.01 mA (0..2000), reg × 0.01 = mA
 #   DRY_CONTACT  (code 42):  0 or 1
-#   DIFF_50MV    (code 36):  raw mV (user-calibrated limits), reg × 1.0 = mV
-#   DIFF_2V      (code 37):  raw 0.001 V (user-calibrated limits), reg × 0.001 = V
+# The calibrated limits at +5/+6 can map a physical range into arbitrary
+# engineering units. Only the following spans describe the native scales.
+AI_NATIVE_LIMITS = {
+    34: (0, 10000), 35: (0, 3000), 36: (-50, 50), 37: (-2000, 2000),
+    38: (0, 500), 39: (0, 2000), 40: (400, 2000),
+}
+
+
+def ai_custom_limits(code: int, low: int, high: int) -> tuple[int, int] | None:
+    """Return the actual span, so a second custom span fences old events too."""
+    native = AI_NATIVE_LIMITS.get(code)
+    if native is None or (low, high) == native or (low, high) == (0, 0):
+        return None
+    # Current and unipolar voltage use factory scaling when the span is
+    # non-positive. Differential firmware also supports descending spans.
+    if low >= high and code not in (36, 37):
+        return None
+    return low, high
+
+
 _TEMP = ("temperature", "°C", 0.1)
 AI_SENSOR_TYPES: dict[int, tuple[str, str, float]] = {
     0:  ("value",       "",    1.0),    # Disabled

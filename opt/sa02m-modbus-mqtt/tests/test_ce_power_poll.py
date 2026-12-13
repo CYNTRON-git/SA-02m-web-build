@@ -94,6 +94,19 @@ class TestDTVExtTempMode(unittest.TestCase):
             "sensors_present": ["temp_hdc1080"],  # explicit list → no autodetect
         }, mock.Mock())
 
+    def test_missing_sensor_block_flags_only_its_channels_until_recovery(self):
+        p = self._poller()
+        p._fw_version = (1, 0, 3, 1)
+        with mock.patch.object(p, "read_input_registers", side_effect=IOError("timeout")):
+            p._poll_sensors(from_reg=1, upto_reg=24)
+        p.pub.pub_error.assert_called_once_with(p.device_id, "temp_hdc1080", "r")
+        # Firmware 1.0.3.1 also requires the model and fresh HDC1080 bit.
+        with mock.patch.object(p, "read_input_registers", side_effect=[[210] * 24, [0x8002]]), \
+                mock.patch.object(p, "read_holding_registers", return_value=list(b"SENSOR\0")):
+            p._poll_sensors(from_reg=1, upto_reg=24)
+        p.pub.pub_control.assert_called_with(p.device_id, "temp_hdc1080", "21.0")
+        p.pub.pub_error.assert_called_with(p.device_id, "temp_hdc1080", "")
+
     def test_reads_holding6_and_publishes_mode(self):
         p = self._poller()
         with mock.patch.object(

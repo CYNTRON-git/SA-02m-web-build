@@ -158,11 +158,12 @@ CE_CURRENT_CEILING_MA = 65534
 CE_CT_RATIO_REG = 557
 CE_CT_RATIO_MIN_X1000 = 1
 CE_CT_RATIO_MAX_X1000 = 20000
-# Lost link to the measuring chip (ATM90E32): the firmware answers 0 for every
-# register of 500-679 while the meter itself still answers; Input 686 (the
-# publish-cycle counter, from fw 1.0.7.6) is served even then and stops moving.
-# Firmware home: MODBUS_VARIABLES.txt 680-686; bridge rule:
-# docs/contracts/ce-energy-mqtt.md «Потеря связи с измерительным чипом».
+# From 1.0.7.23 energy stays readable after ATM90E32 link loss. Input 680
+# distinguishes that state from startup and a single missed signature.
+CE_LINK_FLAGS_FW = (1, 0, 7, 23)
+CE_LINK_FLAGS_REG = 680
+CE_LINK_LOST = 1 << 13
+CE_PQS_VALID = 1 << 15
 CE_PQS_CYCLES_REG = 686
 CE_PQS_OBS_FW = (1, 0, 7, 6)
 CE_CACHE_PROBE_REG = 542        # 542-547: frequency, PF x4, ASIC temperature
@@ -178,16 +179,24 @@ def _energy_wh(raw: int, k_x1000: float,
     return raw * k_x1000 / (units_per_wh * 1000)
 
 
+def _energy_payload(raw: int, k_x1000: float, units: int) -> str:
+    # A uint64 already in Wh must not take a lossy round trip through binary64.
+    if units == 1 and k_x1000 == 1000:
+        return f"{raw}.000"
+    return f"{_energy_wh(raw, k_x1000, units):.3f}"
+
+
 # ── cyntron-dtv (RTU-Sensor) poller ───────────────────────────────────────────
 class DTVPoller(_DtvCeMixin, DevicePoller):
     DTV_REGS = DTV_REGS
     DTV_COILS = DTV_COILS
     ZMOD_RENESAS_FW = (1, 0, 2, 4)
     SENSOR_MASK_FW = (1, 0, 1, 51)
+    BANK_MASK_FW = (1, 0, 2, 14)
     SIGNED_INPUTS = frozenset((*range(1, 7), *range(10, 16)))
     SENSOR_LIVE_BITS = {
-        1: 8, 2: 0, 3: 1, 4: 2, 5: 3, 7: 1, 8: 2, 9: 3, 14: 2, 15: 3,
-        19: 4, 20: 4, 22: 4,
+        1: 8, 2: 0, 3: 1, 4: 2, 5: 3, 7: 1, 8: 2, 9: 3, 10: 2, 11: 3, 12: 2,
+        13: 3, 14: 2, 15: 3, 16: 3, 17: 3, 18: 3, 19: 4, 20: 4, 21: 4, 22: 4,
     }
 
     def __init__(self, cfg: dict, pub: MQTTPublisher):
@@ -226,6 +235,8 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
         self._t_detect = 0.0
         self._detect_empty_answers = 0
         self._sensor_model_confirmed: bool | None = None
+        self._awaiting_bank_read: set[int] = set()
+        self._uptime_last: int | None = None
         # HR6 (external temp type) last read, and the end of the window in
         # which a zero on Input 6 is the settling input, not a reading.
         self._ext_temp_mode: int | None = None
@@ -244,6 +255,7 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
         # 0x0F: the device rebooted -- its external input settles again.
         self._ext_temp_hold_until = time.monotonic() + DTV_EXT_TEMP_SETTLE_S
         self._sensor_model_confirmed = None
+        self._awaiting_bank_read.update(self.SENSOR_LIVE_BITS)
         if self._autodetect:
             self._detect_pending = True
             self._detect_empty_answers = 0
@@ -286,6 +298,17 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
                 self._sensors_present.update(found)
                 return changed
         found = {self.DTV_REGS[reg][0] for reg, raw in inputs if not self._absent_word(reg, raw)}
+        # An unpopulated I2C chip returns zero on current boards. Only the
+        # completed boot inventory can exclude it until reboot. Bits 8/9
+        # (DS18B20 and radar) are dynamic and must never hide those inputs.
+        if any(raw == 0 and self.SENSOR_LIVE_BITS.get(reg, 8) < 5 for reg, raw in inputs):
+            fw = self.fmb_firmware_version()
+            if fw is not None and fw >= self.ZMOD_RENESAS_FW and self._is_sensor():
+                boot = self._quality_word((FMB_EVT_INPUT, 65516), {})
+                if boot is not None and boot & 0xfce0 == 0x8000:
+                    for reg, bit in self.SENSOR_LIVE_BITS.items():
+                        if bit < 5 and not boot & (1 << bit):
+                            found.discard(self.DTV_REGS[reg][0])
         if found:
             self.log.info("Detected sensors: %s", sorted(found))
         else:
@@ -310,10 +333,7 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
             self.pub.pub_control_units(self.device_id, ch_name, units)
 
     def _publish_meta(self) -> None:
-        name = self.cfg.get(
-            "name",
-            f"DTV-RS-485 ({self.port_path.replace('/dev/','')} addr={self.address})"
-        )
+        name = self.cfg.get("name") or f"DTV-RS-485 ({self.bus.label} addr={self.address})"
         self.publish_device_meta(name)
         # Empty while detection is pending: the sensor meta follows at the
         # first answer (poll_io), the coils and sys rows go out now.
@@ -337,9 +357,8 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
                 self._note_ext_temp_mode(int(quality[key]) & 0xFFFF)
         return quality[key]
 
-    def _live_sensor_mask(self, quality: dict) -> int | None:
-        key = (FMB_EVT_INPUT, 65517)
-        if key not in quality and self._sensor_model_confirmed is None:
+    def _is_sensor(self) -> bool:
+        if self._sensor_model_confirmed is not True:
             try:
                 model = self.read_holding_registers(self.address, 200, 7)
             except ScanHold:
@@ -348,14 +367,21 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
                 model = []
             if isinstance(model, (list, tuple)) and len(model) == 7:
                 self._sensor_model_confirmed = list(model) == list(b"SENSOR\0")
-            else:
-                quality[key] = None
-        if not self._sensor_model_confirmed:
+        return self._sensor_model_confirmed is True
+
+    def _live_sensor_mask(self, quality: dict) -> int | None:
+        key = (FMB_EVT_INPUT, 65517)
+        if key not in quality and not self._is_sensor():
+            quality[key] = None
             return None
         flags = self._quality_word(key, quality)
         return flags if flags is not None and flags & 0xfee0 == 0x8000 else None
 
     def _confirmed_zero(self, reg: int, quality: dict) -> bool:
+        # Freshness alone cannot validate missing pressure, gas warm-up or
+        # impossible eCO2. These registers do not use 0 as a valid sample.
+        if reg in (10, 11, 12, 13, 16, 17, 18, 21):
+            return False
         if reg == 20 and self._fw_version >= self.ZMOD_RENESAS_FW:
             return False
         if reg in self.SENSOR_LIVE_BITS:
@@ -376,8 +402,6 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
         if reg == 7:
             return quality.get((FMB_EVT_INPUT, 3), 0) not in (0, 0x8000)
         if 19 <= reg <= 22:
-            if reg == 21:
-                return False
             key, mask = (FMB_EVT_INPUT, 349), 0x80  # current ZMOD watchdog
         elif reg == 6:
             key, mask = (FMB_EVT_HOLDING, 6), 7
@@ -397,6 +421,20 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
         name, scale, _, _ = self.DTV_REGS[reg]
         version = self._fw_version
         renesas = version is not None and version >= self.ZMOD_RENESAS_FW
+        if version is not None and version >= self.BANK_MASK_FW and reg in self.SENSOR_LIVE_BITS:
+            if quality is None:
+                # A queued event has no bank age. Only a confirmed classic
+                # reread may recover this input after a failed block or reboot.
+                if reg in self._awaiting_bank_read:
+                    return
+            else:
+                # Firmware can expire a bit while the bank still holds an
+                # older nonzero sample. H200 and a valid I65517 are mandatory.
+                flags = self._live_sensor_mask(quality)
+                self._awaiting_bank_read.add(reg)
+                if flags is None or not flags & (1 << self.SENSOR_LIVE_BITS[reg]):
+                    self.pub.pub_error(self.device_id, name, "r")
+                    return
         if reg in (19, 20) and version is None:
             self.pub.pub_error(self.device_id, name, "r")
             return
@@ -435,6 +473,8 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
                           self._ext_temp_fault.split(" (")[0])
             self._ext_temp_fault = None
         self.pub.pub_control(self.device_id, name, str(round(raw * scale, 3)))
+        if quality is not None:
+            self._awaiting_bank_read.discard(reg)
         self.pub.pub_error(self.device_id, name, "")
 
     def _ext_temp_unreadable(self, raw: int, quality: dict | None) -> bool:
@@ -461,6 +501,8 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
         try:
             t_read = time.monotonic()
             regs = self.read_input_registers(self.address, start, count)
+            if len(regs) != count:
+                raise IOError("short sensor block")
             self._note_read_floor(FMB_EVT_INPUT, start, count, t_read)
             if self._fw_version is None and not self._detect_pending:
                 self._read_fw_version()
@@ -472,6 +514,12 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
         except ScanHold:
             raise
         except Exception as e:
+            for reg in range(start, start + count):
+                entry = self.DTV_REGS.get(reg)
+                if entry and entry[0] in self._sensors_present:
+                    if reg in self.SENSOR_LIVE_BITS:
+                        self._awaiting_bank_read.add(reg)
+                    self.pub.pub_error(self.device_id, entry[0], "r")
             self.log_poll_fail("sensor poll", e)
 
     def _poll_coils(self) -> None:
@@ -567,7 +615,11 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
             return
         try:
             r = self.read_input_registers(self.address, 105, 2)
-            self.pub.pub_control(self.device_id, "uptime_s", str(r[0] | (r[1] << 16)))
+            uptime = r[0] | (r[1] << 16)
+            if self._uptime_last is not None and uptime < self._uptime_last:
+                self.fmb_firmware_invalidate()
+            self._uptime_last = uptime
+            self.pub.pub_control(self.device_id, "uptime_s", str(uptime))
         except ScanHold:
             raise
         except Exception:
@@ -601,10 +653,11 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
             r = self.read_holding_registers(self.address, 6, 1)
             self._note_ext_temp_mode(int(r[0]) & 0xFFFF)
             self.pub.pub_control(self.device_id, "ext_temp_mode", str(int(r[0]) & 0xFFFF))
+            self.pub.pub_error(self.device_id, "ext_temp_mode", "")
         except ScanHold:
             raise
         except Exception:
-            pass
+            self.pub.pub_error(self.device_id, "ext_temp_mode", "r")
 
     def _writeback_coil(self, coil: int, name: str, on: bool) -> None:
         if self._wb_offline_skip(name):
@@ -769,8 +822,7 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
         self._t_uptime       = 0.0
         ch = cfg.get("channels_enabled", {})
         self._en_volt  = ch.get("voltages", True)
-        # The MQTT tab's «Напряжения» key covers Uab/Ubc/Uca too; the yaml-only
-        # `line_voltages` can still turn the line voltages off on their own.
+        # The phase voltage group is the parent of the line voltage group.
         self._en_lvolt = self._en_volt and ch.get("line_voltages", True)
         self._en_curr  = ch.get("currents", True)
         self._en_pact  = ch.get("power_active", True)
@@ -790,6 +842,7 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
         # marker waits for all enabled ones (docs/contracts/ce-energy-mqtt.md).
         self._energy_converted: set[str] = set()
         self._energy_unit_announced = False
+        self._failed_batches: set[str] = set()
         self._meter_link_lost = False
         self._cycles_sample: int | None = None
 
@@ -862,10 +915,7 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
         return out
 
     def _publish_meta(self) -> None:
-        name = self.cfg.get(
-            "name",
-            f"CE-02m-3 ({self.port_path.replace('/dev/','')} addr={self.address})"
-        )
+        name = self.cfg.get("name") or f"CE-02m-3 ({self.bus.label} addr={self.address})"
         self.publish_device_meta(name)
         # Every control is a measurement: readonly. Meta only for a control the
         # polls publish (tests/test_ce02m3_meta.py — no orphan meta).
@@ -881,11 +931,18 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
         # The energy_unit marker is NOT published here: see _energy_batch_done.
 
     def _meter_link_check(self, cache_zeroed: bool) -> bool:
-        """True = the link to the measuring chip is lost. `cache_zeroed`: every
-        register just read from 500-679 is 0 — the firmware's lost-link answer.
-        From fw 1.0.7.6 a zeroed read is confirmed against Input 686: a counter
-        that moved since the previous zeroed read is a live chip measuring 0.
-        Read only on a zeroed read, so a healthy poll costs no extra frame."""
+        """Reject invalid measurement blocks before they can reach MQTT."""
+        if self._fw_version is not None and self._fw_version >= CE_LINK_FLAGS_FW:
+            try:
+                flags, = self.read_input_registers(self.address, CE_LINK_FLAGS_REG, 1)
+            except ScanHold:
+                raise
+            except Exception as exc:
+                self.log.debug("meter link status read: %s", exc)
+                return True
+            # Bit 12 alone holds the last sample for one unconfirmed cycle.
+            # An empty cache before the first committed cycle is not a zero.
+            return bool(flags & CE_LINK_LOST) or (cache_zeroed and not flags & CE_PQS_VALID)
         if not cache_zeroed:
             self._cycles_sample = None
             return False
@@ -910,13 +967,35 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
             return
         self._meter_link_lost = lost
         if lost:
-            self.log.warning("measuring chip link lost: Input 500-679 read 0;"
-                             " measurements flagged meta/error=r, not published")
+            # Restoring the power block cannot validate retained counters.
+            self._failed_batches.update(self._energy_converted)
+            self.log.warning("measuring chip data unavailable; measurements flagged meta/error=r")
         else:
             self.log.info("measuring chip link restored")
-        err = "r" if lost else ""
-        for name, _units in self._power_controls() + self._energy_controls():
-            self.pub.pub_error(self.device_id, name, err)
+        for batch in ("power", "totals", "phases"):
+            self._publish_batch_error(batch, lost or batch in self._failed_batches)
+
+    def _publish_batch_error(self, batch: str, failed: bool) -> None:
+        if batch == "power":
+            controls = self._power_controls()
+        else:
+            energy = self._energy_controls()
+            controls = energy[:5] if batch == "totals" else energy[5:]
+        for name, _units in controls:
+            self.pub.pub_error(self.device_id, name, "r" if failed else "")
+
+    def _batch_result(self, batch: str, ok: bool) -> None:
+        # A healthy slow energy read cannot validate a failed power block or
+        # vice versa. Emit only transitions, including the first recovery.
+        if ok:
+            if batch not in self._failed_batches:
+                return
+            self._failed_batches.remove(batch)
+        else:
+            if batch in self._failed_batches:
+                return
+            self._failed_batches.add(batch)
+        self._publish_batch_error(batch, not ok or self._meter_link_lost)
 
     def _current_amps(self, raw_ma: int, raw_x10: int | None) -> str | None:
         """Input 510-513 is uint16 mA that saturates at 65534 (65535 is the
@@ -958,6 +1037,8 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
             for attempt in range(3):
                 try:
                     part = port.read_input_registers(self.address, start, n)
+                    if len(part) != n:
+                        raise IOError("short power block")
                     last_err = None
                     break
                 except ScanHold:
@@ -985,6 +1066,7 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
         except ScanHold:
             raise
         except Exception as e:
+            self._batch_result("power", False)
             self.log_poll_fail("power poll", e)
             return
         self._note_read_floor(FMB_EVT_INPUT, 500, 48, t_read)
@@ -1027,6 +1109,7 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
         if len(regs) > 47:
             self.pub.pub_control(self.device_id, "asic_temp",
                                  str(self._s16(regs[47])))
+        self._batch_result("power", True)
 
     # Fast Modbus events (CE-02m-3 firmware EN_METER set, 2026-07-18):
     # U phases Input 500-502 (V×10), I phases+N Input 510-513 (A×1000).
@@ -1128,6 +1211,8 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
         return (CE_ENERGY_UNITS_PER_WH, (ka, kb, kc, (ka + kb + kc) / 3))
 
     def _energy_skip(self, reason: str) -> None:
+        for batch in self._energy_converted:
+            self._batch_result(batch, False)
         # One warning per episode; the poll repeats every poll_energy_s.
         if reason != self._energy_skip_reason:
             self._energy_skip_reason = reason
@@ -1149,7 +1234,9 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
         try:
             # 580-599: 5 × uint64 (total AP, AN, RP, RN, S); totals carry K̄
             regs = self.read_input_registers(self.address, 580, 20)
-            if not any(regs):
+            if len(regs) != 20:
+                raise IOError("short total energy block")
+            if not any(regs) and (self._fw_version is None or self._fw_version < CE_LINK_FLAGS_FW):
                 # A fresh meter or a lost chip link: 542-547 tell them apart
                 # (a live chip reports at least its own temperature).
                 probe = self.read_input_registers(
@@ -1164,25 +1251,29 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
             for i, name in enumerate(names):
                 val = self._uint64(regs[i*4], regs[i*4+1], regs[i*4+2], regs[i*4+3])
                 self.pub.pub_control(self.device_id, name,
-                                     f"{_energy_wh(val, k[3], units):.3f}")
+                                     _energy_payload(val, k[3], units))
             self._energy_batch_done("totals")
         except ScanHold:
             raise
         except Exception as e:
+            self._batch_result("totals", False)
             self.log.debug("energy poll: %s", e)
 
         if self._per_phase_energy:
             try:
                 # 600-611: per-phase active import A,B,C, each with its own K
                 regs = self.read_input_registers(self.address, 600, 12)
+                if len(regs) != 12:
+                    raise IOError("short phase energy block")
                 for i, ph in enumerate(["a", "b", "c"]):
                     val = self._uint64(regs[i*4], regs[i*4+1], regs[i*4+2], regs[i*4+3])
                     self.pub.pub_control(self.device_id, f"energy_active_import_{ph}",
-                                         f"{_energy_wh(val, k[i], units):.3f}")
+                                         _energy_payload(val, k[i], units))
                 self._energy_batch_done("phases")
             except ScanHold:
                 raise
             except Exception as e:
+                self._batch_result("phases", False)
                 self.log.debug("per-phase energy poll: %s", e)
 
     def _energy_batch_done(self, batch: str) -> None:
@@ -1190,6 +1281,7 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
         after every enabled energy batch has been published converted — never
         at setup or while fail-closed, where a raw value retained by an old
         bridge would still sit under the marker."""
+        self._batch_result(batch, True)
         self._energy_converted.add(batch)
         if self._energy_unit_announced:
             return
@@ -1270,7 +1362,17 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
             self._t_uptime = now
             flushed = True
         if now - self._t_energy >= self._poll_energy_s:
-            self._poll_energy()
+            if self._en_ener and not self._meter_link_lost:
+                # Check once before the entire counters pass. Even nonzero
+                # restored totals cannot certify a live ATM90E32. A scan hold
+                # between totals and phases preserves the completed batch.
+                fw = self.fmb_firmware_version()
+                if fw is None:
+                    self._energy_skip("firmware version unknown")
+                elif fw >= CE_LINK_FLAGS_FW and self._meter_link_check(True):
+                    self._set_meter_link(True)
+                else:
+                    self._poll_energy()
             self._t_energy = now
             flushed = True
         if now - self._t_diag >= self._poll_diag_s:

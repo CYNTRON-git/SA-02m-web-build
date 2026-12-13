@@ -23,7 +23,8 @@ fi
 
 . "$(dirname "$0")/lib_mqtt_write_controls.sh"
 python3 - "$TEMPLATES_DIR" "${SA02M_BRIDGE_LIB_DIR:-/opt/sa02m-modbus-mqtt}" "${MQTT_WEB_WRITE_PATTERN:-}" <<'PYEOF'
-import sys, json, pathlib, re
+import sys, json, pathlib, re, os
+from urllib.parse import parse_qs
 sys.path.insert(0, sys.argv[2])
 try:
     from bridge_template_channels import channel_catalog, resolve_template_path
@@ -32,14 +33,31 @@ except ImportError:
     sys.exit(0)
 base = pathlib.Path(sys.argv[1])
 out = []
+request = parse_qs(os.environ.get("QUERY_STRING", ""))
+detail = request.get("name", [""])[0]
+try:
+    from wb_profile import index
+    profiles = index()
+except ImportError:
+    profiles = {}
 try:
     names = sorted({f.stem.removeprefix("config-") for f in base.iterdir() if f.suffix == ".json"})
 except OSError:
     print(json.dumps({"ok": False, "error": "template_catalog_unavailable"}))
     sys.exit(0)
 for name in names:
+    if detail and detail != name:
+        continue
     try:
-        with resolve_template_path(name).open(encoding="utf-8") as fh:
+        path = resolve_template_path(name)
+        if not detail and name in profiles:
+            # The whole register catalog is much larger than the selector.
+            info = profiles[name]
+            out.append(dict(name=name, title=info["title"], device_type=info["device_type"],
+                            wb=True, lazy=True, channel_count=info["channels"],
+                            wb_slot_stride=info.get("wb_slot_stride", 0), verified=False))
+            continue
+        with path.open(encoding="utf-8") as fh:
             doc = json.load(fh)
         dev = doc.get("device") if isinstance(doc, dict) else None
         if not isinstance(dev, dict):
@@ -55,7 +73,11 @@ for name in names:
         print("mqtt_templates.cgi: skipping %r (%s)" % (name, type(e).__name__), file=sys.stderr)
         continue
     # A parsed register map still needs independent hardware verification.
-    out.append({"name": name, "title": title, "device_type": device_type,
-                "verified": False, "channels": channels})
-print(json.dumps({"ok": True, "templates": out}))
+    item = dict(name=name, title=title, device_type=device_type,
+                verified=False, channels=channels)
+    if dev.get("wb_profile") is True:
+        item.update(wb=True, parameters=dev.get("parameters", []),
+                    wb_slot_stride=dev.get("wb_slot_stride", 0))
+    out.append(item)
+print(json.dumps({"ok": True, "templates": out}, ensure_ascii=False, separators=(",",":")))
 PYEOF

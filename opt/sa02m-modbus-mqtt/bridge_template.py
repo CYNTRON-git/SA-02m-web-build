@@ -6,10 +6,9 @@ them over the existing shared-bus FC01-06 read wrappers (DevicePoller), decodes
 each per its format/word_order/scale/offset, and publishes on the same WB-MQTT
 conventions as the native mr02m/dtv/ce02m3 families — no hand-coded register map.
 
-Mechanism only (Operator decision 2026-08-17): the bridge reads whatever JSON is
-present; no Wiren Board template file is vendored here (their LICENSE restricts
-use to WB hardware). The integrator supplies real templates in the drop-in dir;
-one self-authored example ships under ``templates/`` documenting the schema.
+SA ships native register profiles for current WB products. The extra WB
+formats and mode selectors are enabled only for explicitly marked profiles.
+Plain drop-ins continue to follow the v1 contract.
 
 Supported v1 subset (contract: docs/contracts/template-device.md):
   * reg_type: coil, discrete, input, holding
@@ -76,6 +75,8 @@ from bridge_template_channels import (
 import math
 import struct
 import threading
+
+import wb_profile
 
 from bridge_device import DevicePoller
 from bridge_mqtt import DeviceLiveCache, MQTTPublisher, _ctrl_precision
@@ -171,6 +172,7 @@ class TemplatePoller(DevicePoller):
         self._t_poll = -math.inf  # The first pass is due even just after boot.
         self._template_name = str(cfg.get("template", "")).strip()
         self._device_name = ""
+        self._wb = None
         self._setup_writes: list[tuple[int, int]] = []
         self._channels: list[TemplateChannel] = []
         self._event_channels: dict[tuple[int, int], TemplateChannel] = {}
@@ -226,17 +228,27 @@ class TemplatePoller(DevicePoller):
             raise TemplateParseError(f"template {path} has no 'device' object")
         self._device_name = str(device.get("name") or device.get("device_type") or "")
 
-        self._channels = parse_channels(device, self._skip, self.device_id)
-
-        self._parse_setup(device.get("setup"))
+        extra = self.cfg.get("wb_extra", [])
+        if not isinstance(extra, list) or not all(isinstance(n, str) for n in extra):
+            raise TemplateParseError("wb_extra requires a list of control IDs")
+        self._channels = parse_channels(device, self._skip, self.device_id,
+                                        extra=set(extra), slot=self.cfg.get("wb_slot", 1))
+        if device.get("wb_profile") is True:
+            self._wb = wb_profile.Profile(self._template_name, doc, self.cfg)
+            # Manual entries have no independently confirmed receiver.
+            if not self._wb.serial or not self._wb.hw or self.bus.transport == "tcp":
+                for channel in self._channels:
+                    channel.readonly = True
+        else:
+            self._parse_setup(device.get("setup"))
 
         if not self._channels:
             # A wholly-unsupported template = mis-import: surface it, do not run.
             raise TemplateParseError(
                 f"template {self._template_name!r} yielded no supported channels")
 
-        max_read, reg_hole, bit_hole = self._parse_grouping(device)
-        self._units = _build_read_units(self._channels, max_read, reg_hole, bit_hole)
+        self._grouping = self._parse_grouping(device)
+        self._units = _build_read_units(self._channels, *self._grouping)
         selected = self.cfg.get("fmb_event_channels", [])
         if self.bus.transport == "rtu" and self.cfg.get("fast_modbus", True) is True:
             if not isinstance(selected, list) or not all(isinstance(name, str) for name in selected):
@@ -270,6 +282,8 @@ class TemplatePoller(DevicePoller):
         # slice and establish classic readiness again before arming events.
         self._classic_ok_count = 0
         self._event_readbacks.clear()
+        if self._wb:
+            self._wb.next_refresh = 0
         self._first_answer = None
         self._t_poll = -math.inf
         with self._write_echo_lock:
@@ -372,15 +386,51 @@ class TemplatePoller(DevicePoller):
                 self.device_id, ch.name, "readonly", "0" if ch.writable else "1")
             if ch.units:
                 self.pub.pub_control_units(self.device_id, ch.name, ch.units)
+            if ch.wb:
+                self.pub.pub_control_meta(self.device_id, ch.name, "title", ch.title)
+                for key in ("min", "max"):
+                    if key in ch.wb:
+                        self.pub.pub_control_meta(self.device_id, ch.name, key, str(ch.wb[key]))
         self._setup_writeback()
 
+    def _refresh_profile(self, now):
+        if now < self._wb.next_refresh:
+            return
+        try:
+            active = self._wb.resolve(self, self._channels)
+        except ScanHold:
+            raise
+        except (OSError, ValueError, TypeError, KeyError, IndexError, RuntimeError) as error:
+            self.log_poll_fail("WB profile", error)
+            self._flag_stale(self._wb.active or self._channels)
+            active = ()
+        if not active:
+            # A valid Modbus reply alone cannot validate this receiver.
+            self._classic_ok_count = 0
+            self._fail_count = max(self._fail_count, self._fail_threshold - 1)
+            self.mark_fail()
+        if active != self._wb.active:
+            self._flag_stale(set(self._wb.active or ()) - set(active))
+            self._units = _build_read_units(active, *self._grouping)
+            self._wb.active = active
+            self._probing = False
+            self._probe_ch = None
+            self._passes = self._fresh_fails = 0
+        self._wb.next_refresh = now + (30 if active else self._poll_s)
+
     def poll_io(self) -> None:
-        if self._load_error or not self._units:
+        if self._load_error:
             return
         now = self._monotonic()
         if now - self._t_poll < self._poll_s:
             self._confirm_pending_event(now)
             return
+        if self._wb:
+            self._refresh_profile(now)
+            if not self._units:
+                self._t_poll = now
+                DeviceLiveCache.flush_file(self.device_id)
+                return
         order = self._pass_order()
         self._answered_now = False
         failed: list[_ReadUnit] = []
@@ -592,11 +642,16 @@ class TemplatePoller(DevicePoller):
     def _publish_value(self, ch: TemplateChannel, words: list, t_read: float) -> None:
         if self._event_channels and self._classic_ok_count == 1:
             self._first_answer = ch
-        raw = words[0] & 0xFFFF
-        if ch.words == 2:
-            second = words[1] & 0xFFFF
-            high, low = (second, raw) if ch.word_order == "little_endian" else (raw, second)
-            raw = (high << 16) | low
+        if ch.fmt == "string":
+            try:
+                self._wb_publish_poll(ch.name, wb_profile.text_value(words), t_read)
+                self.pub.pub_error(self.device_id, ch.name, "")
+            except ValueError:
+                self.pub.pub_error(self.device_id, ch.name, "r")
+            return
+        raw = 0
+        for word in (reversed(words) if ch.word_order == "little_endian" else words):
+            raw = (raw << 16) | (word & 0xFFFF)
         # A write worker may finish between the guard check and the publish.
         # Serialize publication with its echo; never hold this lock on Modbus I/O.
         with self._write_echo_lock:
@@ -613,7 +668,13 @@ class TemplatePoller(DevicePoller):
     def _publish_scalar(self, ch: TemplateChannel, raw: int, t_read: float) -> None:
         # WB event payloads already represent the complete little-endian scalar.
         # Word order only applies while assembling an FC03/04 register sequence.
-        if ch.reg_type in _BIT_REG_TYPES:
+        if ch.wb:
+            formatted = wb_profile.reading(ch, raw)
+            if formatted is None:
+                self.pub.pub_error(self.device_id, ch.name, "r")
+                return
+            self._wb_publish_poll(ch.name, formatted, t_read)
+        elif ch.reg_type in _BIT_REG_TYPES:
             self._wb_publish_poll(ch.name, str(raw & 1), t_read)
         else:
             value = self._decode_scalar(ch, raw)
@@ -629,6 +690,8 @@ class TemplatePoller(DevicePoller):
             self.pub.pub_error(self.device_id, ch.name, "r")
 
     def _read_span(self, unit: _ReadUnit) -> list:
+        if self._wb:
+            self._wb.pace()
         if unit.reg_type == "coil":
             return self.read_coils(self.address, unit.start, unit.count)
         if unit.reg_type == "discrete":
@@ -638,6 +701,8 @@ class TemplatePoller(DevicePoller):
         return self.read_holding_registers(self.address, unit.start, unit.count)
 
     def _read_channel(self, ch: TemplateChannel) -> list:
+        if self._wb:
+            self._wb.pace()
         if ch.reg_type == "coil":
             return self.read_coils(self.address, ch.address, 1)
         if ch.reg_type == "discrete":
@@ -692,6 +757,33 @@ class TemplatePoller(DevicePoller):
         if self._wb_offline_skip(ch.name):
             return
         try:
+            if self._wb:
+                if not ch.writable or not self._wb.active or ch not in self._wb.active:
+                    raise ValueError("inactive WB channel")
+                if ch.reg_type == "coil" and payload not in ("0", "1"):
+                    raise ValueError("invalid binary value")
+                if ch.reg_type == "holding":
+                    value = float(payload)
+                    if (not math.isfinite(value) or not ch.wb.get("min", -math.inf) <= value <= ch.wb.get("max", math.inf)
+                            or not ((value - ch.offset) / ch.scale).is_integer()):
+                        raise ValueError("WB value outside channel range or resolution")
+                if not self._wb.resolve(self, [ch], writing=True):
+                    raise ValueError("WB operating mode changed")
+                # A timeout might mean the acknowledgement was lost. Never
+                # send a physical command twice. Confirm it on the same bus.
+                target = int(payload) if ch.reg_type == "coil" else int((value - ch.offset) / ch.scale)
+                if not 0 <= target <= 65535:
+                    raise ValueError("invalid WB target")
+                port = self.get_port()
+                options = {"retry_stale": False} if self.bus.transport == "rtu_tcp" else {}
+                write = port.write_coil if ch.reg_type == "coil" else port.write_register
+                self._wb.pace()
+                write(self.address, ch.address, target, **options)
+                actual = self._read_channel(ch)[0]
+                if actual != target:
+                    raise ValueError("WB readback differs from target")
+                self._wb_done(ch.name, wb_profile.reading(ch, actual))
+                return
             if ch.reg_type == "coil":
                 on = payload not in ("0", "false", "False", "")
                 self._wb_write_retry(
