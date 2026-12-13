@@ -237,12 +237,21 @@ function clearStatusFetchQueue() {
   }
 }
 
-function scheduleStatusFetch(part, delayMs, runner) {
+function scheduleStatusFetch(part, delayMs, runner, readback) {
   const delay = Math.max(0, delayMs || 0);
   const at = statusMonotonicNow() + delay;
-  const dup = _statusFetchQueue.some(function (item) { return item.part === part; });
-  if (dup) return;
-  _statusFetchQueue.push({ part: part, at: at, queuedAt: statusMonotonicNow(), runner: runner });
+  const dup = _statusFetchQueue.find(function (item) { return item.part === part; });
+  if (dup) {
+    // A forced post-action read may join an ordinary poll still in the queue.
+    // Share the transport, but preserve the stronger request and every waiter.
+    if (readback && dup.readback) {
+      dup.readback.force = dup.readback.force || readback.force;
+      dup.readback.manualGpio = dup.readback.manualGpio || readback.manualGpio;
+      dup.readback.waiters.push(...readback.waiters);
+    }
+    return;
+  }
+  _statusFetchQueue.push({ part: part, at: at, queuedAt: statusMonotonicNow(), runner: runner, readback: readback });
   _statusFetchQueue.sort(function (a, b) { return a.at - b.at; });
   pumpStatusFetchQueue();
 }
@@ -1565,31 +1574,30 @@ function fetchBackgroundPart(part, applyFn, force, onDone, manualGpio) {
     if (onDone) onDone(false);
     return;
   }
+  const readback = { force, manualGpio, waiters: onDone ? [onDone] : [] };
+  const reportDone = function (failed) {
+    readback.waiters.splice(0).forEach(function (done) { done(failed); });
+  };
   scheduleStatusFetch(part, 0, function (release, meta) {
     const gen = _statusPollGeneration;
     if (backgroundBusy[part]) {
       if (part === 'rs485') rs485RefreshQueued = true;
       release();
-      if (onDone) onDone(false);
+      reportDone(false);
       return;
     }
-    if (!force && !canFetchStatusPart(part, false)) {
+    if (!readback.force && !canFetchStatusPart(part, false)) {
       release();
-      if (onDone) onDone(false);
+      reportDone(false);
       return;
     }
     backgroundBusy[part] = true;
     _statusLastFetchMs[part] = statusMonotonicNow();
     let timedOut = false;
-    let reported = false;
-    const reportDone = function (failed) {
-      if (reported) return;
-      reported = true;
-      if (onDone) onDone(!!failed);
-    };
+    let failed = false;
     let url = 'cgi-bin/status.cgi?part=' + encodeURIComponent(part);
-    if (force) url += '&no_cache=1';
-    if (part === 'hardware' && manualGpio) url += '&gpio_readback=1';
+    if (readback.force) url += '&no_cache=1';
+    if (part === 'hardware' && readback.manualGpio) url += '&gpio_readback=1';
     const epochAtStart = part === 'hardware' ? mainStatusEpoch : null;
     const apply = applyFn || applyRs485Status;
     const queueWaitMs = meta && meta.queueWaitMs ? meta.queueWaitMs : 0;
@@ -1599,7 +1607,7 @@ function fetchBackgroundPart(part, applyFn, force, onDone, manualGpio) {
       .then(d => {
         if (epochAtStart !== null && epochAtStart !== mainStatusEpoch) return;
         if (part === 'hardware' && !hwMetricsPayloadValid(d)) throw new Error('Missing hardware status');
-        if (part === 'services' && force) {
+        if (part === 'services' && readback.force) {
           statusSnapshotBarrier('services');
           _statusSnapshotBodyRevision.services = 'readback:' + _statusSnapshotEpochs.services;
           delete _statusSnapshotApplied.services;
@@ -1617,7 +1625,7 @@ function fetchBackgroundPart(part, applyFn, force, onDone, manualGpio) {
         if (gen !== _statusPollGeneration) return;
         if (isBenignStatusFetchError(e, timedOut)) return;
         noteStatusFailure(part, e);
-        reportDone(true);
+        failed = true;
         if (gen === _statusPollGeneration && part === 'hardware' && !backgroundLoaded.hardware) {
           _statusInitTimeouts.push(setTimeout(function () {
             if (gen !== _statusPollGeneration) return;
@@ -1632,10 +1640,10 @@ function fetchBackgroundPart(part, applyFn, force, onDone, manualGpio) {
           rs485RefreshQueued = false;
           fetchBackgroundPart('rs485', applyRs485Status);
         }
-        reportDone(false);
         release();
+        reportDone(failed);
       });
-  });
+  }, readback);
 }
 
 /**
@@ -1681,7 +1689,9 @@ function fetchStatusMain(force) {
   statusMainRoundBusy = true;
   const generation = _statusPollGeneration;
   _statusLastFetchMs.main = statusMonotonicNow();
-  let pending = 0;
+  // A busy part can finish synchronously, before the later phases launch.
+  const parts = activeBackgroundParts();
+  let pending = parts.length;
   let roundHadFailure = false;
   const finishPart = function (failed) {
     if (generation !== _statusPollGeneration) return;
@@ -1696,8 +1706,7 @@ function fetchStatusMain(force) {
       fetchStatusMain(true);
     }
   };
-  activeBackgroundParts().forEach(function (part) {
-    pending += 1;
+  parts.forEach(function (part) {
     const phase = BACKGROUND_PART_PHASE_MS[part] || 0;
     const launch = function () {
       if (generation !== _statusPollGeneration) return;
@@ -1709,7 +1718,7 @@ function fetchStatusMain(force) {
       _statusInitTimeouts.push(setTimeout(launch, phase));
     }
   });
-  if (pending === 0) statusMainRoundBusy = false;
+  if (parts.length === 0) statusMainRoundBusy = false;
 }
 
 function fetchSystemWidget() {

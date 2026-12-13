@@ -521,6 +521,7 @@ async function _savePort(port) {
   if (!cfg) return;
 
   _submitting = true;
+  _retireGatewayReads();
   _syncControls();
   const statusEl = document.getElementById(`gw-save-status-${port}`);
   if (statusEl) { statusEl.textContent = 'Сохранение'; statusEl.style.color = 'var(--text-sec)'; }
@@ -538,9 +539,11 @@ async function _savePort(port) {
       // Keep only confirmed settings in that map.
       _config[port] = cfg;
       delete _dirty[port];
-      if (_activeSub === port && !statusEl?.isConnected) _selectSub(port);
-      _refreshActivePanel();
-      _updateSubNavDots();
+      if (_configReady && _isGatewayTabActive()) {
+        if (_activeSub === port && !statusEl?.isConnected) _selectSub(port);
+        _refreshActivePanel();
+        _updateSubNavDots();
+      }
       if (statusEl) { statusEl.textContent = 'Сохранено'; statusEl.style.color = 'var(--green)'; }
       if (typeof toast === 'function') toast(`${port} сохранён`, 'ok');
     } else {
@@ -560,6 +563,9 @@ async function _savePort(port) {
   } finally {
     _submitting = false;
     _syncControls();
+    // Reentry during the save deferred the initial load. Only a read
+    // started after the reply can be trusted for the next full-map write.
+    if (_isGatewayTabActive() && !_pollTimer) _pollGateway();
   }
 }
 
@@ -634,7 +640,7 @@ async function _readGateway(file, signal) {
 }
 
 async function _pollGateway() {
-  if (_read || !_isGatewayTabActive()) return;
+  if (_read || _submitting || !_isGatewayTabActive()) return;
   const controller = new AbortController();
   _read = controller;
   try {

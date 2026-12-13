@@ -355,3 +355,84 @@ test('cloud activation unlocks after an interrupted reply without repeating the 
   assert.equal(await page.locator('#cloud-token').inputValue(),'DEMO');
   assert.equal(count('POST cloud.cgi'),1);
 });
+
+for(const failure of [false,true]) {
+  test('a queued hardware read and a forced refresh share one completion, failure='+failure,async t=>{
+    const {page,handlers}=await openPanel(t);
+    const reads=[];
+    handlers['GET status.cgi']=(res,url)=>{
+      if(url.searchParams.get('part')==='hardware') {
+        reads.push(url.searchParams.get('no_cache'));
+        if(failure) res.writeHead(503);
+      }
+      res.end(JSON.stringify({hw_configured:1,hw_poll_disabled:1}));
+    };
+    await page.evaluate(()=>{
+      teardownStatusPolling();
+      _statusBlocksConfig=Object.fromEntries(BACKGROUND_STATUS_PARTS.map(k=>[k,0]));
+      window.receipts=[];
+      scheduleStatusFetch('held',0,release=>{window.releaseHeld=release;});
+    });
+    await page.waitForFunction(()=>!!window.releaseHeld);
+    await page.evaluate(()=>{
+      fetchBackgroundPart('hardware',applyHardwareStatus,false,failed=>receipts.push(failed));
+      fetchStatusMain(true);
+    });
+    await page.clock.fastForward(550);
+    assert.equal(await page.evaluate(()=>statusMainRoundBusy),true);
+    await page.evaluate(()=>releaseHeld());
+    await page.clock.fastForward(400);
+    await page.waitForFunction(()=>receipts.length===1&&!_statusFetchInFlight);
+    const result=await page.evaluate(()=>({pending:statusMainRoundBusy,receipts}));
+    assert.deepEqual(result,{pending:false,receipts:[failure]});
+    assert.deepEqual(reads,['1'],'the forced readback must bypass the cache without a duplicate GET');
+  });
+}
+
+test('a busy first dashboard part cannot finish the round before its staggered reads',async t=>{
+  const {page}=await openPanel(t);
+  const busy=await page.evaluate(()=>{
+    teardownStatusPolling();
+    backgroundBusy.storage=true;
+    fetchStatusMain(true);
+    return statusMainRoundBusy;
+  });
+  assert.equal(busy,true,'hardware and other parts are still pending');
+});
+
+test('a late settings read after reopening the gateway cannot undo an accepted port save',async t=>{
+  const {page,handlers}=await openPanel(t);
+  const submitted=[],stale=[];
+  const original={ports:{COM1:{...healthy['gateway_config.cgi'].ports.COM1,baudrate:19200}}};
+  let finish,applied=false;
+  handlers['GET gateway_config.cgi']=res=>{
+    if(!applied&&submitted.length) {stale.push(res);return;}
+    res.end(JSON.stringify(applied?submitted[0]:original));
+  };
+  handlers['POST gateway_config.cgi']=async (res,url,req)=>{
+    let body='';
+    for await(const chunk of req) body+=chunk;
+    submitted.push(JSON.parse(body));
+    if(submitted.length===1) finish=()=>{applied=true;res.end('{"ok":true}');};
+    else res.end('{"ok":true}');
+  };
+  await page.evaluate(()=>switchTab('gateway'));
+  await page.locator('#gw-ports-table').waitFor();
+  await page.locator('[data-gateway-sub="COM1"]').click();
+  await page.locator('#gw-baud-COM1').selectOption('115200');
+  await page.locator('#gw-save-btn-COM1').click();
+  await until(()=>!!finish,'COM1 save started');
+  await page.evaluate(()=>{switchTab('dashboard');switchTab('gateway');});
+  await page.clock.fastForward(5100);
+  await page.waitForTimeout(120);
+  finish();
+  await page.locator('#toast-area').filter({hasText:'COM1 сохранён'}).waitFor();
+  for(const res of stale) res.end(JSON.stringify(original));
+  await page.locator('#gw-save-btn-COM1:enabled').waitFor();
+  await page.locator('[data-gateway-sub="COM2"]').click();
+  await page.locator('#gw-save-btn-COM2').click();
+  await until(()=>submitted.length===2,'COM2 save received');
+  assert.equal(submitted[0].ports.COM1.baudrate,115200);
+  assert.equal(submitted[1].ports.COM1.baudrate,115200,'the later COM2 save preserves COM1');
+  assert.equal(stale.length,0,'no old full-map reads during the pending save');
+});
