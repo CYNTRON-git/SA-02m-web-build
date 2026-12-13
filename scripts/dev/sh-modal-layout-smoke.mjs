@@ -1470,8 +1470,12 @@ async function run() {
         let guard = 0;
         while (guard++ < 25) {
           const before = last.scrollTop;
+          if (before >= last.max - 0.5) break;
           await page.mouse.wheel(0, 240);
-          await page.waitForTimeout(70);
+          // Playwright returns before Chromium necessarily dispatches the
+          // wheel. Require an observed scroll, even under concurrent builds.
+          await page.waitForFunction(({ sel, before }) => document.querySelector(sel).scrollTop > before,
+            { sel: scroller, before }, { timeout: 2000 });
           last = await page.evaluate(probe, scroller);
           if (!seen && inBox(last)) seen = last;
           if (last.scrollTop === before) break;
