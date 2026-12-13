@@ -310,3 +310,48 @@ for(const [action,button] of [['gateway_config.cgi','#gw-save-btn-COM1'],['gatew
     assert.equal(count('POST '+action),1);
   });
 }
+
+test('a gateway service command invalidates previous status until a new readback',async t=>{
+  const {page,handlers,count}=await openPanel(t);
+  const oldStatus=healthy['gateway_status.cgi'];
+  const stopped={...oldStatus,service_active:false,service_state:'inactive'};
+  const held=[];
+  await page.evaluate(()=>switchTab('gateway'));
+  const toggle=page.locator('#gw-btn-toggle');
+  await toggle.waitFor();
+  handlers['GET gateway_status.cgi']=res=>held.push(res);
+  handlers['POST gateway_ctrl.cgi']=res=>res.end(JSON.stringify({ok:true,action:'stop'}));
+  await page.clock.fastForward(5100);
+  await until(()=>held.length===1,'a poll started before the command');
+  await toggle.click();
+  await until(()=>count('POST gateway_ctrl.cgi')===1,'stop submitted');
+  await page.locator('#toast-area').filter({hasText:'выполнена'}).waitFor();
+  assert.equal(await toggle.isDisabled(),true,'no second stop while the old status is cached');
+  held[0].end(JSON.stringify(oldStatus));
+  await page.clock.fastForward(1400);
+  await until(()=>held.length===2,'the command triggers an independent readback');
+  assert.equal(await toggle.isDisabled(),true,'the old GET must not re-enable the button');
+  held[1].end(JSON.stringify(stopped));
+  await until(async()=>await toggle.isEnabled(),'toggle recovered after an observed state');
+  assert.equal(await toggle.innerText(),'Запустить');
+  assert.equal(count('POST gateway_ctrl.cgi'),1);
+});
+
+test('cloud activation unlocks after an interrupted reply without repeating the token',async t=>{
+  const {page,handlers,count}=await openPanel(t);
+  handlers['POST cloud.cgi']=res=>res.write('{');
+  await page.evaluate(()=>systemSelectSub('cloud'));
+  await page.locator('#cloud-btn-agent:enabled').waitFor();
+  await page.locator('#cloud-token-fallback summary').click();
+  const button=page.locator('#cloud-btn-activate');
+  await page.locator('#cloud-token').fill('DEMO');
+  await button.click();
+  await until(()=>count('POST cloud.cgi')===1,'activation submitted');
+  await page.clock.fastForward(5100);
+  assert.equal(await button.isDisabled(),true);
+  await page.clock.fastForward(26000);
+  await page.clock.fastForward(5100);
+  await until(async()=>await button.isEnabled(),'a lost reply cannot leave activation permanently pending');
+  assert.equal(await page.locator('#cloud-token').inputValue(),'DEMO');
+  assert.equal(count('POST cloud.cgi'),1);
+});

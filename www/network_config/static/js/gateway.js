@@ -76,11 +76,15 @@ window.gatewayInit = function () {
   return _pollGateway();
 };
 
-window.gatewayDestroy = function () {
+function _retireGatewayReads() {
   clearTimeout(_pollTimer);
   _pollTimer = null;
   if (_read) _read.abort();
   _read = null;
+}
+
+window.gatewayDestroy = function () {
+  _retireGatewayReads();
   _closeSubNav();
 };
 
@@ -547,10 +551,11 @@ async function _savePort(port) {
     // Read it back before another full-map save can overwrite the result.
     if (typeof toast === 'function') toast(uiT('Ошибка соединения с устройством'), 'error');
     if (_isGatewayTabActive()) {
+      _retireGatewayReads();
       _configReady = false;
       _configFailed = true;
       _selectSub(_activeSub);
-      if (!_read) _queuePoll(1200);
+      _queuePoll(1200);
     }
   } finally {
     _submitting = false;
@@ -583,6 +588,7 @@ function _readFormCfg(port) {
 async function _svcCtrl(action) {
   if (_submitting || !_configReady) return;
   _submitting = true;
+  _retireGatewayReads();
   _syncControls();
   try {
     const resp = await fetchWithTimeout('cgi-bin/gateway_ctrl.cgi', {
@@ -600,9 +606,17 @@ async function _svcCtrl(action) {
   } catch (e) {
     if (typeof toast === 'function') toast('Сетевая ошибка: ' + e.message, 'error');
   } finally {
+    // Reopening the tab during a command may have started another old GET.
+    // Never choose Start/Stop from a status captured before the reply.
+    _retireGatewayReads();
+    _status = {stale: true, ports: {}};
     _submitting = false;
     _syncControls();
-    if (_isGatewayTabActive() && !_read) _queuePoll(1200);
+    if (_isGatewayTabActive()) {
+      if (_configReady) _refreshActivePanel();
+      _updateSubNavDots();
+      _pollGateway();
+    }
   }
 }
 
