@@ -209,6 +209,27 @@ class TestWriteBack(unittest.TestCase):
         self.assertEqual(payload, "1")
         self.assertEqual(qos, 1)
 
+    def test_value_first_and_offline_writes_never_change_or_enqueue(self):
+        g = make_gateway()
+        base = "/devices/d/controls/s"
+        for suffix, value in (("", "1"), ("/meta/type", "switch"), ("/meta/readonly", "0")):
+            g._on_mqtt_message(None, None, _Msg(base + suffix, value))
+        node = g._nodes[("d", "s")]
+        self.assertTrue(node.writable)
+        self.assertIs(node.get_value(), True)
+        g._mqtt.online = False
+        ns = types.SimpleNamespace
+        item = ns(NodeId=node.nodeid, AttributeId=13)
+        ua = ns(WriteParameters=ns, AttributeIds=ns(Value=13), StatusCode=int,
+                StatusCodes=ns(BadCommunicationError=1))
+        with patch.object(gw, "ua", ua):
+            self.assertEqual(g._client_write(item, lambda _: self.fail("offline write")), 1)
+        self.assertFalse(g._mqtt_write("d", "s", "0"))
+        self.assertIs(node.get_value(), True)
+        self.assertFalse(g._mqtt.published)
+        g._on_mqtt_message(None, None, _Msg(base + "/meta/readonly", "1"))
+        self.assertFalse(node.writable)
+
     def test_write_is_never_retained(self):
         # A retained /on replays on the next broker restart and re-fires the
         # output. Same hard floor as mqtt_set.cgi (docs/contracts/

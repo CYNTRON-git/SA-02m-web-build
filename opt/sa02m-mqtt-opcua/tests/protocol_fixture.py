@@ -49,7 +49,7 @@ def run(directory, command, report, strict_writes=False):
     config.write_text(json.dumps({
         "mqtt": {"host": "127.0.0.1", "port": broker_port},
         "opcua": {"host": "127.0.0.1", "port": ua_port, "allow_from": ["127.0.0.1/32"]},
-        "groups": [{"controls": [{"topic": f"{DEVICE}/{p}"} for p in ("temp", "switch", "late")]}],
+        "groups": [{"controls": [{"topic": f"{DEVICE}/{p}"} for p in ("temp", "switch", "late", "cold")]}],
     }))
     config_hash = hashlib.sha256(config.read_bytes()).hexdigest()
     messages = queue.Queue()
@@ -94,8 +94,10 @@ def run(directory, command, report, strict_writes=False):
             wait_for(mqtt_connect)
             client.loop_start()
             client.subscribe(f"{BASE}/+/on", qos=1)
-            # Retained metadata must reach the subscriber before its first value.
-            # This is the same ordered input for both daemon generations.
+            # A retained switch can precede its own metadata on a cold start.
+            publish("cold", "1")
+            publish("cold/meta/type", "switch")
+            publish("cold/meta/readonly", "0")
             for tail, payload in [("temp/meta/type", "temperature"), ("temp/meta/readonly", "1"),
                                   ("temp/meta/title", '{"en":"Air"}'), ("switch/meta/type", "switch"),
                                   ("switch/meta/readonly", "0")]:
@@ -109,15 +111,20 @@ def run(directory, command, report, strict_writes=False):
             report["endpoint_s"] = round(time.monotonic() - started, 3)
             ns = ua_client.get_namespace_index(NAMESPACE)
             root = ua_client.get_objects_node()
-            assert f"{ns}:{DEVICE}" not in [n.get_browse_name().to_string() for n in root.get_children()]
+            def lookup(parent, browse):
+                return next((n for n in parent.get_children() if n.get_browse_name().to_string() == f"{ns}:{browse}"), None)
             wait_for(lambda: "MQTT connected" in (directory / "gateway.log").read_text(errors="replace"))
-            time.sleep(0.4)
+            device = wait_for(lambda: lookup(root, DEVICE))
+            cold = wait_for(lambda: lookup(device, "cold"))
+            assert not lookup(device, "temp (Air)") and not lookup(device, "switch")
             publish("temp", "21.5")
             publish("switch", "0")
             publish("excluded", "ignored")
-            def lookup(parent, browse):
-                return next((n for n in parent.get_children() if n.get_browse_name().to_string() == f"{ns}:{browse}"), None)
-            device = wait_for(lambda: lookup(root, DEVICE))
+            assert cold.get_data_type_as_variant_type().name == "Boolean"
+            assert cold.get_value() is True
+            cold.set_value(False)
+            assert messages.get(timeout=4) == (f"{BASE}/cold/on", "0", 1, False)
+            report["cold_boolean_writable"] = True
             temp = wait_for(lambda: lookup(device, "temp (Air)"))
             switch = wait_for(lambda: lookup(device, "switch"))
             wait_for(lambda: temp.get_value() == 21.5 and switch.get_value() is False)
@@ -139,8 +146,9 @@ def run(directory, command, report, strict_writes=False):
             # A new subscription must not replay the command as a retained value.
             client.unsubscribe(f"{BASE}/+/on")
             client.subscribe(f"{BASE}/+/on", qos=1)
-            publish("late/meta/type", "range")
             publish("late", "7")
+            time.sleep(0.15)
+            publish("late/meta/type", "range")
             late = wait_for(lambda: lookup(device, "late"))
             report["nodes"]["late"] = [late.nodeid.to_string(), late.get_data_type_as_variant_type().name, late.get_value()]
             assert report["nodes"]["late"][1:] == ["Int64", 7]
@@ -198,6 +206,22 @@ def run(directory, command, report, strict_writes=False):
             rival.loop_start()
             try:
                 wait_for(lambda: rival_connected)
+                wait_for(lambda: "MQTT disconnected" in (directory / "gateway.log").read_text())
+                # Pause only this test broker. The observer stays subscribed
+                # and will detect a queued command after reconnection.
+                broker.send_signal(signal.SIGSTOP)
+                try:
+                    assert switch.get_value() is True
+                    try:
+                        switch.set_value(False)
+                    except ua.UaStatusCodeError as exc:
+                        assert exc.code == ua.StatusCodes.BadCommunicationError, exc
+                    else:
+                        raise AssertionError("offline write returned success")
+                    assert switch.get_value() is True
+                    report["offline_write_refused"] = True
+                finally:
+                    broker.send_signal(signal.SIGCONT)
             finally:
                 rival.disconnect()
                 rival.loop_stop()
@@ -209,6 +233,11 @@ def run(directory, command, report, strict_writes=False):
                 time.sleep(1.2)
                 assert messages.empty(), "retained MQTT replay emitted a command"
                 report["retained_replay_quiet"] = True
+                publish("switch", "1")
+                wait_for(lambda: switch.get_value() is True)
+                switch.set_value(False)
+                assert messages.get(timeout=4) == (f"{BASE}/switch/on", "0", 1, False)
+                report["post_reconnect_write"] = True
             report["mqtt_reconnected"] = True
             status = Path(f"/proc/{gateway.pid}/status").read_text().splitlines()
             report["memory"] = {s.split(":")[0]: s.split(":")[1].strip() for s in status if s.startswith(("VmRSS:", "VmHWM:"))}

@@ -13,6 +13,7 @@ import signal
 import socket
 import sys
 import threading
+import time
 
 import paho.mqtt.client as mqtt
 from asyncua import ua
@@ -240,12 +241,13 @@ def _is_topic_enabled(cfg: dict, device_id: str, ctrl_name: str) -> bool:
 # ── Control info (thread-safe) ─────────────────────────────────────────────────
 class ControlInfo:
     __slots__ = ("device_id", "ctrl_name", "ctrl_type", "readonly",
-                 "units", "title", "value", "order")
+                 "units", "title", "value", "order", "first_value_at")
 
     def __init__(self, device_id: str, ctrl_name: str):
         self.device_id = device_id
         self.ctrl_name = ctrl_name
-        self.ctrl_type = "text"
+        self.ctrl_type = None  # a value can arrive before its retained type
+        self.first_value_at = None
         self.readonly = True
         self.units = ""
         self.title = ""
@@ -313,8 +315,8 @@ class OpcuaGateway:
     def _on_mqtt_connect(self, client, userdata, flags, rc, props=None):
         if rc == 0:
             log.info("MQTT connected to %s:%d", self._mqtt_host, self._mqtt_port)
-            client.subscribe(f"{DEVICE_BASE}/+/controls/+", qos=1)
             client.subscribe(f"{DEVICE_BASE}/+/controls/+/meta/+", qos=1)
+            client.subscribe(f"{DEVICE_BASE}/+/controls/+", qos=1)
         else:
             log.warning("MQTT connect failed rc=%d", rc)
 
@@ -365,28 +367,52 @@ class OpcuaGateway:
                         info.order = int(payload)
                     except ValueError:
                         pass
+            if meta_key == "type" and info.value is not None:
+                self._add_node(key)
+            elif meta_key == "readonly":
+                self._sync_writable(key, info.readonly)
         else:
-            # Value update
+            # Wait briefly for metadata before fixing the OPC UA data type.
+            # The regular census still exposes untyped text-only controls.
             with self._lock:
                 info.value = payload
+                if info.first_value_at is None:
+                    info.first_value_at = time.monotonic()
             self._update_node(key, payload)
             if self._debug:
                 log.debug("MQTT %s/%s = %s", dev_id, ctrl, payload)
 
-    def _mqtt_write(self, device_id: str, ctrl: str, value: str) -> None:
+    def _mqtt_online(self) -> bool:
+        # Paho can close the socket before changing its connection state.
+        return self._mqtt.is_connected() and self._mqtt.socket() is not None
+
+    def _mqtt_write(self, device_id: str, ctrl: str, value: str) -> bool:
+        # Even a NO_CONN result may leave a QoS 1 packet queued in Paho.
+        # Once a disconnect is known, never call publish for a new command.
+        if not self._mqtt_online():
+            return False
         topic = f"{DEVICE_BASE}/{device_id}/controls/{ctrl}/on"
         try:
             result = self._mqtt.publish(topic, value, qos=1, retain=False)
         except (ValueError, OSError, RuntimeError) as exc:
             log.error("MQTT publish failed for %s: %s", topic, exc)
-            return
+            return False
         if result.rc != mqtt.MQTT_ERR_SUCCESS:
-            # Paho owns QoS retransmission. A second publish here could issue a
-            # duplicate equipment command on reconnect.
+            # Do not retry here: the link may have dropped during publish.
             log.warning("MQTT publish returned rc=%s for %s", result.rc, topic)
-            return
+            return False
         if self._debug:
             log.debug("OPC UA→MQTT write %s/%s = %s", device_id, ctrl, value)
+        return True
+
+    def _sync_writable(self, key, readonly):
+        with self._node_creation:
+            node = self._nodes.get(key)
+            if node is not None:
+                try:
+                    node.set_writable(not readonly)
+                except Exception as exc:
+                    log.warning("cannot update writable flag for %s: %s", key, exc)
 
     # ── OPC UA node management ─────────────────────────────────────────────────
     def _ensure_device_obj(self, dev_id: str):
@@ -404,21 +430,21 @@ class OpcuaGateway:
     def _create_node(self, key: tuple) -> None:
         with self._lock:
             info = self._controls.get(key)
-        if info is None or key in self._nodes:
+        if info is None or key in self._nodes or info.value is None:
+            return
+        if info.ctrl_type is None and time.monotonic() - info.first_value_at < 3.0:
             return
         try:
             dev_obj = self._ensure_device_obj(info.device_id)
             node_name = info.ctrl_name
             if info.title:
                 node_name = f"{info.ctrl_name} ({info.title})"
-            init_val = _to_ua_value(info.ctrl_type,
-                                    info.value if info.value is not None else "")
+            init_val = _to_ua_value(info.ctrl_type, info.value)
             var = dev_obj.add_variable(self._ns_idx, node_name, init_val)
+            # Read-only metadata may change after the first value.
+            with self._lock:
+                self._write_points[var.nodeid] = (key, init_val)
             if not info.readonly:
-                # Seed before granting writes. The callback and the node's own
-                # MQTT projection run on the same asyncua event loop.
-                with self._lock:
-                    self._write_points[var.nodeid] = (key, init_val)
                 var.set_writable()
             self._nodes[key] = var
             if self._debug:
@@ -444,10 +470,28 @@ class OpcuaGateway:
         except Exception as e:
             log.debug("set_value %s: %s", key, e)
 
+    def _before_write(self, event, _service):
+        # PreWrite runs before asyncua mutates its address space. A service
+        # fault rejects the entire request while the transport is down.
+        if not event.is_external:
+            return
+        for item in event.request_params.NodesToWrite:
+            if item.AttributeId != ua.AttributeIds.Value:
+                continue
+            with self._lock:
+                point = self._write_points.get(item.NodeId)
+                if point is None:
+                    continue
+                if self._controls[point[0]].readonly:
+                    ua.StatusCode(ua.StatusCodes.BadNotWritable).check()
+            if not self._mqtt_online():
+                ua.StatusCode(ua.StatusCodes.BadCommunicationError).check()
+
     def _after_write(self, event, _service):
         # asyncua dispatches PostWrite in session order after authorization and
         # type checks. Internal writes update the comparison value too.
-        for item, result in zip(event.request_params.NodesToWrite, event.response_params, strict=True):
+        responses = event.response_params
+        for index, (item, result) in enumerate(zip(event.request_params.NodesToWrite, responses, strict=True)):
             data = item.Value
             if (item.AttributeId != ua.AttributeIds.Value or not result.is_good()
                     or data.Value is None or (data.StatusCode is not None and not data.StatusCode.is_good())):
@@ -462,7 +506,10 @@ class OpcuaGateway:
                 changed = event.is_external and not self._controls[key].readonly and value != previous
             if changed:
                 payload = "1" if value is True else "0" if value is False else str(value)
-                self._mqtt_write(*key, payload)
+                if not self._mqtt_write(*key, payload):
+                    responses[index] = ua.StatusCode(ua.StatusCodes.BadCommunicationError)
+                    with self._lock:
+                        self._write_points[item.NodeId] = (key, previous)
 
 
     def start(self):
@@ -474,6 +521,7 @@ class OpcuaGateway:
             self._server.set_server_name("SA-02m MQTT-OPC UA Gateway")
             self._server.set_security_policy([ua.SecurityPolicyType.NoSecurity])
             self._server.set_identity_tokens([ua.AnonymousIdentityToken])
+            self._server.aio_obj.subscribe_server_callback(CallbackType.PreWrite, self._before_write)
             self._server.aio_obj.subscribe_server_callback(CallbackType.PostWrite, self._after_write)
             self._ns_idx = self._server.register_namespace(OPCUA_NS)
             with _transport_policy(self._server.aio_obj, self._allow):

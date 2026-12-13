@@ -277,12 +277,13 @@ def _is_topic_enabled(cfg: dict, device_id: str, ctrl_name: str) -> bool:
 # ── Control info (thread-safe) ─────────────────────────────────────────────────
 class ControlInfo:
     __slots__ = ("device_id", "ctrl_name", "ctrl_type", "readonly",
-                 "units", "title", "value", "order")
+                 "units", "title", "value", "order", "first_value_at")
 
     def __init__(self, device_id: str, ctrl_name: str):
         self.device_id = device_id
         self.ctrl_name = ctrl_name
-        self.ctrl_type = "text"
+        self.ctrl_type = None  # a value can arrive before its retained type
+        self.first_value_at = None
         self.readonly = True
         self.units = ""
         self.title = ""
@@ -359,8 +360,8 @@ class OpcuaGateway:
     def _on_mqtt_connect(self, client, userdata, flags, rc, props=None):
         if rc == 0:
             log.info("MQTT connected to %s:%d", self._mqtt_host, self._mqtt_port)
-            client.subscribe(f"{DEVICE_BASE}/+/controls/+", qos=1)
             client.subscribe(f"{DEVICE_BASE}/+/controls/+/meta/+", qos=1)
+            client.subscribe(f"{DEVICE_BASE}/+/controls/+", qos=1)
         else:
             log.warning("MQTT connect failed rc=%d", rc)
 
@@ -411,19 +412,52 @@ class OpcuaGateway:
                         info.order = int(payload)
                     except ValueError:
                         pass
+            if meta_key == "type" and info.value is not None:
+                self._add_node(key)
+            elif meta_key == "readonly":
+                self._sync_writable(key, info.readonly)
         else:
-            # Value update
+            # Wait briefly for metadata before fixing the OPC UA data type.
+            # The regular census still exposes untyped text-only controls.
             with self._lock:
                 info.value = payload
+                if info.first_value_at is None:
+                    info.first_value_at = time.monotonic()
             self._update_node(key, payload)
             if self._debug:
                 log.debug("MQTT %s/%s = %s", dev_id, ctrl, payload)
 
-    def _mqtt_write(self, device_id: str, ctrl: str, value: str) -> None:
+    def _mqtt_online(self) -> bool:
+        # Paho can close the socket before changing its connection state.
+        return self._mqtt.is_connected() and self._mqtt.socket() is not None
+
+    def _mqtt_write(self, device_id: str, ctrl: str, value: str) -> bool:
+        # Even a NO_CONN result may leave a QoS 1 packet queued in Paho.
+        # Once a disconnect is known, never call publish for a new command.
+        if not self._mqtt_online():
+            return False
         topic = f"{DEVICE_BASE}/{device_id}/controls/{ctrl}/on"
-        self._mqtt.publish(topic, value, qos=1)
+        try:
+            result = self._mqtt.publish(topic, value, qos=1, retain=False)
+        except (ValueError, OSError, RuntimeError) as exc:
+            log.error("MQTT publish failed for %s: %s", topic, exc)
+            return False
+        if result.rc != mqtt.MQTT_ERR_SUCCESS:
+            # Do not retry here: the link may have dropped during publish.
+            log.warning("MQTT publish returned rc=%s for %s", result.rc, topic)
+            return False
         if self._debug:
             log.debug("OPC UA→MQTT write %s/%s = %s", device_id, ctrl, value)
+        return True
+
+    def _sync_writable(self, key, readonly):
+        with self._node_lock:
+            node = self._nodes.get(key)
+            if node is not None:
+                try:
+                    node.set_writable(not readonly)
+                except Exception as exc:
+                    log.warning("cannot update writable flag for %s: %s", key, exc)
 
     # ── OPC UA node management ─────────────────────────────────────────────────
     def _ensure_device_obj(self, dev_id: str):
@@ -440,15 +474,16 @@ class OpcuaGateway:
     def _create_node(self, key: tuple) -> None:
         with self._lock:
             info = self._controls.get(key)
-        if info is None or key in self._nodes:
+        if info is None or key in self._nodes or info.value is None:
+            return
+        if info.ctrl_type is None and time.monotonic() - info.first_value_at < 3.0:
             return
         try:
             dev_obj = self._ensure_device_obj(info.device_id)
             node_name = info.ctrl_name
             if info.title:
                 node_name = f"{info.ctrl_name} ({info.title})"
-            init_val = _to_ua_value(info.ctrl_type,
-                                    info.value if info.value is not None else "")
+            init_val = _to_ua_value(info.ctrl_type, info.value)
             var = dev_obj.add_variable(self._ns_idx, node_name, init_val)
             if not info.readonly:
                 var.set_writable()
@@ -499,6 +534,8 @@ class OpcuaGateway:
             with self._lock:
                 if self._controls[key].readonly:
                     return ua.StatusCode(ua.StatusCodes.BadNotWritable)
+            if not self._mqtt_online():
+                return ua.StatusCode(ua.StatusCodes.BadCommunicationError)
             data = item.Value
             if item.IndexRange or (data.StatusCode is not None and not data.StatusCode.is_good()):
                 return ua.StatusCode(ua.StatusCodes.BadWriteNotSupported)
@@ -510,7 +547,8 @@ class OpcuaGateway:
             value = data.Value.Value
         if result.is_good() and value != previous.Value:
             payload = "1" if value is True else "0" if value is False else str(value)
-            self._mqtt_write(*key, payload)
+            if not self._mqtt_write(*key, payload):
+                return ua.StatusCode(ua.StatusCodes.BadCommunicationError)
         return result
 
     # ── Access control ─────────────────────────────────────────────────────────

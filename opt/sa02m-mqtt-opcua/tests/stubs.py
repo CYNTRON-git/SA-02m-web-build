@@ -34,6 +34,7 @@ class RecordingMqttClient:
         self.on_connect = self.on_message = self.on_disconnect = None
         self.connected_to = None
         self.loop_running = False
+        self.online = True
 
     def username_pw_set(self, user, password):
         self.credentials = (user, password)
@@ -43,6 +44,13 @@ class RecordingMqttClient:
 
     def publish(self, topic, payload, qos=0, retain=False):
         self.published.append((topic, payload, qos, retain))
+        return types.SimpleNamespace(rc=0)
+
+    def is_connected(self):
+        return self.online
+
+    def socket(self):
+        return self if self.online else None
 
     def connect(self, host, port, keepalive):
         self.connected_to = (host, port, keepalive)
@@ -64,11 +72,13 @@ class _Variable:
         self.nodeid = object()
         self.writable = False
 
-    def set_writable(self):
-        self.writable = True
+    def set_writable(self, writable=True):
+        self.writable = writable
 
     def set_value(self, v):
         self.value = v
+
+    write_value = set_value
 
     def get_value(self):
         return self.value
@@ -123,6 +133,7 @@ def _install_stubs():
         paho_mqtt = types.ModuleType("paho.mqtt")
         client_mod = types.ModuleType("paho.mqtt.client")
         client_mod.Client = RecordingMqttClient
+        client_mod.MQTT_ERR_SUCCESS = 0
         client_mod.CallbackAPIVersion = types.SimpleNamespace(VERSION2=2)
         paho.mqtt = paho_mqtt
         paho_mqtt.client = client_mod

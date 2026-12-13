@@ -12,9 +12,10 @@ from . import stubs
 
 def load():
     stubs.load_gateway()
-    ua = NS(AttributeIds=NS(Value=13), SecurityPolicyType=NS(NoSecurity=0), AnonymousIdentityToken=object)
+    ua = NS(AttributeIds=NS(Value=13), SecurityPolicyType=NS(NoSecurity=0), AnonymousIdentityToken=object,
+            StatusCodes=NS(BadCommunicationError=1), StatusCode=Mock())
     modules = {"asyncua": NS(ua=ua), "asyncua.sync": NS(Server=Mock()),
-               "asyncua.common.callback": NS(CallbackType=NS(PostWrite=5)),
+               "asyncua.common.callback": NS(CallbackType=NS(PreWrite=4, PostWrite=5)),
                "asyncua.server": NS(binary_server_asyncio=NS(), server=NS())}
     path = Path(__file__).resolve().parents[1] / "sa02m-mqtt-opcua-managed.py"
     spec = importlib.util.spec_from_file_location("managed_test_gateway", path)
@@ -61,9 +62,33 @@ class ManagedTests(unittest.TestCase):
         self.publish.side_effect = [RuntimeError("offline"), NS(rc=4)]
         with self.assertLogs(gw.log, level="WARNING") as captured:
             self.change(True)
-            self.change(False)
+            self.change(True)
         self.assertEqual(self.publish.call_count, 2)
         self.assertEqual(len(captured.records), 2)
+
+    def test_known_disconnect_refused_before_write_or_enqueue(self):
+        self.g._mqtt.online = False
+        event = NS(is_external=True, request_params=NS(NodesToWrite=[NS(NodeId=42, AttributeId=13)]))
+        with patch.object(gw.ua, "StatusCode") as status:
+            status.return_value.check.side_effect = RuntimeError("communication")
+            with self.assertRaisesRegex(RuntimeError, "communication"):
+                self.g._before_write(event, None)
+            status.assert_called_once_with(gw.ua.StatusCodes.BadCommunicationError)
+        self.assertFalse(self.g._mqtt_write(*self.key, "1"))
+        self.publish.assert_not_called()
+        self.assertEqual(self.g._write_points[42], (self.key, False))
+
+    def test_value_before_metadata_preserves_type_and_permissions(self):
+        self.g._server = stubs.RecordingOpcuaServer()
+        base = "/devices/d/controls/s"
+        for suffix, value in (("", "1"), ("/meta/type", "switch"), ("/meta/readonly", "0")):
+            self.g._on_mqtt_message(None, None, NS(topic=base + suffix, payload=value.encode()))
+        node = self.g._nodes[("d", "s")]
+        self.assertTrue(node.writable)
+        self.assertIs(node.get_value(), True)
+        self.g._on_mqtt_message(None, None, NS(topic=base + "/meta/readonly", payload=b"1"))
+        self.assertFalse(node.writable)
+        self.publish.assert_not_called()
 
     def test_configuration_failure_stops_owned_loop(self):
         server = Mock()
