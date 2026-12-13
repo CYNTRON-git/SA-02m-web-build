@@ -64,6 +64,46 @@ async function openPanel(t) {
   return {page,handlers,count:key=>calls.filter(k=>k===key).length};
 }
 
+test('Alice waits for cleanup before a new claim and keeps the registration link visible',async t=>{
+  const {page,handlers,count}=await openPanel(t);
+  let reply={...healthy['sa02m_alice_api.cgi'],mtls:{cert_present:true},
+    status:{state:'unlink_failed',reason:'wipe_failed'}};
+  const url='https://example.test/new-claim';
+  handlers['GET sa02m_alice_api.cgi']=res=>res.end(JSON.stringify(reply));
+  handlers['POST sa02m_alice_api.cgi']=res=>{
+    reply={...reply,link:{pending:true,registration_url:url}};
+    res.end(JSON.stringify({ok:true,enrollment:{registration_url:url}}));
+  };
+  await page.evaluate(()=>{window.open=()=>null;systemSelectSub('home');});
+  const button=page.locator('#alice-btn-link'),label=page.locator('#alice-link-status-val');
+  await page.waitForFunction(()=>document.querySelector('#alice-link-status-val').textContent==='Ошибка отвязки');
+  assert.equal(await button.isDisabled(),true);
+  for(const [width,theme,variant] of [[390,'light','sa02m-1eth'],[1440,'dark','sa02m-2eth']]){
+    await page.setViewportSize({width,height:900});
+    await page.evaluate(({theme,variant})=>{
+      document.documentElement.setAttribute('data-theme',theme);
+      applyVariantVisibility(variant);
+    },{theme,variant});
+    const box=await label.boundingBox();
+    assert.ok(box && box.width>0 && box.x>=0 && box.x+box.width<=width,'visible failed unlink label');
+    const reason=page.locator('#alice-msg');
+    assert.equal(await reason.isVisible(),true,'the reason must have a real box, even after the toast disappears');
+    assert.match(await reason.innerText(),/^Причина: /);
+    assert.ok(await reason.evaluate(el=>el.scrollWidth<=el.clientWidth),'the reason fits the card');
+    if(process.env.SA02M_INTEGRATION_SHOTS) await page.locator('#alice-card').screenshot({
+      path:process.env.SA02M_INTEGRATION_SHOTS+'/alice-failed-'+theme+'.png'});
+  }
+  reply={...reply,mtls:{cert_present:false},status:{state:'unlinked'}};
+  await page.evaluate(()=>window.sa02mAliceRefresh());
+  assert.equal(await button.isEnabled(),true);
+  await button.click();
+  const link=page.locator('#alice-reg-link');
+  await page.waitForFunction(()=>document.querySelector('#alice-btn-link').dataset.action==='complete_link');
+  assert.equal(await link.isVisible(),true);
+  assert.equal(await link.getAttribute('href'),url);
+  assert.equal(count('POST sa02m_alice_api.cgi'),1);
+});
+
 test('cloud action is single-flight across polls and recovers from a truncated response',async t=>{
   const {page,handlers,count}=await openPanel(t);
   handlers['POST cloud.cgi']=res=>res.write('{');

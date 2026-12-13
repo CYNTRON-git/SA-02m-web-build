@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 from ..common import constants as C
-from ..common.config_store import cert_paths_present, cloud_control_urls, gateway_urls
+from ..common.config_store import cert_paths_present, cloud_control_urls, devices_lock, gateway_urls
 
 log = logging.getLogger("sa02m_alice.sio")
 
@@ -129,7 +129,8 @@ def build_ssl_context(
     """
     ctx = _websocket_context()
     _ = cafile  # reserved; not used for server verification
-    ctx.load_cert_chain(certfile=certfile, keyfile=keyfile)
+    with devices_lock(C.CLIENT_CONF):
+        ctx.load_cert_chain(certfile=certfile, keyfile=keyfile)
     return ctx
 
 
@@ -465,7 +466,9 @@ class AliceSocketIO:
     def _register(self, event: str) -> None:
         assert self._sio is not None
 
-        def _handler(data):
+        # Socket.IO invokes the callback with zero arguments for a bare
+        # controller_unlink. This is a verdict even without a body.
+        def _handler(data=None):
             if self._on_event:
                 self._on_event(event, data)
 

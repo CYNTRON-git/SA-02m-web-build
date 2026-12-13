@@ -54,7 +54,7 @@ from typing import Any, Callable, List, Optional
 
 from . import binding_core
 from . import constants as C
-from .config_store import clear_unlink_marker, set_unlink_marker, unlink_marker
+from .config_store import clear_unlink_marker, devices_lock, set_unlink_marker, unlink_marker
 
 log = logging.getLogger("sa02m_alice.binding")
 
@@ -63,6 +63,25 @@ log = logging.getLogger("sa02m_alice.binding")
 # records the event the gateway actually sent (`C.UNLINK_REFUSAL`), so each
 # path says who confirmed the unlink and neither invents a label for the other.
 SOURCE_LOCAL = "local"
+
+
+def binding_generation() -> tuple:
+    """Identify the current enrollment without reading credentials.
+
+    Enrollment replaces the claim and the certificate atomically. A late
+    response from a previous owner must not modify either new file.
+    """
+    def fingerprint(path):
+        try:
+            st = os.stat(path)
+        except FileNotFoundError:
+            return None
+        # A rollback restores the original inode. Linking its backup changes
+        # ctime even when no new enrollment was published.
+        return (st.st_dev, st.st_ino, st.st_mtime_ns)
+
+    with devices_lock(C.CLIENT_CONF):
+        return fingerprint(C.PENDING_CLAIM_FILE), fingerprint(C.CERT_FILE)
 
 
 def binding_files() -> List[str]:
@@ -77,10 +96,8 @@ def binding_files() -> List[str]:
 def _sidecars() -> List[str]:
     """Atomic-write leftovers, matched by SHAPE, not by name.
 
-    `_write_pem` and `_save_pending_claim` write `<path>.tmp` and only then
-    `os.replace`; a crash mid-bind strands `device.key.pem.tmp` — the same
-    private key under a name one character off any literal list. `*.tmp` cannot
-    reach a file that is not itself a sidecar; widening it is a gate failure.
+    Both the legacy `<path>.tmp` names and the staged enrollment and
+    backup files from `_publish_binding` end in `.tmp`.
     """
     return sorted(glob.glob(os.path.join(C.VAR_DIR, "*.tmp")))
 

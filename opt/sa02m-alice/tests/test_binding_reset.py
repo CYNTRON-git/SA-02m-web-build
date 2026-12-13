@@ -737,6 +737,17 @@ class _Recorder:
 
 
 class TestHandlerUnlinkBranch(_BindingBase):
+    def test_socketio_dispatch_accepts_an_event_without_payload(self):
+        events = []
+        client = sio_connection.AliceSocketIO(
+            on_event=lambda event, body: events.append((event, body)))
+        client._sio = mock.Mock()
+        client._register(C.EVT_CONTROLLER_UNLINK)
+        name, callback = client._sio.on.call_args.args
+        self.assertEqual(name, C.EVT_CONTROLLER_UNLINK)
+        callback()
+        self.assertEqual(events, [(C.EVT_CONTROLLER_UNLINK, None)])
+
     def make(self, on_unlink=None, profile=C.PROFILE_YANDEX):
         registry = mock.MagicMock()
         registry.discovery_devices.return_value = []
@@ -816,6 +827,15 @@ class TestHandlerUnlinkBranch(_BindingBase):
 # The status-overwrite race — the plan's biggest correctness risk
 # =====================================================================
 class TestStatusSuppression(_BindingBase):
+    def test_cloud_status_does_not_depend_on_alice_reset_state(self):
+        with mock.patch.object(C, "STATUS_FILE_CLOUD", self.status_path), \
+                mock.patch.object(client_main, "cloud_identity_present", return_value=True), \
+                mock.patch.object(client_main, "_wipe_pending", side_effect=AssertionError("wrong profile")):
+            client_main._unlinked.set()
+            client_main._write_status(C.STATE_CONNECTED, profile=C.PROFILE_CLOUD)
+            self.assertFalse(client_main._retry_pending_wipe(None))
+        self.assertEqual(self.status()["state"], C.STATE_CONNECTED)
+
     def test_suppression_rule_truth_table(self):
         for state in (
             C.STATE_OFFLINE, C.STATE_ERROR, C.STATE_DISABLED, C.STATE_CONNECTED,
@@ -1149,6 +1169,26 @@ class _Clock:
 
 
 class TestUnlinkStopsTheReconnectLoop(_BindingBase):
+    def test_late_socket_unlink_cannot_erase_a_reissued_certificate(self):
+        self.cert_ceiling()
+        self.seed_binding()
+
+        class OldSession(_UnlinkingSio):
+            def connect(inner):
+                self.write(C.CERT_FILE + ".tmp", "fresh")
+                os.replace(C.CERT_FILE + ".tmp", C.CERT_FILE)
+                inner._on_event(C.EVT_CONTROLLER_UNLINK, {})
+                client_main._stop.set()
+
+        with mock.patch.object(client_main, "AliceSocketIO", OldSession), \
+                mock.patch.object(client_main, "_mqtt_client", return_value=mock.MagicMock()), \
+                mock.patch.object(client_main, "time", _Clock(lambda: None)), \
+                mock.patch.object(sio_connection, "import_socketio", return_value=None):
+            self.assertEqual(client_main.run(), 0)
+        self.assertTrue(config_store.cert_paths_present())
+        self.assertEqual(self.read(C.CERT_FILE), b"fresh")
+        self.assertFalse(self.marker()[0])
+
     def test_one_dial_then_the_board_goes_quiet_and_claim_ready(self):
         """The Operator's headline symptom was a reconnect storm: event ->
         gateway closes the socket -> reconnect -> same event, until the rate
@@ -1336,6 +1376,39 @@ class TestFailedWipeNeverMarksTheBoardUnlinked(_BindingBase):
         self.assertEqual(self.status()["state"], C.STATE_UNLINK_FAILED)
         self.assertEqual(self.status()["reason"], "wipe_failed")
 
+    def test_intact_old_files_cannot_redial_while_cleanup_retries(self):
+        self.cert_ceiling()
+        self.seed_binding()
+        _UnlinkingSio.instances = 0
+        _, tick = _budget(10, "failed unlink recovery")
+        _, clock = _budget(12, "watchdog")
+        wipe = binding_core.wipe_binding
+        observed = []
+
+        def fake_wait(_timeout):
+            observed.append((self.status()["state"], _UnlinkingSio.instances))
+            if tick() == 4:
+                client_main._stop.set()
+                return True
+            return False
+
+        def retry(paths):
+            if len(observed) < 2:
+                raise PermissionError(13, "read only")
+            return wipe(paths)
+
+        with mock.patch.object(client_main, "AliceSocketIO", _UnlinkingSio), \
+                mock.patch.object(client_main, "_mqtt_client", return_value=mock.MagicMock()), \
+                mock.patch.object(client_main, "time", _Clock(clock)), \
+                mock.patch.object(sio_connection, "import_socketio", return_value=None), \
+                mock.patch.object(binding_core, "wipe_binding", side_effect=retry), \
+                mock.patch.object(client_main._stop, "wait", side_effect=fake_wait):
+            self.assertEqual(client_main.run(), 0)
+        self.assertEqual(observed, [(C.STATE_UNLINK_FAILED, 1)] * 2 + [(C.STATE_UNLINKED, 1)] * 2)
+        self.assertEqual(self.binding_present(), [])
+        self.assertEqual(self.status()["unlinked_at"], self.marker()[0])
+        self.assertEqual(self.status()["reason"], C.UNLINK_REFUSAL)
+
 
 class TestUnlinkStopsTheLoopOnWsToo(_BindingBase):
     """The stop and the flag-lift must not hang off needs_cert.
@@ -1477,6 +1550,22 @@ class _Resp:
 
 
 class TestN3LocalUnlinkRefusals(_BindingBase):
+    def test_uncertain_gateway_answers_leave_enrollment_in_place(self):
+        self.seed_binding()
+        before = self.read(C.CLIENT_CONF)
+        for code, body in (
+            (200, b'{"ok":false}'), (200, b'<html>Maintenance</html>'),
+            (200, b'{"ok":true,"controller_sn":"SN2"}'), (200, b'{"ok":'),
+            (200, b'{"detail":"unavailable"}'), (202, b'{"ok":true}'),
+            (404, b'{"detail":"provider not linked to account"}'),
+        ):
+            with self.subTest(code=code, body=body), \
+                    mock.patch.object(api, "probe_gateway", return_value=PROBE_UP), \
+                    mock.patch.object(api.urllib.request, "urlopen", return_value=_Resp(body, code)):
+                result = api.unlink_controller()
+                self.assertFalse(result["ok"])
+                self.assert_nothing_erased(before)
+
     def assert_nothing_erased(self, conf_before):
         self.assertEqual(
             self.binding_present(),
@@ -1663,6 +1752,148 @@ class TestLocalUnlinkSuccess(_BindingBase):
 
 
 class TestRebindClearsTheMarker(_BindingBase):
+    def test_issue_reply_after_unlink_does_not_resurrect_the_removed_binding(self):
+        self.seed_binding()
+
+        def unlink_before_reply(*args, **kwargs):
+            self.reset()
+            return _Resp(b'{"ok":true,"device.crt.pem":"C","device.key.pem":"K","ca.crt.pem":"A"}')
+
+        with mock.patch.object(api, "probe_gateway", return_value=PROBE_UP), \
+                mock.patch.object(api.urllib.request, "urlopen", side_effect=unlink_before_reply):
+            result = api.complete_link()
+        self.assertEqual(result["error"], "enrollment_changed")
+        self.assertEqual(self.binding_present(), [])
+        self.assertTrue(self.marker()[0])
+
+    def test_http_confirmation_after_live_unlink_retains_the_first_receipt(self):
+        self.seed_binding()
+
+        def event_before_reply(*args, **kwargs):
+            self.reset()
+            return _Resp(b'{"ok":true,"controller_sn":"SN1"}')
+
+        with mock.patch.object(api, "probe_gateway", return_value=PROBE_UP), \
+                mock.patch.object(api.urllib.request, "urlopen", side_effect=event_before_reply):
+            self.assertTrue(api.unlink_controller()["ok"])
+        self.assertEqual(self.binding_present(), [])
+        self.assertEqual(self.marker()[2], C.UNLINK_REFUSAL)
+
+    def test_first_and_repeated_enrollment_roll_back_every_failed_publication(self):
+        issue = {"ok": True, "device.crt.pem": "new-cert", "device.key.pem": "new-key",
+                 "ca.crt.pem": "new-ca", "controller_sn": "SN1"}
+        for existing in (False, True):
+            if existing:
+                self.seed_binding()
+            else:
+                api._save_pending_claim({"claim_token": "tok", "controller_sn": "SN1"})
+            self.seed_marker()
+            before = {f: self.read(os.path.join(self.var, f)) for f in os.listdir(self.var)}
+            marker = self.marker()
+            generation = binding_sources.binding_generation()
+            for verb, count in (("fsync", 4), ("replace", 5)):
+                original = getattr(os, verb)
+                for fail_at in range(1, count + 1):
+                    calls = []
+
+                    def fail_step(*args, **kw):
+                        calls.append(1)
+                        if len(calls) == fail_at:
+                            raise OSError(28, "No space left on device")
+                        return original(*args, **kw)
+
+                    with self.subTest(existing=existing, verb=verb, fail_at=fail_at), \
+                            mock.patch.object(api, "probe_gateway", return_value=PROBE_UP), \
+                            mock.patch.object(api.urllib.request, "urlopen",
+                                              return_value=_Resp(json.dumps(issue).encode())), \
+                            mock.patch.object(os, verb, side_effect=fail_step):
+                        result = api.complete_link()
+                        self.assertFalse(result["ok"])
+                        self.assertEqual(result["error"], "issue_failed")
+                        self.assertGreaterEqual(len(calls), fail_at)
+                        self.assertEqual(self.marker(), marker)
+                        self.assertEqual(config_store.cert_paths_present(), existing)
+                        self.assertEqual({f: self.read(os.path.join(self.var, f))
+                                          for f in os.listdir(self.var)}, before)
+                        self.assertEqual(binding_sources.binding_generation(), generation)
+
+    def test_a_refresh_during_the_probe_must_not_submit_the_new_owners_claim(self):
+        for operation in (api.complete_link, api.unlink_controller):
+            self.seed_binding()
+            def replace_during_probe():
+                api._save_pending_claim({"claim_token": "new", "controller_sn": "SN1"})
+                return PROBE_UP
+
+            with self.subTest(operation=operation.__name__), \
+                    mock.patch.object(api, "probe_gateway", side_effect=replace_during_probe), \
+                    mock.patch.object(api.urllib.request, "urlopen", return_value=_Resp()) as send:
+                self.assertFalse(operation()["ok"])
+                send.assert_not_called()
+
+    def test_late_gateway_reply_cannot_replace_or_erase_a_new_claim(self):
+        claim = {"claim_token": "new", "controller_sn": "SN1"}
+        with mock.patch.object(api, "probe_gateway", return_value=PROBE_UP):
+            for operation, reply in (
+                (api.start_link, {"ok": True, "claim_token": "late", "registration_url": "https://u"}),
+                (api.complete_link, {"ok": True, "device.crt.pem": "C", "device.key.pem": "K", "ca.crt.pem": "A"}),
+                (api.unlink_controller, {"ok": True, "controller_sn": "SN1"}),
+            ):
+                def replace_while_waiting(*args, **kwargs):
+                    api._save_pending_claim(claim)
+                    return _Resp(json.dumps(reply).encode())
+
+                self.seed_binding()
+                with self.subTest(operation=operation.__name__), \
+                        mock.patch.object(api.urllib.request, "urlopen", side_effect=replace_while_waiting):
+                    self.assertFalse(operation()["ok"])
+                    self.assertEqual(api._load_pending_claim(), claim)
+                    self.assertEqual(self.read(C.CERT_FILE), b"-----BEGIN CERT-----\n")
+
+    def test_invalid_deadline_cannot_break_the_panel_or_show_a_stale_link(self):
+        for deadline in ("forever", "inf", None):
+            api._save_pending_claim({"registration_url": "https://u", "claim_token": "new", "expires_at": deadline})
+            with self.subTest(deadline=deadline), mock.patch.object(api, "probe_gateway", return_value=PROBE_UP):
+                self.assertFalse(api.full_config()["link"]["pending"])
+
+    def test_missing_or_wrong_claim_fields_leave_marker_and_previous_claim_alone(self):
+        self.seed_marker()
+        api._save_pending_claim({"claim_token": "old"})
+        for claim in (
+            {"ok": True, "claim_token": "x"},
+            {"ok": True, "registration_url": "https://u"},
+            {"ok": False, "registration_url": "https://u", "claim_token": "x"},
+            {"ok": True, "registration_url": "https://u", "claim_token": "x", "expires_in": -1},
+        ):
+            with self.subTest(claim=claim), \
+                    mock.patch.object(api, "probe_gateway", return_value=PROBE_UP), \
+                    mock.patch.object(api.urllib.request, "urlopen",
+                                      return_value=_Resp(json.dumps(claim).encode())):
+                self.assertFalse(api.start_link()["ok"])
+                self.assertEqual(api._load_pending_claim(), {"claim_token": "old"})
+                self.assertTrue(self.marker()[0])
+
+    def test_incomplete_issue_cannot_partially_replace_a_binding(self):
+        self.seed_binding()
+        paths = binding_sources.binding_files()
+        before = [self.read(path) for path in paths]
+        for extra in ({}, {"ca.crt.pem": "A", "controller_sn": "SN2"}, {"ca.crt.pem": 1}):
+            issue = {"ok": True, "device.crt.pem": "C", "device.key.pem": "K", **extra}
+            with self.subTest(extra=extra), \
+                    mock.patch.object(api, "probe_gateway", return_value=PROBE_UP), \
+                    mock.patch.object(api.urllib.request, "urlopen",
+                                      return_value=_Resp(json.dumps(issue).encode())):
+                self.assertFalse(api.complete_link()["ok"])
+                self.assertEqual([self.read(path) for path in paths], before)
+
+    def test_new_enrollment_waits_for_a_pending_reset(self):
+        self.seed_binding()
+        binding_sources.write_pending(C.REFUSAL_CLASS_UNLINKED, C.UNLINK_REFUSAL)
+        with mock.patch.object(api, "probe_gateway", return_value=PROBE_UP) as probe:
+            for operation in (api.start_link, api.complete_link):
+                self.assertEqual(operation()["error"], "wipe_failed")
+            probe.assert_not_called()
+        self.assertTrue(binding_sources.read_pending()[0])
+
     def seed_marker(self):
         config_store.set_unlink_marker("2026-09-02T10:00:00Z", "unlinked", "controller_unlink")
 

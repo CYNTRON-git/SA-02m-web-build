@@ -283,6 +283,82 @@ class _RunHarness(unittest.TestCase):
 
 
 class TestResubscribeThroughRun(_RunHarness):
+    def test_offline_socket_cannot_apply_commands_during_reconnect_delay(self):
+        states = []
+
+        def late_messages():
+            self.sio().fire(C.EVT_DEVICES_ACTION, ACTION_ON)
+            self.sio().fire(C.EVT_DEVICES_RENAME,
+                            {"request_id": "late", "device": "sw1", "name": "Late edit"})
+
+        def backoff(_attempt):
+            states.append(self.status()["state"])
+            late_messages()
+            client_main._stop.set()
+            return 0.0
+
+        def tick(n, _clock):
+            self.paho().deliver(DO_TOPIC, "0", retain=True)
+            self.sio().connected = False
+            late_messages()  # the disconnect callback beat the watchdog
+            client_main.reconnect_delay.side_effect = backoff
+
+        self.assertEqual(self.run_client(tick), 0)
+        self.assertEqual(states, [C.STATE_OFFLINE])
+        self.assertEqual(self.paho().published, [])
+        self.assertEqual(config_store.load_devices()["devices"][0]["name"], "Light 1")
+        self.assertEqual(self.sio().responses, [])
+
+    def test_handshake_failure_retires_the_socket_before_backoff(self):
+        states = []
+
+        def backoff(_attempt):
+            states.append(self.status()["state"])
+            self.sio().fire(C.EVT_DEVICES_RENAME,
+                            {"request_id": "late", "device": "sw1", "name": "Late edit"})
+            client_main._stop.set()
+            return 0.0
+
+        def connect(sio):
+            sio.fire(C.EVT_DEVICES_LIST, {"request_id": "early"})
+            sio.connected = True
+            client_main.reconnect_delay.side_effect = backoff
+            raise ConnectionError("transport failed after initial discovery")
+
+        with mock.patch.object(_LiveSio, "connect", connect):
+            self.assertEqual(self.run_client(lambda *_: None), 0)
+        self.assertEqual(states, [C.STATE_ERROR])
+        self.assertEqual(config_store.load_devices()["devices"][0]["name"], "Light 1")
+        self.assertEqual([r["request_id"] for r in self.sio().responses], ["early"])
+
+    def test_retired_session_cannot_dispatch_into_the_next_connection(self):
+        def connect(sio):
+            sio.connected = True
+            # A real request can arrive before the connect() call returns.
+            sio.fire(C.EVT_DEVICES_LIST, {"request_id": "discovery"})
+            if len(_LiveSio.instances) == 2:
+                old = _LiveSio.instances[0]
+                old.fire(C.EVT_DEVICES_RENAME, {"request_id": "stale", "device": "sw1", "name": "Retired"})
+                old.fire(C.EVT_DEVICES_ACTION, ACTION_ON)
+                old.fire(C.EVT_CONTROLLER_UNLINK, {})
+                sio.fire(C.EVT_DEVICES_ACTION, {**ACTION_ON, "request_id": "current"})
+
+        def tick(n, _clock):
+            if n == 1:
+                self.paho().deliver(DO_TOPIC, "0", retain=True)
+                self.sio().connected = False
+            elif n >= 2:
+                client_main._stop.set()
+
+        with mock.patch.object(_LiveSio, "connect", connect):
+            self.assertEqual(self.run_client(tick), 0)
+        self.assertEqual(len(_LiveSio.instances), 2)
+        self.assertTrue(config_store.cert_paths_present())
+        self.assertEqual(config_store.load_devices()["devices"][0]["name"], "Light 1")
+        self.assertEqual([[reply["request_id"] for reply in s.responses] for s in _LiveSio.instances],
+                         [["discovery"], ["discovery", "current"]])
+        self.assertEqual([len(p.published) for p in FakePahoClient.instances], [0, 1])
+
     def test_immediate_list_after_disconnect_reads_the_new_catalogue(self):
         original_connect = _LiveSio.connect
 
@@ -489,6 +565,37 @@ class TestResubscribeThroughRun(_RunHarness):
         self.assertEqual(
             len(self.snapshots()) - marks["deaf"], 1,
             "the next session's re-subscribe must be followed by exactly one push")
+
+
+class TestReissuedAliceBinding(_RunHarness):
+    def test_quarantine_event_before_the_connected_flag_is_authoritative(self):
+        def connect(sio):
+            sio.fire(C.EVT_CONTROLLER_UNLINK, {})
+            client_main._stop.set()
+
+        with mock.patch.object(_LiveSio, "connect", connect):
+            self.assertEqual(self.run_client(lambda *_: None), 0)
+        self.assertFalse(config_store.cert_paths_present())
+        self.assertEqual(self.status()["state"], C.STATE_UNLINKED)
+
+    def test_replaced_binding_silences_all_old_socket_events_before_disconnect(self):
+        def tick(n, _clock):
+            if n == 1:
+                self.paho().deliver(DO_TOPIC, "0", retain=True)
+                self._write(C.CERT_FILE + ".tmp", "replacement")
+                os.replace(C.CERT_FILE + ".tmp", C.CERT_FILE)
+                self.sio().fire(C.EVT_DEVICES_ACTION, ACTION_ON)
+                self.sio().fire(C.EVT_DEVICES_RENAME,
+                                {"request_id": "rename", "device": "sw1", "name": "Stale"})
+                self.sio().fire(C.EVT_DEVICES_LIST, {"request_id": "stale"})
+                self.sio().fire(C.EVT_CONTROLLER_UNLINK, {})
+            client_main._stop.set()
+
+        self.assertEqual(self.run_client(tick), 0)
+        self.assertTrue(config_store.cert_paths_present())
+        self.assertEqual(self.paho().published, [])
+        self.assertEqual(config_store.load_devices()["devices"][0]["name"], "Light 1")
+        self.assertEqual(self.sio().responses, [])
 
 
 class TestBrokerDropBeforeFirstConnack(_RunHarness):

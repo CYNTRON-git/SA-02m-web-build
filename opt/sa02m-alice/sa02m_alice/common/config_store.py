@@ -312,7 +312,8 @@ def cloud_agent_api_url(path: str | None = None) -> str:
 
 
 def cert_paths_present() -> bool:
-    return os.path.isfile(C.CERT_FILE) and os.path.isfile(C.KEY_FILE)
+    with devices_lock(C.CLIENT_CONF):
+        return os.path.isfile(C.CERT_FILE) and os.path.isfile(C.KEY_FILE)
 
 
 def controller_sn() -> str:

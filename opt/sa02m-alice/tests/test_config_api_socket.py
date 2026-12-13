@@ -52,6 +52,31 @@ class ConfigApiSocketSourceTest(unittest.TestCase):
 class ConfigApiSocketLiveTest(unittest.TestCase):
     """Stands the server up on a temp socket and drives it over AF_UNIX."""
 
+    def test_config_path_is_published_only_after_listen(self):
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "config.sock")
+            activate = api._UnixConfigServer.server_activate
+            seen = []
+
+            def before_listen(server):
+                seen.append(os.path.exists(path))
+                activate(server)
+
+            def already_listening(server):
+                self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+                    peer.settimeout(1)
+                    peer.connect(path)
+                server.server_close()
+
+            with mock.patch.object(api._UnixConfigServer, "server_activate", before_listen), \
+                    mock.patch.object(api._UnixConfigServer, "serve_forever", already_listening):
+                api.serve_unix(sock_path=path)
+            self.assertEqual(seen, [False])
+
     def test_unix_server_class_exists(self):
         self.assertTrue(
             hasattr(api, "_UnixConfigServer"),

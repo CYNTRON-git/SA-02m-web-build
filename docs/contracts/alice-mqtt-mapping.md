@@ -1240,6 +1240,20 @@ only where the caller can actually traverse the dir
   строку привязки при выключенном клиенте, а именно её кнопка «Привязать» нужна
   следующему владельцу; цикл и без флага замолкает — без сертификата клиент
   уходит в мягкое ожидание на любом транспорте.
+  Если файлы ещё на диске из-за ошибки удаления, клиент также прекращает
+  подключение. Карточка показывает причину и блокирует привязку до успешной
+  очистки. Во время ожидания новой привязки остаются видны время и причина
+  отвязки в файле состояния. При новом запросе на привязку ссылка на вход
+  становится доступна даже до обновления состояния клиента.
+  События предыдущего соединения не выполняют команды и не меняют каталог.
+  Запоздалый ответ от старой привязки не меняет файлы новой. При смене
+  привязки во время запроса API возвращает `enrollment_changed`, а при
+  незаконченной очистке — `wipe_failed`. Проверки охватывают также событие
+  без аргументов и смену владельца во время запроса в `test_binding_reset.py`.
+  Перед заменой файлов клиент готовит сертификат, ключ, CA и подтверждение
+  заявки. При ошибке публикации API возвращает `issue_failed` и восстанавливает
+  старые файлы из временных ссылок. Эта проверка воспроизводит единичный
+  отказ записи. Восстановление после потери питания требует испытаний на плате.
   Осторожно, два разных пространства имён на одно слово: `unlink_failed` здесь —
   **состояние статуса** (стереть не удалось), а в ответе API
   `sa02m_alice_api.cgi` — **токен ошибки** отказа шлюза.
@@ -1260,14 +1274,20 @@ only where the caller can actually traverse the dir
 - `link.linked` = enabled ∧ `gateway.available` (§Gateway reachability) ∧ `status.state == connected` ∧
   `cert_present is not false` — a live mTLS session is itself proof of the cert;
   only an explicit `false` vetoes.
-- UI (`app/alice.js`): «Сертификат» renders `true`→«Есть», `false`→«Нет»,
-  unknown→«н/д»; «Статус: привязан» when `state == connected` OR
-  `cert_present === true`; a session-local pending mark yields to linked.
+- В карточке Алисы значение `cert_present` отображается как «Есть», «Нет»
+  или «н/д». Состояние `unlink_failed` имеет приоритет над наличием
+  сертификата. В остальных случаях подключение или наличие сертификата
+  подтверждает привязку. Проверка видимости причины в браузере находится
+  в `scripts/dev/integration-recovery-browser.mjs`.
 - `pending_claim.json` is KEPT after a successful issue (`issued: true`) — the
   gateway requires `claim_token` for `/controller/unlink`; the status/link view
   never reads it.
-- A gateway **404 whose JSON `detail` says `controller not linked` /
-  `already unlink…`** in answer to the operator's unlink is a confirmed unlink
+- Успешную отвязку подтверждает HTTP 200 с `ok: true`. Если шлюз передаёт
+  `controller_sn`, он должен совпадать с серийным номером запроса.
+  Для совместимости принимается и пустой объект `{}`. Отказ внутри HTTP 200,
+  незавершённое действие, разрыв ответа или подмена HTML сохраняют файлы.
+- A gateway **404 whose JSON `detail` says `controller not linked`,
+  `controller already unlinked` or `already unlinked`** in answer to the operator's unlink is a confirmed unlink
   and erases the local binding — honoured **only over `https`** (urlopen's
   verifying TLS context is what makes that answer the gateway's;
   `[gateway] http_url` is operator-settable, and over plain http a LAN peer

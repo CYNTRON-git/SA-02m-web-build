@@ -297,7 +297,8 @@ function aliceRender(d) {
   // cert is enrolled) OR a positively known cert; linkage is never hostage to
   // an unknown cert flag. Checked BEFORE `pending`, so a stale pending mark
   // cannot show «ожидание завершения» on a connected device.
-  const linked = st === 'connected' || certOk;
+  const wipePending = st === 'unlink_failed';
+  const linked = st === 'connected' || (certOk && !wipePending);
   if (linked) aliceSetPending(false);
   const srvRegUrl = (d.link && d.link.registration_url) || null;
   if (srvRegUrl) aliceRegUrl = srvRegUrl;
@@ -317,6 +318,11 @@ function aliceRender(d) {
   let statusText, statusAction, statusLabel, statusDanger;
   if (!enabled) {
     statusText = 'клиент выключен';
+  } else if (wipePending) {
+    // The old certificate can still be present. A new claim here would
+    // be erased by the client's next retry.
+    statusText = entry[0];
+    statusLabel = 'Отвязать';
   } else if (linked) {
     statusText = 'привязан';
     statusAction = 'unlink';
@@ -340,7 +346,7 @@ function aliceRender(d) {
     linkBtn.dataset.action = statusAction || '';
     linkBtn.className = 'btn btn-sm ' + (statusDanger ? 'btn-danger' : 'btn-primary');
     linkBtn.textContent = uiT(statusLabel || 'Привязать');
-    linkBtn.disabled = !avail;
+    linkBtn.disabled = !avail || wipePending;
   }
 
   // «Устройств в Алисе: K» — the devices the Yandex profile actually lists
@@ -364,7 +370,7 @@ function aliceRender(d) {
   // duplicate cloud.js's relative-time helper across bundles. The friendly
   // status is the raw-exception-free label only (Operator rule, 1.0.5.73).
   // The reopen link sits in the status row (#alice-reg-link).
-  if (ALICE_STAND_DOWN_STATES.indexOf(st) !== -1) {
+  if (ALICE_STAND_DOWN_STATES.indexOf(st) !== -1 && !(st === 'unlinked' && pending && aliceRegUrl)) {
     const raw = (d.status && d.status.reason) || '';
     const why = ALICE_REASON_MAP[raw] || ALICE_REASON_MAP[st] || '';
     aliceSetRegLink(null);
@@ -515,10 +521,11 @@ async function aliceUnlink() {
 // the current state stamped onto the button (see aliceRender).
 async function aliceLinkAction() {
   const btn = $('alice-btn-link');
-  const action = btn && btn.dataset.action;
+  if (!btn || btn.disabled || _aliceMutations) return;
+  const action = btn.dataset.action;
   if (action === 'unlink') return aliceUnlink();
   if (action === 'complete_link') return aliceCompleteLink();
-  return aliceStartLink();
+  if (action === 'link') return aliceStartLink();
 }
 
 let _alicePoll = null;

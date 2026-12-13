@@ -12,6 +12,7 @@ import math
 import os
 import socketserver
 import stat
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -37,6 +38,7 @@ from ..common.config_store import (
     save_devices,
     set_client_enabled,
     set_cloud_control_enabled,
+    unlink_marker,
 )
 from . import models
 from . import scene_devices
@@ -60,31 +62,82 @@ def _controller_sn() -> str:
     return controller_sn()
 
 
-def _save_pending_claim(data: Dict[str, Any]) -> None:
+def _publish_binding(pems, claim, *, clear_marker=True):
+    """Stage a complete enrollment and restore the old files on I/O failure.
+
+    Writers and the TLS reader take the same directory lock. The backups
+    are hard links to the original files, so recovery needs no data writes
+    on an already full filesystem. All temporary names match the reset list.
+    """
     os.makedirs(C.VAR_DIR, exist_ok=True)
-    path = C.PENDING_CLAIM_FILE
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False)
-    os.replace(tmp, path)
+    files = [(path, pem if pem.endswith("\n") else pem + "\n", mode)
+             for path, pem, mode in pems]
+    files.append((C.PENDING_CLAIM_FILE, json.dumps(claim, ensure_ascii=False), 0o600))
+    staged, previous, published = {}, {}, []
+    with devices_lock(C.CLIENT_CONF):
+        try:
+            for path, content, mode in files:
+                fd, tmp = tempfile.mkstemp(dir=C.VAR_DIR, prefix="binding-", suffix=".tmp")
+                staged[path] = tmp
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(content)
+                    fh.flush()
+                    os.chmod(tmp, mode)
+                    os.fsync(fh.fileno())
+            for path, tmp in staged.items():
+                backup = tmp + ".old.tmp"
+                try:
+                    os.link(path, backup)
+                except FileNotFoundError:
+                    continue
+                previous[path] = backup
+            for path, tmp in staged.items():
+                os.replace(tmp, path)
+                published.append(path)
+            if clear_marker:
+                clear_unlink_marker()
+        except OSError:
+            for path in reversed(published):
+                backup = previous.pop(path, None)
+                try:
+                    if backup is None:
+                        os.unlink(path)
+                    else:
+                        os.replace(backup, path)
+                except OSError:
+                    # Keep a failed restore's backup for recovery. Continue
+                    # restoring all other files even if this one failed.
+                    log.exception("Cannot restore enrollment file %s", os.path.basename(path))
+            raise
+        finally:
+            for tmp in (*staged.values(), *previous.values()):
+                try:
+                    os.unlink(tmp)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    log.exception("Cannot remove enrollment staging file")
+
+
+def _save_pending_claim(data: Dict[str, Any]) -> None:
+    _publish_binding([], data, clear_marker=False)
 
 
 def _load_pending_claim() -> Dict[str, Any]:
     try:
-        with open(C.PENDING_CLAIM_FILE, encoding="utf-8") as fh:
+        with devices_lock(C.CLIENT_CONF), open(C.PENDING_CLAIM_FILE, encoding="utf-8") as fh:
             data = json.load(fh)
         return data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
 
 
-def _write_pem(path: str, pem: str, mode: int = 0o600) -> None:
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(pem if pem.endswith("\n") else pem + "\n")
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
+def _claim_is_fresh(claim: Dict[str, Any]) -> bool:
+    try:
+        deadline = float(claim.get("expires_at"))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(deadline) and time.time() < deadline
 
 
 def read_status_file() -> Dict[str, Any]:
@@ -497,13 +550,9 @@ def full_config() -> Dict[str, Any]:
     # claim (no expires_at, never issued) must NOT lock the UI into a dead
     # «Завершить привязку» forever — pressing «Привязать» writes a fresh claim
     # with the field and recovers.
-    _claim_fresh = (
-        bool(_claim.get("expires_at"))
-        and time.time() < float(_claim.get("expires_at") or 0)
-    )
     pending_reg_url = (
         _claim.get("registration_url")
-        if _claim.get("claim_token") and not _claim.get("issued") and _claim_fresh
+        if _claim.get("claim_token") and not _claim.get("issued") and _claim_is_fresh(_claim)
         else None
     )
     out = {
@@ -601,8 +650,30 @@ def set_cloud_control(enabled: bool) -> Dict[str, Any]:
     }
 
 
+def _reset_in_progress() -> bool:
+    # If the INI itself is read-only only the client's /run status carries
+    # the failed wipe. Never overwrite a pending retry with a fresh claim.
+    return bool(binding_sources.read_pending()[0]) or read_status_file().get("state") == C.STATE_UNLINK_FAILED
+
+
+def _nonblank(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _claim_after_probe(generation: tuple) -> Optional[Dict[str, Any]]:
+    # An operator in another tab may have started a different claim during
+    # the network probe. Do not send that claim on behalf of this request.
+    with devices_lock(C.CLIENT_CONF):
+        if binding_sources.binding_generation() != generation:
+            return None
+        return _load_pending_claim()
+
+
 def start_link() -> Dict[str, Any]:
     """Begin pairing/enrollment. Fails clearly when Phase 0 gateway is down."""
+    if _reset_in_progress():
+        return {"ok": False, "error": "wipe_failed"}
+    generation = binding_sources.binding_generation()
     probe = probe_gateway()
     if not probe.get("available"):
         return {
@@ -637,29 +708,30 @@ def start_link() -> Dict[str, Any]:
                     "message": "Enrollment endpoint returned non-JSON",
                     "http_status": getattr(resp, "status", None),
                 }
-            if not isinstance(data, dict) or not data.get("registration_url") and not data.get("ok"):
+            if (not isinstance(data, dict) or data.get("ok", True) is not True
+                    or not _nonblank(data.get("claim_token"))
+                    or not _nonblank(data.get("registration_url"))):
                 return {
                     "ok": False,
                     "error": "enrollment_incomplete",
-                    "message": "Gateway did not return a registration_url",
-                    "gateway_response": data,
+                    "message": "Gateway did not confirm the registration URL and claim",
                 }
+            ttl = float(data.get("expires_in", 600))
+            if not math.isfinite(ttl) or ttl <= 0:
+                return {"ok": False, "error": "enrollment_incomplete"}
             pending = {
                 "claim_token": data.get("claim_token"),
                 "registration_url": data.get("registration_url"),
                 "controller_sn": _controller_sn(),
                 # The gateway's claim lifetime — lets the status stop serving
                 # a dead OAuth link once the claim has expired server-side.
-                "expires_at": time.time() + float(data.get("expires_in") or 600),
+                "expires_at": time.time() + ttl,
             }
-            if data.get("ca_pem"):
-                _write_pem(C.CA_FILE, str(data["ca_pem"]), 0o644)
-            _save_pending_claim(pending)
-            # A board being bound again is no longer «отвязан в облаке».
-            # Cleared here so the card is correct one step early; the
-            # authoritative clear is in complete_link, which is the step that
-            # actually produces certificates.
-            clear_unlink_marker()
+            with devices_lock(C.CLIENT_CONF):
+                if generation != binding_sources.binding_generation() or _reset_in_progress():
+                    return {"ok": False, "error": "enrollment_changed"}
+                ca = [(C.CA_FILE, str(data["ca_pem"]), 0o644)] if data.get("ca_pem") else []
+                _publish_binding(ca, pending)
             return {"ok": True, "enrollment": data, "pending": pending}
     except Exception as exc:
         return {
@@ -672,6 +744,9 @@ def start_link() -> Dict[str, Any]:
 
 def complete_link() -> Dict[str, Any]:
     """After OAuth in browser: issue mTLS certs for this controller SN."""
+    if _reset_in_progress():
+        return {"ok": False, "error": "wipe_failed"}
+    generation = binding_sources.binding_generation()
     probe = probe_gateway()
     if not probe.get("available"):
         return {
@@ -680,7 +755,9 @@ def complete_link() -> Dict[str, Any]:
             "message": "Alice gateway is not reachable; cannot complete enrollment.",
             "probe": probe,
         }
-    pending = _load_pending_claim()
+    pending = _claim_after_probe(generation)
+    if pending is None:
+        return {"ok": False, "error": "enrollment_changed"}
     token = pending.get("claim_token")
     sn = pending.get("controller_sn") or _controller_sn()
     if not token:
@@ -711,42 +788,38 @@ def complete_link() -> Dict[str, Any]:
             "message": str(exc),
             "hint": "Finish OAuth account linking in the browser, then retry complete.",
         }
-    if not isinstance(data, dict) or not data.get("ok"):
+    if (not isinstance(data, dict) or data.get("ok") is not True
+            or data.get("controller_sn", sn) != sn):
         return {
             "ok": False,
             "error": "issue_rejected",
             "message": "Gateway refused issue (OAuth bind missing or claim expired?)",
-            "gateway_response": data,
         }
-    for key, path, mode in (
+    files = (
         ("device.crt.pem", C.CERT_FILE, 0o644),
         ("device.key.pem", C.KEY_FILE, 0o600),
         ("ca.crt.pem", C.CA_FILE, 0o644),
-    ):
-        pem = data.get(key)
-        if not pem:
+    )
+    # A partial response must not publish even the first file. A cert and
+    # key alone would wake the reconnect loop before the CA was checked.
+    for key, _, _ in files:
+        if not _nonblank(data.get(key)):
             return {
                 "ok": False,
                 "error": "issue_incomplete",
                 "message": "Missing %s in issue response" % key,
             }
-        _write_pem(path, str(pem), mode)
-    # Deliberately NOT cleared after a successful issue: the gateway requires the
-    # claim_token for the authenticated /controller/unlink, so pending_claim.json
-    # outlives enrollment (marked issued=True). The status/link view DOES read
-    # this file since 1.0.6.14 (registration_url while pending), but it is
-    # triple-gated — claim_token present, issued unset, expires_at fresh — so
-    # this issued=True leftover can never flip the UI to «ожидание завершения».
-    _save_pending_claim(
-        {
-            "claim_token": token,
-            "controller_sn": sn,
-            "issued": True,
-        }
-    )
-    # Authoritative clear of the durable unlink marker: certificates now exist,
-    # so a reboot must not resurrect «отвязано в облаке» on a bound board.
-    clear_unlink_marker()
+    with devices_lock(C.CLIENT_CONF):
+        if generation != binding_sources.binding_generation() or _reset_in_progress():
+            return {"ok": False, "error": "enrollment_changed"}
+        # Keep the issued claim: it is required for a later local unlink.
+        issued = {"claim_token": token, "controller_sn": sn, "issued": True}
+        try:
+            _publish_binding([(path, data[key], mode) for key, path, mode in files], issued)
+        except OSError:
+            log.exception("Failed to publish Alice enrollment")
+            return {"ok": False, "error": "issue_failed",
+                    "message": "Cannot install the enrollment files"}
     return {
         "ok": True,
         "controller_sn": sn,
@@ -775,6 +848,7 @@ def unlink_controller() -> Dict[str, Any]:
     ERROR TOKEN for a gateway refusal, distinct from the client status STATE of
     the same name (a wipe that could not complete).
     """
+    generation = binding_sources.binding_generation()
     probe = probe_gateway()
     if not probe.get("available"):
         return {
@@ -789,7 +863,9 @@ def unlink_controller() -> Dict[str, Any]:
         }
     _, http, _ = gateway_urls()
     url = http.rstrip("/") + C.GATEWAY_UNLINK_PATH
-    pending = _load_pending_claim()
+    pending = _claim_after_probe(generation)
+    if pending is None:
+        return {"ok": False, "error": "enrollment_changed"}
     payload = {
         "controller_sn": pending.get("controller_sn") or _controller_sn(),
     }
@@ -810,9 +886,8 @@ def unlink_controller() -> Dict[str, Any]:
             code = int(exc.code or 0)
             raw = exc.read() if exc.fp is not None else b""
         detail = _unlink_gateway_detail(raw)
-        if _gateway_already_unlinked(code, _unlink_gateway_json_detail(raw), url):
-            return _commit_local_unlink()
-        if code >= 400:
+        already = _gateway_already_unlinked(code, _unlink_gateway_json_detail(raw), url)
+        if not already and not _gateway_confirmed_unlink(code, raw, payload["controller_sn"]):
             return {
                 "ok": False,
                 "error": "unlink_failed",
@@ -823,7 +898,15 @@ def unlink_controller() -> Dict[str, Any]:
                 "http_status": code,
                 "url": url,
             }
-        return _commit_local_unlink()
+        with devices_lock(C.CLIENT_CONF):
+            current = binding_sources.binding_generation()
+            if current != generation and any(current):
+                return {"ok": False, "error": "enrollment_changed"}
+            if not any(current) and unlink_marker()[0]:
+                # The gateway can deliver the event before the POST returns.
+                # Preserve its receipt and do not run the reset a second time.
+                return _unlink_success()
+            return _commit_local_unlink()
     except Exception as exc:
         return {
             "ok": False,
@@ -831,6 +914,19 @@ def unlink_controller() -> Dict[str, Any]:
             "message": str(exc),
             "url": url,
         }
+
+
+def _gateway_confirmed_unlink(code: int, raw: bytes, sn: str) -> bool:
+    """A completed unlink, including the legacy empty JSON object response."""
+    if code != 200:
+        return False
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return False
+    return data == {} or (
+        isinstance(data, dict) and data.get("ok") is True and data.get("controller_sn", sn) == sn
+    )
 
 
 def _unlink_gateway_json_detail(raw: Any) -> str:
@@ -895,8 +991,8 @@ def _gateway_already_unlinked(code: int, json_detail: str, url: str) -> bool:
         return False
     if urlparse(str(url or "")).scheme.lower() != "https":
         return False
-    text = (json_detail or "").lower()
-    return "not linked" in text or "already unlink" in text
+    text = (json_detail or "").strip().lower()
+    return text in ("controller not linked", "controller already unlinked", "already unlinked")
 
 
 def _commit_local_unlink() -> Dict[str, Any]:
@@ -937,6 +1033,10 @@ def _commit_local_unlink() -> Dict[str, Any]:
             ),
             "client_enabled": client_enabled(),
         }
+    return _unlink_success()
+
+
+def _unlink_success() -> Dict[str, Any]:
     # client_enabled stays ON: the client goes quiet because the binding
     # is gone, not because the flag was cleared — with no certificate
     # the loop routes into its soft wait on every transport
@@ -1665,10 +1765,6 @@ def serve_unix(sock_path: str = "/run/sa02m-alice/config.sock") -> None:
         raise RuntimeError("AF_UNIX sockets are unavailable on this platform")
     parent = os.path.dirname(sock_path) or "/run/sa02m-alice"
     os.makedirs(parent, exist_ok=True)
-    try:
-        os.unlink(sock_path)
-    except FileNotFoundError:
-        pass
     # An upgraded board can still carry the breadcrumb the TCP era wrote beside
     # the socket ("<sock>.tcp", holding the old loopback endpoint named in the
     # docstring above). Nothing reads it any more, but leaving it advertises a
@@ -1682,18 +1778,19 @@ def serve_unix(sock_path: str = "/run/sa02m-alice/config.sock") -> None:
         os.unlink(sock_path + ".tcp")
     except OSError:
         pass
-    # Create the socket owner-only from the outset (umask), then re-assert 0600 in
-    # case a lax umask or a prior file survived — the socket is the whole boundary.
-    old_umask = os.umask(0o177)
+    # bind() creates the path before listen(). Prepare both in a private
+    # directory and publish the ready listener without changing process umask.
+    httpd = None
     try:
-        httpd = _UnixConfigServer(sock_path, _Handler)
+        with tempfile.TemporaryDirectory(dir=parent, prefix=".") as stage:
+            pending = os.path.join(stage, "s")
+            httpd = _UnixConfigServer(pending, _Handler)
+            os.chmod(pending, stat.S_IRUSR | stat.S_IWUSR)
+            os.replace(pending, sock_path)
+        httpd.serve_forever()
     finally:
-        os.umask(old_umask)
-    try:
-        os.chmod(sock_path, stat.S_IRUSR | stat.S_IWUSR)  # 0600, owner (root) only
-    except OSError:
-        pass
-    httpd.serve_forever()
+        if httpd is not None:
+            httpd.server_close()
 
 
 def main() -> int:

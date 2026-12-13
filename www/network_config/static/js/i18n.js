@@ -795,7 +795,7 @@
   'Положение, %': 'Position, %',
   'Светильник': 'Light',
   'Штора': 'Curtain',
-  'Клиент выключен, пока его не включат. «Отвязать» не удаляет список устройств.': 'The client stays off until it is switched on. Unlink does not delete the device list.',
+  'После отвязки список устройств сохранится.': 'Unlinking keeps the device list.',
   'Устройство сохранено. Список в приложении обновится по «Обновить список устройств».': 'Device saved. The app list updates when you press Refresh device list.',
   'Два обратных выхода не склеиваются в одно включение. Сценарий публикует одну команду — её и привяжите. Клапан — тот же набор, тип «Клапан».': 'Two reverse outputs are not one switch. Bind the single command a scenario publishes. A valve uses the same rows; change the type to Valve.',
   'Температура притока': 'Supply air temperature',

@@ -2430,9 +2430,9 @@ html[data-theme="light"] .alice-reg-link { color: var(--cyan-hover); }
 html[data-theme="light"] .homeconnect-verify-link { color: var(--cyan-hover); }
 .homeconnect-cid input { width: 100%; font-family: "Segoe UI", sans-serif; }
 
-/* In-card ephemeral banners moved to .toast-area (1.0.6.37). Keep the
-   slots in the DOM for older scripts, but they must never grow .ctrl-card. */
-#alice-msg,
+/* Toast slots stay collapsed. Alice also shows a persistent explanation
+   while the controller is unlinked or cleanup is pending. */
+#alice-msg[hidden],
 #cloud-msg,
 #cloud-ctrl-msg {
   display: none !important;

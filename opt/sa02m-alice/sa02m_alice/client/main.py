@@ -33,6 +33,7 @@ from ..common.config_store import (
     cloud_control_urls,
     controller_sn,
     default_client_cfg,
+    devices_lock,
     gateway_urls,
     load_devices,
     profile_enabled,
@@ -66,14 +67,11 @@ _stop = threading.Event()
 # controller AND the binding was erased; CLEARED by the main loop when a
 # certificate reappears — two sites, `_reconcile_unlink_state` and
 # `_await_cert`. Read by the status writer and by both loops.
-# A threading.Event is the atomic primitive for that cross-thread hand-off:
-# every set, clear and read is atomic on its own, so no reader sees a torn
-# value. It is NOT a lock. What keeps the set and the clear from fighting is
-# the filesystem, not mutual exclusion: the wipe removes the certificates
-# BEFORE the flag is set, and every clear is gated on a certificate being
-# PRESENT, so the two can never be true of the same on-disk state.
-# `_reconcile_unlink_state` scopes the residual.
 _unlinked = threading.Event()
+# The Socket.IO worker can finish an unlink while the watchdog is writing
+# the same status file. Serialize the verdict, retry and publication. The
+# binding core calls the status writer back while holding this lock.
+_binding_lock = threading.RLock()
 
 
 def status_path(profile: str = C.PROFILE_YANDEX) -> str:
@@ -109,12 +107,26 @@ def _wipe_pending() -> bool:
 
 
 def _write_status(state: str, *, profile: str = C.PROFILE_YANDEX, **kw: Any) -> None:
+    with _binding_lock:
+        _publish_status(state, profile=profile, **kw)
+
+
+def _publish_status(state: str, *, profile: str, **kw: Any) -> None:
     # The suppression is Yandex-only in effect: the cloud profile never stands
     # down (it holds no identity of its own — docs/contracts/alice-mqtt-mapping.md
     # §Profiles), so neither the flag nor the pending marker can ever be set in
     # a `--profile cloud` process.
-    if _suppress_status(state, _unlinked.is_set(), _wipe_pending()):
+    if profile == C.PROFILE_YANDEX and _suppress_status(state, _unlinked.is_set(), _wipe_pending()):
         return
+    if state == C.STATE_UNLINKED:
+        # A heartbeat from the no-certificate loop must preserve the reason
+        # and the original stamp across retries and restarts.
+        if "unlinked_at" not in kw:
+            stamp, cls, reason = unlink_marker()
+            if stamp:
+                kw.update(unlinked_at=stamp, reason_class=cls, reason=reason)
+        kw.setdefault("message", C.UNLINKED_MESSAGE)
+        kw.setdefault("client_enabled", True)
     # `cert_present` is published on EVERY write: the cert dir is 0700 (owner
     # www-data, the enroll writer), so only this process (root) and www-data can
     # see into it; the world-readable status file is how any other reader learns
@@ -221,17 +233,9 @@ def _reconcile_unlink_state() -> None:
     connected and working. The lift also makes a stale marker beside a fresh
     binding inert rather than a lie.
 
-    Race, scoped. The wipe removes the certificates BEFORE the flag is set, and
-    every lift is gated on a certificate being present, so a lift could only
-    beat an in-flight unlink inside the window between those two steps. On the
-    gateway path that window is structurally unreachable: both call sites of
-    this function run with no live Socket.IO session — the outer loop's
-    `finally` disconnects `sio` before the next iteration begins — so the
-    callback that sets the flag cannot be in flight while this runs. What
-    remains is the CGI path, where another process writes the marker; there the
-    next pass through THIS function re-reads it. Note `_await_cert` does NOT
-    re-reconcile, so a board already sitting in the soft wait picks a newly
-    written marker up on its next trip round the outer loop, not mid-wait.
+    A pending wipe takes precedence over certificate presence at the caller.
+    The worker and reconnect loop share the binding lock, and the directory
+    lock excludes the CGI's short claim and unlink commit sections.
     """
     if cert_paths_present():
         _unlinked.clear()
@@ -291,12 +295,13 @@ def _retry_pending_wipe(spec) -> bool:
     """
     if spec is None:
         return False
-    binding_core.adopt_pending(spec)
-    if not _wipe_pending():
-        return False
-    if binding_core.retry_wipe(spec) == "repair":
-        _unlinked.set()
-        return True
+    with _binding_lock, devices_lock(C.CLIENT_CONF):
+        binding_core.adopt_pending(spec)
+        if not _wipe_pending():
+            return False
+        if binding_core.retry_wipe(spec) == "repair":
+            _unlinked.set()
+            return True
     return False
 
 
@@ -317,13 +322,15 @@ def _await_cert(profile: str, missing_cert_msg: str, http: str, spec) -> bool:
     while it keeps failing, `unlinked` the tick after it succeeds.
     """
     while True:
-        if cert_paths_present():
-            # Re-bound: the unlinked state stops being terminal.
-            _unlinked.clear()
-            return True
         if not profile_enabled(profile):
             return False
         _retry_pending_wipe(spec)
+        # A read-only filesystem can leave BOTH old files in place. They
+        # cannot prove re-enrollment while their removal is still pending.
+        if cert_paths_present() and not _wipe_pending():
+            # Re-bound: the unlinked state stops being terminal.
+            _unlinked.clear()
+            return True
         state, message, extra = _cert_wait_state(missing_cert_msg, http)
         _write_status(state, profile=profile, message=message, client_enabled=True, **extra)
         if _stop.wait(C.SIO_WATCHDOG_S):
@@ -536,22 +543,6 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
             topics |= set(WATCH_TOPICS)
         return topics
 
-    def publish(topic: str, payload: str) -> None:
-        if mqtt is None:
-            raise ConnectionError("MQTT not connected")
-        # Raises while the broker is down or refuses the publish — the
-        # handler then marks the capability DEVICE_UNREACHABLE instead of
-        # answering DONE for a command paho would replay on reconnect.
-        mqtt.publish_command(topic, payload)
-
-    def emit_response(data: Dict[str, Any]) -> None:
-        if sio is None:
-            return
-        try:
-            sio.emit_response(data)
-        except Exception as exc:
-            log.error("SIO response failed: %s", exc)
-
     def emit_state(data: Dict[str, Any]) -> None:
         if sio is None or not sio.connected:
             return
@@ -584,25 +575,76 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
         )
         if not cls:
             return
-        if binding_core.stand_down(unlink_spec, cls, C.UNLINK_REFUSAL) == "repair":
-            _unlinked.set()
+        with _binding_lock:
+            if _unlinked.is_set() or _wipe_pending():
+                return
+            if binding_core.stand_down(unlink_spec, cls, C.UNLINK_REFUSAL) == "repair":
+                _unlinked.set()
         # Otherwise the wipe failed: the core wrote `unlink_failed` and the flag
         # stays CLEAR, because the certificates are still on disk and the board
         # is not yet unbound. `_retry_pending_wipe` finishes it.
 
-    handlers = SioHandlers(
-        registry,
-        publish_mqtt=publish,
-        emit_response=emit_response,
-        profile=profile,
-        on_unlink=None if cloud else on_unlink,
-    )
     sender = StateSender(emit_state)
-    if not cloud:
-        handlers._after_list = lambda: _emit_known_snapshot(sender, registry)
 
-    def on_sio_event(event: str, data: Any) -> None:
-        handlers.handle(event, data)
+    def stood_down() -> bool:
+        return not cloud and (_unlinked.is_set() or _wipe_pending())
+
+    def new_session(link: MqttLink) -> AliceSocketIO:
+        # Socket.IO workers can outlive their socket. Bind the reply and
+        # command paths to this dial, never to the reconnect loop's next pair.
+        generation = None if cloud else binding_sources.binding_generation()
+
+        def accepts(event: str) -> bool:
+            if sio is not session or _stop.is_set() or stood_down():
+                return False
+            # The library may deliver Discovery or a quarantine verdict before
+            # it flips the connected bit. Writes always require a live socket.
+            return session.connected or event in (C.EVT_DEVICES_LIST, C.EVT_CONTROLLER_UNLINK)
+
+        def publish(topic: str, payload: str) -> None:
+            if not accepts(C.EVT_DEVICES_ACTION):
+                raise ConnectionError("Retired gateway session")
+            link.publish_command(topic, payload)
+
+        def emit_response(data: Dict[str, Any]) -> None:
+            if sio is not session:
+                return
+            try:
+                session.emit_response(data)
+            except Exception as exc:
+                log.error("SIO response failed: %s", exc)
+
+        handlers = SioHandlers(
+            registry,
+            publish_mqtt=publish,
+            emit_response=emit_response,
+            profile=profile,
+            on_unlink=None if cloud else on_unlink,
+            on_list=None if cloud else lambda: _emit_known_snapshot(sender, registry),
+        )
+
+        def on_sio_event(event: str, data: Any) -> None:
+            if not accepts(event):
+                return
+            if cloud:
+                handlers.handle(event, data)
+                return
+            # Serialize all Alice events with the CGI's enrollment commit,
+            # including actions and catalogue edits. Recheck after lock wait.
+            with _binding_lock, devices_lock(C.CLIENT_CONF):
+                if accepts(event) and generation == binding_sources.binding_generation():
+                    handlers.handle(event, data)
+
+        session = AliceSocketIO(
+            on_event=on_sio_event,
+            controller_sn="" if cloud else controller_sn(),
+            client_version=__version__,
+            fw_version=get_fw_version(),
+            hw_variant=HW_VARIANT,
+            profile=profile,
+            token_provider=_cloud_token_provider(http) if cloud else None,
+        )
+        return session
 
     def on_mqtt_message(_client, _userdata, msg) -> None:
         topic = msg.topic
@@ -663,9 +705,12 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
             # flag it settles. One INI read per outer-loop iteration, beside the
             # profile_enabled() read already there — a rounding error, and on
             # the reconnect loop, not on the 6 s dashboard poll.
-            _retry_pending_wipe(unlink_spec)
-            _reconcile_unlink_state()
-            if _should_wait_for_cert(needs_cert, _unlinked.is_set(), cert_paths_present()):
+            with _binding_lock, devices_lock(C.CLIENT_CONF):
+                binding_core.adopt_pending(unlink_spec)
+                _reconcile_unlink_state()
+                waiting = _wipe_pending() or _should_wait_for_cert(
+                    needs_cert, _unlinked.is_set(), cert_paths_present())
+            if waiting:
                 # Do not dial. Either this board was never bound on a transport
                 # that requires a certificate, or the gateway unlinked it and
                 # on_unlink erased the binding. Either way a dial is pointless —
@@ -674,6 +719,7 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
                     return 0
                 attempt = 0  # a fresh binding deserves a fresh ladder
                 continue
+        cert_retry = False
         try:
             # The link owns on_message, the loop thread and — on every
             # CONNACK past the first — the re-subscribe. A per-process client
@@ -691,15 +737,7 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
             # Subscribe after SIO connect (WB pattern); briefly ignore retained
             ignore_retained["active"] = True
 
-            sio = AliceSocketIO(
-                on_event=on_sio_event,
-                controller_sn="" if cloud else controller_sn(),
-                client_version=__version__,
-                fw_version=get_fw_version(),
-                hw_variant=HW_VARIANT,
-                profile=profile,
-                token_provider=_cloud_token_provider(http) if cloud else None,
-            )
+            sio = new_session(mqtt)
             # The server can request Discovery on the Socket.IO worker
             # before connect() returns. Give that first request the current
             # document, including edits made during backoff.
@@ -713,6 +751,8 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
                 # the connect path, but it must not pass silently either.
                 log.error("device document reload at connect failed: %s", exc)
             sio.connect()
+            if stood_down():
+                continue
             # A handshake can last several seconds. Recheck both fingerprints
             # before selecting the MQTT topics, including any concurrent edit.
             doc_changed = watcher.changed()
@@ -754,7 +794,7 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
             mqtt_up = bool(mqtt.connected)
             resubscribes_seen = 0
             resnap_at: Optional[float] = None
-            while not _stop.is_set() and sio.connected and not _unlinked.is_set():
+            while not _stop.is_set() and sio.connected and not stood_down():
                 if not profile_enabled(profile):
                     break
                 now = time.monotonic()
@@ -838,6 +878,8 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
             log.info("%s", sio.session_summary())
             if _stop.is_set():
                 break
+            if stood_down():
+                continue
             _write_status(
                 C.STATE_OFFLINE,
                 profile=profile,
@@ -852,7 +894,6 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
             # from, not retried every 2 s forever.
             session_s = sio.session_duration_s()
             attempt = 0 if session_s >= C.SIO_STABLE_S else attempt + 1
-            _stop.wait(reconnect_delay(attempt))
         except SocketIOUnavailable as exc:
             _write_status(C.STATE_MISSING_DEPS, profile=profile, error="missing_deps", message=str(exc))
             return 1
@@ -872,7 +913,6 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
                 client_enabled=True,
             )
             attempt += 1
-            _stop.wait(reconnect_delay(attempt))
         except FileNotFoundError as exc:
             # Yandex: the mTLS cert vanished mid-run → the missing_cert standby.
             # Cloud: there is no cert to miss, and the card has no such state —
@@ -889,7 +929,7 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
                 )
             else:
                 _write_status(C.STATE_MISSING_CERT, profile=profile, error="missing_cert", message=str(exc))
-            _stop.wait(C.SIO_WATCHDOG_S)
+            cert_retry = True
         except Exception as exc:
             log.error("%s client error: %s", profile, exc)
             # wait_timeout is a slow handshake, not a dead hub. First paint
@@ -915,17 +955,22 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
             # ladder — the wait only sits BETWEEN attempts, never competing
             # with SIO_CONNECT_TIMEOUT_S.
             attempt += 1
-            _stop.wait(reconnect_delay(attempt))
         finally:
+            with _binding_lock:
+                retired, sio = sio, None
             if sender:
                 sender.stop()
-            if sio:
+            if retired:
                 try:
-                    sio.disconnect()
+                    retired.disconnect()
                 except Exception:
                     pass
             if mqtt:
                 mqtt.close()
+                mqtt = None
+        # Retire the session first, even when a failed handshake left the
+        # library's connected bit set. No worker owns the next dial's links.
+        _stop.wait(C.SIO_WATCHDOG_S if cert_retry else reconnect_delay(attempt))
     return 0
 
 

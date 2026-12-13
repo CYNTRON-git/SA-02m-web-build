@@ -51,6 +51,35 @@ function world() {
   };
 }
 
+test('unlink failure blocks pairing even when certificate files remain; recovery allows one click',async()=>{
+  const w=world();
+  const button={dataset:{}},status={},link={removeAttribute(){delete this.href;}};
+  const elements={'alice-btn-link':button,'alice-link-status-val':status,'alice-reg-link':link};
+  const find=w.context.document.getElementById;
+  w.context.document.getElementById=id=>elements[id]||find(id);
+  try {
+    w.context.aliceTabInit();
+    await w.settle(0,{...payload('failed','unlink_failed'),mtls:{cert_present:true}});
+    assert.equal(status.textContent,'Ошибка отвязки');
+    assert.equal(button.disabled,true);
+    await w.context.aliceLinkAction();
+    assert.equal(w.requests.length,1);
+    await w.advance(5000);
+    await w.settle(1,{...payload('ready','unlinked'),mtls:{cert_present:false}});
+    assert.equal(button.disabled,false);
+    assert.equal(button.dataset.action,'link');
+    const start=w.context.aliceLinkAction();
+    const duplicate=w.context.aliceLinkAction();
+    assert.equal(w.requests.length,3,'second click must not supersede the first claim');
+    await w.settle(2,{ok:true,enrollment:{registration_url:'https://example.test/start'}});
+    await w.settle(3,{...payload('pending','unlinked'),link:{pending:true,registration_url:'https://example.test/start'}});
+    await Promise.all([start,duplicate]);
+    assert.equal(button.dataset.action,'complete_link');
+    assert.equal(link.hidden,false,'the new owner needs the link if the popup was blocked');
+    assert.equal(link.href,'https://example.test/start');
+  } finally {w.close();}
+});
+
 test('an open modal is a shared reader without an integration tab; close retires it',async()=>{
   const w=world();
   try {
