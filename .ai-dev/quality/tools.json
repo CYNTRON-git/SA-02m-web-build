@@ -304,6 +304,31 @@
   "mutationExempt": "Direct unittest runner; behavior suite includes optimistic-cache and disabled-CSRF defect mutations."
 },
     {
+      "id": "mqtt-device-catalog-browser",
+      "checks": "Use the factory CGI catalog to select WBIO and PI, inspect optional WB channels and verify the MR controls in Chromium.",
+      "config": null,
+      "run": "node scripts/dev/test-mqtt-wb-catalog.mjs && node scripts/dev/test-mr-template-channels.mjs",
+      "beat": "build",
+      "covers": ["opt/sa02m-modbus-mqtt/", "www/network_config/static/js/mqtt.js", "www/network_config/static/js/flasher.js", "www/network_config/static/css/main.css", "www/network_config/index.html", "www/network_config/cgi-bin/mqtt_templates.cgi", "www/network_config/cgi-bin/lib_mqtt_write_controls.sh", "scripts/dev/test-mqtt-wb-catalog.mjs", "scripts/dev/test-mr-template-channels.mjs"],
+      "init": "Install the scripts/dev Playwright harness and Chromium. Use Python 3.10 or newer."
+    },
+    {
+      "id": "js-unit-mqtt-ce-channels",
+      "checks": "CE meter channels, group and phase counts, opt-in per-phase energy and apparent power, passive configuration inspection, linked checkbox state.",
+      "config": null,
+      "run": "node scripts/dev/test-mqtt-ce-channels.mjs",
+      "beat": "build",
+      "covers": [
+        "www/network_config/static/js/mqtt.js",
+        "www/network_config/static/js/i18n.js",
+        "scripts/dev/mqtt-js-sandbox.mjs",
+        "scripts/dev/test-mqtt-ce-channels.mjs",
+        "opt/sa02m-modbus-mqtt/bridge_dtv_ce.py",
+        "docs/MQTT_TOPICS.md"
+      ],
+      "init": "Node 18+, standard library only."
+    },
+    {
       "id": "js-unit-mqtt-dtv-channels",
       "checks": "Shipped mqtt.js in the existing VM DOM harness: AUTO unknown counts, ALL and explicit supported counts, no render-time config mutation, bounded optional capability validation.",
       "config": null,
@@ -321,7 +346,7 @@
     },
     {
       "id": "mqtt-dtv-channels-browser",
-      "checks": "Real shipped index and ES modules in Chromium with all HTTP intercepted: AUTO/ALL/explicit selection, no-edit save, full first-edit mask, unknown-key preservation, last-toggle refusal, lazy system edits, always-polled output command, missing/malformed capability, failed save. RU/EN, both themes and 1600/500px; screenshots and checkbox/page geometry. No hardware presence or live-device behavior claim.",
+      "checks": "Real shipped index and ES modules in Chromium with all HTTP intercepted: AUTO/ALL/explicit selection, no-edit save, full first-edit mask, unknown-key preservation, last-toggle refusal, lazy system edits, always-polled output command, missing/malformed capability, failed save. CE channel groups, passive save and card geometry. RU/EN, both themes and 1600/500px; screenshots and checkbox/page geometry. No hardware presence or live-device behavior claim.",
       "config": null,
       "run": "node scripts/dev/mqtt-dtv-channels-browser.mjs",
       "beat": "build",

@@ -33,14 +33,14 @@ def released(name):
     return data
 
 
-def online(folder, source, overlay):
+def online(folder, source, overlay, *, target_version):
     start = source.index('prepare_github_overlay() {')
     end = source.index('\n}\n\n# --- validate + extract',start)+2
     script = '''set -euo pipefail
 txn_get() {
  case "$1" in
  overlay_path) printf '%s' "$PAYLOAD";;
- target_version) printf '1.0.8.3';;
+ target_version) printf '%s' "$FIXTURE_TARGET_VERSION";;
  target_commit) printf '%040d' 1;;
  previous_version) printf '1.0.8.2';;
  *) return 2;; esac
@@ -50,6 +50,7 @@ log() { :; }
 ''' + source[start:end] + '\nprepare_github_overlay fixture\n'
     run = subprocess.run(['bash','-c',script],capture_output=True,text=True,timeout=40,
                          env={**os.environ,'STATEDIR':str(folder),'PAYLOAD':str(overlay),
+                              'FIXTURE_TARGET_VERSION':target_version,
                               'VALIDATE_PY':str(ROOT/'opt/sa02m-update/lib/validate_package.py')})
     return run,folder/'staging/fixture/meta/manifest.json'
 
@@ -105,9 +106,10 @@ class RuntimeDelivery(unittest.TestCase):
         self.assertIn('install -m 755 "$src" "$dest"',old)
         for name,source,floor in [('first',old,'1.0.8.2'),('next',current,'1.0.8.3')]:
             with self.subTest(map=name):
-                run,path = online(self.base/name,source,self.overlay)
+                run,path = online(self.base/name,source,self.overlay,target_version=self.pack.read_version())
                 self.assertEqual(run.returncode,0,run.stderr)
                 result = json.loads(path.read_bytes())
+                self.assertEqual(result['version'], self.pack.read_version())
                 self.assertEqual(result['min_updater'],floor)
                 items = {e['src']:e for e in result['deploy']}
                 self.assertEqual(set(items),set(self.files))
@@ -121,7 +123,7 @@ class RuntimeDelivery(unittest.TestCase):
                     self.assertEqual(result['deploy'],ordered(result['deploy'],self.overlay))
         missing = self.overlay/next(iter(sorted(self.wheels)))
         missing.unlink()
-        run,path = online(self.base/'partial',current,self.overlay)
+        run,path = online(self.base/'partial',current,self.overlay,target_version=self.pack.read_version())
         self.assertNotEqual(run.returncode,0)
         self.assertFalse(path.exists())
 
@@ -139,7 +141,7 @@ class RuntimeDelivery(unittest.TestCase):
         for rel in self.files:
             self.assertTrue(any(pack.path_matches(rel,p) for p in patterns),rel)
         payload, size = pack.make_payload_tar_gz(self.overlay,self.files)
-        mf = pack.build_manifest(version='1.0.8.3',commit='1'*40,key_id='release-fixture',
+        mf = pack.build_manifest(version=pack.read_version(),commit='1'*40,key_id='release-fixture',
                                  payload_gz=payload,uncompressed_size=size,deploy=deploy,min_updater='1.0.8.3')
         keys = self.base/'keys'
         keys.mkdir()

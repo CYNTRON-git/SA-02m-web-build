@@ -1,7 +1,7 @@
 {
-  "_comment": "SA-02m device template for the MP-02 PLC running the air handling unit program (AHU). Self-authored from the MP-02 register map (docs/MODBUS_MAP.md, Net/mb_map.h, Plc/apps/ahu/ahu_prog.c) - not a Wiren Board file. Addresses are raw protocol addresses (0-based). Floats are IEEE-754, high word first. Operator window 190..192 and coil 16 need MP-02 firmware from 2026-09-27 or newer; HR 193 (fan_mode: 0 = auto, 1 = manual, sent x10 as 0/10 like the rest of the window; MP-02 clamps < 5 to auto, else manual) needs firmware from 2026-09-28 — older firmware reads it as 0 and refuses writes with exception 02.",
+  "_comment": "SA-02m device template for the CYNTRON PLC running the air handling unit program (AHU). Self-authored from the PLC register map (docs/MODBUS_MAP.md, Net/mb_map.h, Plc/apps/ahu/ahu_prog.c) - not a Wiren Board file. Addresses are raw protocol addresses (0-based). Floats are IEEE-754, high word first. Operator window 190..192 and coil 16 need PLC firmware from 2026-09-27 or newer; HR 193 (fan_mode: 0 = auto, 1 = manual, sent x10 as 0/10 like the rest of the window; PLC clamps < 5 to auto, else manual) needs firmware from 2026-09-28 — older firmware reads it as 0 and refuses writes with exception 02.",
   "device": {
-    "name": "MP-02 AHU",
+    "name": "ПЛК ПВУ",
     "device_type": "cyntron-mp02-ahu",
     "channels": [
       {"name": "outdoor_temp",  "reg_type": "input", "address": 4000, "type": "temperature", "format": "float", "word_order": "big_endian", "units": "°C"},
@@ -19,6 +19,7 @@
       {"name": "status_code",   "reg_type": "input", "address": 4200, "type": "value", "format": "u16"},
       {"name": "alarm_count",   "reg_type": "input", "address": 4207, "type": "value", "format": "u16"},
       {"name": "alarm_worst_class", "reg_type": "input", "address": 4208, "type": "value", "format": "u16"},
+      {"name": "alarm_reaction", "reg_type": "input", "address": 4209, "type": "value", "format": "u16", "readonly": true},
       {"name": "alarm_code",    "reg_type": "input", "address": 4210, "type": "value", "format": "u16"},
 
       {"name": "run",           "reg_type": "coil",    "address": 16,   "type": "switch", "readonly": false},

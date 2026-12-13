@@ -240,6 +240,49 @@ class TestPowerPollLinkLost(_Base):
         self.assertEqual(set(_errors(sent).values()), {"r"})
 
 
+class TestPartialReadRecovery(_Base):
+    def test_power_recovery_does_not_refresh_old_energy(self):
+        meter = _FakeMeter(link=True)
+        p, sent = self.make(meter)
+        p._poll_power()
+        p._poll_energy()
+        meter.link = meter.cycling = False
+        p._poll_power()
+        meter.link = meter.cycling = True
+        p._poll_power()
+        self.assertEqual(_errors(sent)["power_total"], "")
+        for name, _units in p._energy_controls():
+            self.assertEqual(_errors(sent)[name], "r")
+        p._poll_energy()
+        for name, _units in p._energy_controls():
+            self.assertEqual(_errors(sent)[name], "")
+
+    def test_only_failed_batch_is_stale_until_it_recovers(self):
+        for reg, name, good in ((524, "power_total", "energy_active_import"),
+                                (580, "energy_active_import", "energy_active_import_a"),
+                                (600, "energy_active_import_a", "energy_active_import")):
+            with self.subTest(reg=reg):
+                meter = _FakeMeter(link=True)
+                p, sent = self.make(meter)
+                p._poll_power()
+                p._poll_energy()
+                read = meter.read_input_registers
+
+                def partial(addr, start, count):
+                    if start == reg:
+                        raise IOError("timeout")
+                    return read(addr, start, count)
+
+                with mock.patch.object(meter, "read_input_registers", partial):
+                    p._poll_power()
+                    p._poll_energy()
+                self.assertEqual(_errors(sent).get(name), "r")
+                self.assertFalse(_errors(sent).get(good))
+                p._poll_power()
+                p._poll_energy()
+                self.assertEqual(_errors(sent)[name], "")
+
+
 class TestEnergyPollLinkLost(_Base):
 
     def _energy_values(self, sent):

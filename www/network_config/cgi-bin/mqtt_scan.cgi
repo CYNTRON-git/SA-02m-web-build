@@ -97,6 +97,12 @@ if "phase" in p and p.get("phase") not in ("", None):
     phase = p.get("phase")
     if not isinstance(phase, str) or phase.strip().lower() not in ("fast", "standard"):
         sys.exit(1)
+# Explicit profile applies to a whole fast session, not a NEXT retry.
+if "fast_profile" in p:
+    if p["fast_profile"] not in ("modern", "legacy"):
+        sys.exit(1)
+    if str(p.get("phase") or "").strip().lower() == "standard":
+        sys.exit(1)
 if "known_addrs" in p and p.get("known_addrs") not in ("", None):
     known = p.get("known_addrs")
     if not isinstance(known, list) or len(known) > 247:

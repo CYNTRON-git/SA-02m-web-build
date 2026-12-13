@@ -28,7 +28,7 @@ class TemplateChannel:
     """One decoded, supported channel flattened out of a template's channel list."""
 
     __slots__ = ("name", "title", "reg_type", "address", "fmt", "word_order",
-                 "scale", "offset", "wb_type", "units", "readonly", "words")
+                 "scale", "offset", "wb_type", "units", "readonly", "words", "wb")
 
     def __init__(self, name, reg_type, address, fmt, word_order,
                  scale, offset, wb_type, units, readonly, words, title=None):
@@ -44,6 +44,7 @@ class TemplateChannel:
         self.units = units
         self.readonly = readonly
         self.words = words
+        self.wb = None
 
     @property
     def writable(self):
@@ -99,7 +100,7 @@ def _flatten_channels(node, out: list, on_skip) -> None:
         out.append(item)
 
 
-def _parse_channel(raw: dict, on_skip, device_id):
+def _parse_channel(raw: dict, on_skip, device_id, wb=False):
     name = raw.get("name")
     # Disabled channels are a valid config choice — excluded silently.
     enabled = raw.get("enabled", True)
@@ -121,7 +122,7 @@ def _parse_channel(raw: dict, on_skip, device_id):
     if "consists_of" in raw:
         on_skip(name, "consists_of composite")
         return None
-    if "condition" in raw:
+    if "condition" in raw and not wb:
         on_skip(name, "condition expression")
         return None
     if raw.get("byte_order"):
@@ -166,11 +167,28 @@ def _parse_channel(raw: dict, on_skip, device_id):
             readonly=readonly, words=1, title=title)
 
     fmt = str(raw.get("format", "u16")).lower()
-    if fmt not in _WORDS_BY_FORMAT:
+    words = _WORDS_BY_FORMAT.get(fmt)
+    if wb:
+        if fmt == "string":
+            words = raw.get("words")
+        elif fmt in ("u64", "u8"):
+            words = 4 if fmt == "u64" else 1
+        if fmt == "float" or type(words) is not int or not 1 <= words <= 125:
+            on_skip(name, "invalid WB format or span")
+            return None
+        if "bit_width" in raw:
+            width, shift = raw["bit_width"], raw.get("bit_offset", 0)
+            if (type(width) is not int or type(shift) is not int or width < 1
+                    or shift < 0 or width + shift > words * 16):
+                on_skip(name, "invalid bit range")
+                return None
+        if fmt not in ("u16", "s16") or "bit_width" in raw:
+            readonly = True
+    if words is None:
         on_skip(name, f"format {fmt!r}")
         return None
 
-    if address + _WORDS_BY_FORMAT[fmt] > 65536:
+    if address + words > 65536:
         on_skip(name, "register span outside the Modbus address space")
         return None
 
@@ -185,7 +203,7 @@ def _parse_channel(raw: dict, on_skip, device_id):
         field = "scale" if scale is None else "offset"
         on_skip(name, f"non-numeric or non-finite {field}")
         return None
-    if scale == 0 and not readonly and reg_type == 'holding' and _WORDS_BY_FORMAT[fmt] == 1:
+    if scale == 0 and not readonly and reg_type == 'holding' and words == 1:
         on_skip(name, "zero scale for writable holding register")
         return None
 
@@ -193,7 +211,7 @@ def _parse_channel(raw: dict, on_skip, device_id):
         name=name, reg_type=reg_type, address=address, fmt=fmt,
         word_order=word_order, scale=scale, offset=offset,
         wb_type=wb_type, units=units, readonly=readonly,
-        words=_WORDS_BY_FORMAT[fmt], title=title)
+        words=words, title=title)
 
 
 def _finite_number(value):
@@ -220,13 +238,23 @@ def register_address(value):
     return address
 
 
-def parse_channels(device, on_skip, device_id="x"):
+def parse_channels(device, on_skip, device_id="x", *, extra=(), slot=1):
     raw = []
     _flatten_channels(device.get("channels"), raw, on_skip)
     channels = []
+    wb = device.get("wb_profile") is True
+    stride = device.get("wb_slot_stride") if wb else None
+    if stride and (type(slot) is not int or not 1 <= slot <= 4):
+        raise TemplateParseError("WBIO slot must be 1..4")
     for row in raw:
-        channel = _parse_channel(row, on_skip, device_id)
+        if wb and row.get("enabled") is False and row.get("name") in extra and not row.get("hidden"):
+            row = dict(row, enabled=True, readonly=True)
+        if stride and type(row.get("address")) is int:
+            row = dict(row, address=row["address"] + (slot - 1) * stride)
+        channel = _parse_channel(row, on_skip, device_id, wb)
         if channel is not None:
+            if wb:
+                channel.wb = row
             channels.append(channel)
     return channels
 
@@ -238,7 +266,8 @@ def event_candidates(channels):
                        for address in range(ch.address, ch.address + ch.words))
     return {
         ch.name: ch for ch in channels
-        if names[ch.name] == 1
+        if ch.wb is None
+        and names[ch.name] == 1
         and all(occupied[ch.reg_type, address] == 1 for address in range(ch.address, ch.address + ch.words))
     }
 
@@ -248,9 +277,16 @@ def channel_catalog(doc, device_id="x"):
     device = doc.get("device") if isinstance(doc, dict) else None
     if not isinstance(device, dict):
         return []
-    rows = parse_channels(device, lambda name, reason: None, device_id)
-    eligible = event_candidates(rows)
+    wb = device.get("wb_profile") is True
+    optional = {c["name"] for c in device["channels"] if c.get("enabled") is False
+                and not c.get("hidden")} if wb else set()
+    rows = parse_channels(device, lambda name, reason: None, device_id, extra=optional)
+    eligible = event_candidates([ch for ch in rows if ch.name not in optional])
     return [{"name": ch.name, "title": ch.title, "type": ch.wb_type, "reg_type": ch.reg_type,
              "units": ch.units, "readonly": not ch.writable, "fast_eligible": ch.name in eligible,
-             "max_device_id_bytes": max_device_id_bytes(ch.name)}
+             "max_device_id_bytes": max_device_id_bytes(ch.name),
+             "address": ch.address, "format": ch.fmt, "scale": ch.scale,
+             **({"optional": ch.name in optional,
+                 **{k: ch.wb[k] for k in ("condition", "fw", "min", "max", "word_order", "bit_offset", "bit_width")
+                    if k in ch.wb}} if wb else {})}
             for ch in rows]

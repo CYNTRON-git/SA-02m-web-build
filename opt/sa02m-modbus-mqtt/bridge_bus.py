@@ -49,6 +49,8 @@ RTU_TCP_TYPES = ("mr02m", "dtv", "ce02m3", "led", "template")
 CAREL_FAMILIES = ("crst", "uaria")
 TCP_ENDPOINT_MAX = 16
 TCP_DEFAULT_PORT = 502
+PI02M_DIAGNOSTIC_PORT = 9999
+PI02M_UNIT_MAX = 248
 WRAPPER_DEFAULT_PORT = 4059
 # The panel writes 4001..4005 when a COM is switched to transparent mode.
 # The daemon's own default, if the file never went through that select, is
@@ -130,8 +132,18 @@ class BusSpec:
             "%s=%r" % (s, getattr(self, s)) for s in self.__slots__)
 
 
+def _is_pi02m(cfg: dict) -> bool:
+    # Match TemplatePoller's whitespace normalization and both resolver names.
+    return (str(cfg.get("type", "")).lower() == "template"
+            and str(cfg.get("template", "")).strip() in ("pi02m", "config-pi02m"))
+
+
 def _transport(cfg: dict) -> str:
     t = cfg.get("transport")
+    if _is_pi02m(cfg) and t != TRANSPORT_TCP:
+        raise BusConfigError("transport_unknown", "pi02m requires Modbus TCP")
+    if t == TRANSPORT_RTU_TCP:
+        return TRANSPORT_RTU_TCP
     if t is None or t == TRANSPORT_RTU:
         return TRANSPORT_RTU
     if t == TRANSPORT_TCP:
@@ -188,12 +200,14 @@ def _tcp_bus(cfg: dict) -> BusSpec:
     if "port" in cfg or "baudrate" in cfg:
         raise BusConfigError("serial_keys_on_tcp")
     host = canonical_host(cfg.get("host"))
-    tcp_port = _int_in(cfg.get("tcp_port", TCP_DEFAULT_PORT), 1, 65535)
+    pi02m = _is_pi02m(cfg)
+    default_port = PI02M_DIAGNOSTIC_PORT if pi02m else TCP_DEFAULT_PORT
+    tcp_port = _int_in(cfg.get("tcp_port", default_port), 1, 65535)
     if tcp_port is None:
         raise BusConfigError("tcp_port_invalid", repr(cfg.get("tcp_port")))
     # Unit 0 is the Modbus broadcast id: a TCP→RTU gateway forwards it to
     # every slave and no reply ever comes.
-    if _int_in(cfg.get("address", 1), 1, 255) is None:
+    if _int_in(cfg.get("address", 1), 1, PI02M_UNIT_MAX if pi02m else 255) is None:
         raise BusConfigError("unit_invalid", repr(cfg.get("address")))
     timeout_s = _timeout(cfg.get("tcp_timeout_s"))
     if timeout_s is None:
@@ -311,9 +325,10 @@ def device_bus(cfg: dict) -> BusSpec:
     """
     if str(cfg.get("type", "")).lower() == "spodes":
         return _spodes_bus(cfg)
-    if cfg.get("transport") == TRANSPORT_RTU_TCP:
+    transport = _transport(cfg)
+    if transport == TRANSPORT_RTU_TCP:
         return _rtu_tcp_bus(cfg)
-    if _transport(cfg) == TRANSPORT_TCP:
+    if transport == TRANSPORT_TCP:
         return _tcp_bus(cfg)
     port = cfg.get("port", RTU_DEFAULT_PORT)
     baud = int(cfg.get("baudrate", RTU_DEFAULT_BAUD))
@@ -353,15 +368,16 @@ def validate_devices(devices) -> list:
             endpoints.add(bus.key)
             continue
         try:
-            kind = cfg.get("transport")
+            kind = _transport(cfg)
             if kind == TRANSPORT_RTU_TCP:
                 bus = _rtu_tcp_bus(cfg)
-            elif _transport(cfg) != TRANSPORT_TCP:
+            elif kind != TRANSPORT_TCP:
                 continue
             else:
                 bus = _tcp_bus(cfg)
         except BusConfigError as e:
             out.append({"index": index, "id": cfg.get("id"), "reason": e.reason})
+            refused.add(index)
             continue
         if bus.key not in endpoints and len(endpoints) >= TCP_ENDPOINT_MAX:
             out.append({"index": index, "id": cfg.get("id"),

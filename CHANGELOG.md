@@ -5,6 +5,13 @@
 
 ---
 
+## 1.0.8.7 - Device profiles and bridge readback (December 2026)
+
+- Include 52 SA register profiles for 42 current Wiren Board products, with on-demand web details, mode and firmware selectors, exact counters and explicit invalid-value handling.
+- Confirm receiver identity and verify relay and brightness changes by reading back the addressed output. Preserve the existing diagnostic keys.
+- Add PI-02m local TCP diagnostics. Correct MR input masks and engineering scales, DTV sensor freshness, CE measurement validity and energy precision. Refresh the matching web controls.
+- Check compatibility with the historical updater against the actual payload version and preserve its minimum updater floor.
+
 ## 1.0.8.3 - Runtime activation, service controls and polling status (November 2026)
 
 - Give each isolated Python dependency check up to 120 seconds within the 540-second verification limit. Runtime activation can wait up to five seconds for the current RS-485 roster job to finish. On the physical R4 donor, activation finished without a restart under both RT and SMP. Both kernels passed all 15 installed-release checks.

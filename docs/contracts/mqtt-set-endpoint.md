@@ -1,7 +1,7 @@
 # Контракт: `POST /cgi-bin/mqtt_set.cgi` — запись выхода устройства MQTT
 
 Домашний адрес контракта единственного веб-эндпоинта записи выходов
-(DO МР-02м, AO-уставки МР-02м и coil-выходы ДТВ) через локальный брокер MQTT.
+(выходы ЦИНТРОН и разрешённые команды шаблонов) через локальный брокер MQTT.
 Машинная грамматика (поля, JSON, топики) — на английском (`PROTOCOL.md`
 invariant 5); пояснения — на русском.
 
@@ -21,8 +21,13 @@ JS-читаемую cookie `sa02m_csrf`; фронтенд шлёт его чер
 | Поле | Allow-list (закрытый) | Отказ |
 |---|---|---|
 | `device` | `^[a-zA-Z0-9._-]+$`, длина ≤ 64 | `bad_device` |
-| `control` | `^(do_([1-9]\|1[0-6])\|ao_([1-9]\|1[0-2])\|ai_type_([1-9]\|1[0-2])\|buzzer\|leds\|unit_on\|setpoint\|setpoint_summer\|fan_supply\|fan_step\|alarm_reset\|detection_distance\|detection_shielding_distance\|admission_confirmation_delay\|departure_disappearance_delay\|trigger_sensitivity\|maintain_sensitivity\|entrance_distance_reduction\|load_disconnect)$` | `bad_control` |
+| `control` | `^(channel_[1-3]\|relay_[1-6]\|(channel_[1-4]\|channels_(1_2\|3_4\|1_2_3_4)\|cct1\|cct2\|cct1_cct2\|rgb_strip)_brightness\|do_([1-9]\|1[0-6])\|ao_([1-9]\|1[0-2])\|ai_type_([1-9]\|1[0-2])\|buzzer\|leds\|unit_on\|setpoint\|setpoint_summer\|fan_supply\|fan_step\|alarm_reset\|detection_distance\|detection_shielding_distance\|admission_confirmation_delay\|departure_disappearance_delay\|trigger_sensitivity\|maintain_sensitivity\|entrance_distance_reduction\|load_disconnect)$` | `bad_control` |
 | `value` | для `do_*`/`buzzer`/`leds`/`unit_on`/`load_disconnect` — ровно `0` или `1`; для `ao_*` — целое `0..1000`; для `ai_type_*` — целое `0..42`; для `setpoint`/`setpoint_summer` — число `0..99` с не более чем одним знаком после точки; для `fan_supply` — целое `0..100`; для `fan_step` — целое `1..10`; для `alarm_reset` — ровно `1`; для семи holdings MTD262-MB — число `0..65535` с не более чем двумя знаками после точки | `bad_value` |
+
+Для WB команда `relay_1`…`relay_6` допускает только 0 и 1.
+`channel_1`…`channel_3` у WB-MDM3 и разрешённые `*_brightness`
+принимают целые значения 0…100. Успех CGI означает отправку брокеру.
+[Мост проверяет получателя и результат отдельно](template-device.md).
 
 `ao_N` — живая уставка выхода: целое `0..1000` пишется мостом в
 Holding-регистр `33 + N − 1` (тот же регистр, что «Задание» флешера).

@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>ЦИНТРОН · СА-02м @@VERSION@@ · Справочник регистров</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--ink:#152741;--grey:#4c6079;--blue:#2756be;--line:#dae3ef;--tint:#eff5ff}
+body{margin:0;background:#f5f7fb;color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main,header,footer{max-width:1470px;margin:auto;padding:0 42px}
+header{height:84px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line)}
+header img{width:167px;height:auto}
+a{color:var(--blue);text-underline-offset:3px}
+a:hover{text-decoration-thickness:2px}
+.logo{display:flex;align-items:center;gap:17px;font-size:14px;font-weight:600;color:var(--grey)}
+h1{font-size:clamp(27px,3vw,40px);margin:25px 0 4px;line-height:1.2;letter-spacing:-.035em}
+h2{font-size:23px;margin:0;line-height:1.25;letter-spacing:-.025em;overflow-wrap:anywhere}
+p{margin:6px 0;color:var(--grey)}
+#stats{font-size:16px}
+summary{cursor:pointer;font-weight:600;color:var(--blue);padding:8px 0}
+details{max-width:920px;margin-bottom:13px}
+details p{max-width:840px;margin-bottom:10px}
+details a{display:inline-block;margin-right:18px}
+.layout{display:grid;grid-template-columns:minmax(285px,25%) minmax(0,1fr);background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:0 4px 20px #14243e06}
+nav{border-right:1px solid var(--line);min-width:0}
+nav .top{padding:20px 18px 10px;border-bottom:1px solid var(--line)}
+input,select,button{font:inherit;color:inherit}
+input,select{border:1px solid #a7b8cf;padding:9px 11px;border-radius:8px;background:#fff;width:100%;min-width:0;font-size:15px}
+label span{display:block;color:var(--grey);font-size:13px;margin:0 0 5px;font-weight:600}
+label{display:block;min-width:0}
+button{cursor:pointer;background:transparent;border:0}
+:focus-visible{outline:3px solid #6199f4;outline-offset:-2px}
+#count{font-size:13px;padding-top:9px;color:var(--grey)}
+#list{max-height:calc(100vh - 200px);min-height:380px;overflow-y:auto;overscroll-behavior:contain;padding:6px}
+#list button{display:block;width:100%;padding:11px 13px;text-align:left;border-radius:8px;line-height:1.32;font-weight:650;overflow-wrap:anywhere;border-left:3px solid transparent}
+#list button span{display:block;color:var(--grey);font-size:13px;font-weight:400;margin-top:4px}
+#list button:hover{background:#f4f7fd}
+#list button[aria-current=true]{background:var(--tint);color:#194bad;border-color:var(--blue)}
+article{padding:24px;min-width:0}
+.head{display:flex;gap:18px;align-items:flex-start;justify-content:space-between}
+.head a{white-space:nowrap;border:1px solid var(--line);border-radius:7px;padding:6px 10px;font-size:13px;font-weight:600;text-decoration:none}
+#note{font-size:14px}
+#ident,code{font:13px/1.4 ui-monospace,"SFMono-Regular",Consolas,monospace;overflow-wrap:anywhere}
+#ident{color:var(--blue);margin-bottom:8px}
+#hw{font-size:13px;overflow-wrap:anywhere}
+.tools{display:grid;grid-template-columns:minmax(100px,1fr) auto auto;align-items:end;gap:10px;margin:18px 0 10px}
+#info{font-size:13px;color:var(--grey);margin:10px 0}
+.scroll{overflow:auto;max-height:max(430px,calc(100vh - 345px));border:1px solid var(--line);border-radius:10px}
+table{border-collapse:separate;border-spacing:0;width:100%;font-size:14px;line-height:1.4;text-align:left;table-layout:fixed}
+th,td{padding:10px 12px;vertical-align:top;overflow-wrap:anywhere}
+th{position:sticky;top:0;background:#eaf0fa;color:#415674;font-size:13px;z-index:1}
+td{border-top:1px solid #e7edf5}
+th:first-child{width:34%}th:nth-child(2){width:16%}th:nth-child(3){width:19%}th:nth-child(4){width:31%}
+tr:hover{background:#f8faff}
+td:first-child{font-weight:600}
+td small,td code{display:block;font-weight:400;color:var(--grey);font-size:12px;margin-top:4px}
+td code{color:#2158aa}
+td .access{color:#006d59;font-weight:600}
+#empty{padding:22px;margin:0}
+footer{padding-top:20px;padding-bottom:35px;color:var(--grey);font-size:13px;overflow-wrap:anywhere}
+footer p{max-width:950px}
+#mobile{display:none}
+@media(max-width:1050px){main,header,footer{padding-left:18px;padding-right:18px}.layout{grid-template-columns:260px minmax(0,1fr)}article{padding:16px}.tools{grid-template-columns:1fr 1fr}.tools label:first-child{grid-column:1/-1}th,td{padding:10px 7px}body{font-size:14px}}
+@media(max-width:820px){.layout{display:block}nav{border:0}#mobile{display:block;margin-top:11px}#list{display:none}nav .top{padding:14px 15px 10px}.head{flex-wrap:wrap;gap:9px}header{height:64px}header img{width:124px}.logo{gap:7px;font-size:12px}header>a{font-size:13px}#stats{font-size:14px}h1{margin-top:17px}h2{font-size:20px}main,header,footer{padding-left:12px;padding-right:12px}.scroll{max-height:62vh}.tools{gap:7px}.tools label:first-child{grid-column:1/-1}article{padding:15px}.tools select{font-size:13px;padding:9px 4px}td,table,tr,tbody{display:block}thead{display:none}tr{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;padding:12px;border-top:1px solid var(--line)}tr:first-child{border:0}td{padding:0;border:0}td:first-child,td:last-child{grid-column:1/-1}td:nth-child(2),td:nth-child(3){background:#f3f6fb;padding:6px 8px;border-radius:6px}td:nth-child(2)::before,td:nth-child(3)::before{display:block;font-size:11px;color:var(--grey)}td:nth-child(2)::before{content:'Адрес'}td:nth-child(3)::before{content:'Формат и масштаб'}}
+@media(max-width:420px){header img{width:105px}.logo span{font-size:11px}header>a{font-size:12px}}
+</style>
+<header><div class="logo"><img alt="ЦИНТРОН" src="data:image/svg+xml;base64,@@LOGO@@"><span>СА-02м · @@VERSION@@</span></div><a href="@@MANUAL@@" rel="noopener noreferrer" target="_blank">Руководство ↗</a></header>
+<main>
+<h1>Справочник регистров Modbus</h1>
+<p id="stats">52 профиля Wiren Board и 15 профилей ЦИНТРОН</p>
+<details id="guide"><summary>Как обновить СА-02м и читать таблицы</summary>
+<p>@@UPDATE@@</p>
+<p>@@NOTICE@@</p>
+<p>Адреса указаны без смещения. FC01 и FC02 читают биты, FC03 и FC04 читают регистры. Для многословных величин указан порядок слов. Числовое значение получают умножением на масштаб с последующим прибавлением смещения.</p>
+<p>Доступ указан со стороны СА-02м. Управление выходами WB требует однозначного определения модели, версии ПО и привязки по серийному номеру. Справочные параметры могут участвовать в выборе режима. Не все строки доступны одновременно. Наличие канала в списке не подтверждает проверку его работы на стенде.</p>
+<a href="@@MAIN@@" rel="noopener noreferrer" target="_blank">Основная ветка СА-02м ↗</a>
+<a href="@@MANUAL@@" rel="noopener noreferrer" target="_blank">Порядок обновления ↗</a>
+</details>
+<noscript>Включите JavaScript для поиска или откройте catalog.json в распакованном справочнике.</noscript>
+<section class="layout">
+<nav aria-label="Выбор устройства">
+<div class="top">
+<label><span>Модель или исполнение</span><input type="search" id="models" placeholder="Например, WB-MR6C" autocomplete="off"></label>
+<label id="mobile"><span>Профиль</span><select id="pick"></select></label>
+<div id="count" role="status"></div>
+</div>
+<div id="list"></div>
+</nav>
+<article id="card">
+<div class="head"><div><div id="ident"></div><h2 id="name"></h2></div><a id="download" download>Скачать JSON ↓</a></div>
+<p id="note"></p><p id="hw"></p>
+<div class="tools">
+<label><span>Переменная, название или адрес</span><input id="find" type="search" placeholder="Например, uptime_s или 105" autocomplete="off"></label>
+<label><span>Раздел</span><select id="section"><option value="">Все строки</option><option value="channels">Каналы</option><option value="parameters">Параметры</option></select></label>
+<label><span>Доступ в СА-02м</span><select id="access"><option value="">Все варианты</option><option value="read">Чтение</option><option value="control">Управление</option><option value="reference">Справочно</option></select></label>
+</div>
+<div id="info" role="status"></div>
+<div class="scroll" tabindex="0" aria-label="Карта регистров"><table><thead><tr><th>Переменная</th><th>Адрес</th><th>Формат</th><th>Доступ и условия</th></tr></thead><tbody id="rows"></tbody></table><p id="empty" hidden>Совпадений нет. Измените запрос или фильтры.</p></div>
+</article>
+</section>
+</main>
+<footer>
+<p>@@NOTICE@@</p>
+<p><a href="@@MAIN@@" target="_blank" rel="noopener noreferrer">СА-02м · основная ветка</a> · <a href="https://github.com/wirenboard/wb-mqtt-serial/tree/@@REVISION@@/templates" rel="noopener noreferrer" target="_blank">Сведения о регистрах Wiren Board</a></p>
+<p>Редакция @@VERSION@@ · <code>@@SOURCE@@</code></p>
+</footer>
+<script id="data" type="application/json">@@DATA@@</script>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+const sourceData=el('data').textContent;
+const data=JSON.parse(sourceData);
+const profiles=sourceData.slice(2,-2).split('\n,\n');
+const key=s=>String(s).toLocaleLowerCase('ru').replaceAll('ё','е').replace(/[‐‑–—]/g,'-').trim();
+const fmt=n=>String(n).replace('.',',');
+const bank={holding:'Holding · FC03',input:'Input · FC04',coil:'Coil · FC01',discrete:'Discrete · FC02',virtual:'Виртуальный',command:'Команда'};
+const access={read:'Чтение',control:'Управление',reference:'Справочно'};
+const units={s:'с',m:'м',ms:'мс',A:'А',V:'В',mA:'мА',mV:'мВ',Hz:'Гц',W:'Вт',Wh:'Вт·ч',VA:'В·А',var:'вар',varh:'вар·ч',VAh:'В·А·ч',raw:'ед. шкалы',B:'байт'};
+const num=n=>n.toLocaleString('ru');
+let current,blob;
+function add(parent,tag,text,cls){
+  const node=document.createElement(tag);
+  if(text!=null)node.textContent=text;
+  if(cls)node.className=cls;
+  parent.append(node);
+  return node;
+}
+function table(){
+  const search=key(el('find').value), mode=el('access').value, section=el('section').value;
+  const fragment=document.createDocumentFragment();
+  let found=0;
+  for(const group of ['channels','parameters']){
+    if(section && group!==section)continue;
+    for(const r of current[group]){
+      if(mode && r.access!==mode)continue;
+      if(search && !key([r.title,r.id,r.address,r.bank,r.format,r.unit,r.note,...(r.depends_on||[])].join(' ')).includes(search))continue;
+      found++;
+      const tr=add(fragment,'tr');
+      const title=add(tr,'td',r.title);
+      add(title,'code',r.id);
+      if(group==='parameters')add(title,'small','Параметр');
+      const addr=add(tr,'td',r.address??(r.write_address!=null?'→ '+r.write_address:'—'));
+      add(addr,'small',bank[r.bank]||r.bank);
+      if(r.bit_width)add(addr,'small','Биты '+(r.bit_offset||0)+'…'+((r.bit_offset||0)+r.bit_width-1));
+      const format=add(tr,'td',r.format+(r.words?' × '+r.words:''));
+      if(r.word_order)add(format,'small',r.word_order==='little_endian'?'Младшее первым':'Старшее первым');
+      const scale=[r.scale!=null?'× '+fmt(r.scale):'',r.offset!=null?(r.offset>=0?'+ ':'− ')+fmt(Math.abs(r.offset)):'',units[r.unit]||r.unit].filter(Boolean).join(' ');
+      if(scale)add(format,'small',scale);
+      const note=add(tr,'td');
+      add(note,'span',r.enabled===false && group==='channels' && r.access==='read'?'Опция' : access[r.access],r.access==='control'?'access':'');
+      if(r.note)add(note,'small',r.note);
+      if(r.fw)add(note,'small','ПО от '+r.fw);
+      if(r.min!=null||r.max!=null)add(note,'small',(r.min??'…')+'…'+(r.max??'…'));
+      if(r.depends_on?.length)add(note,'small','Режим зависит от '+r.depends_on.join(', '));
+      if(r.error_value!=null)add(note,'small','Код ошибки '+r.error_value);
+      if(r.unsupported_value!=null)add(note,'small','Нет данных при '+r.unsupported_value);
+    }
+  }
+  el('info').textContent='Каналы · '+num(current.channels.length)+'     /     Параметры · '+num(current.parameters.length)+'     /     Показано · '+num(found);
+  el('rows').replaceChildren(fragment);
+  el('empty').hidden=found>0;
+  document.querySelector('.scroll').scrollTop=0;
+}
+function select(p){
+  current=p;
+  el('pick').value=p.profile;
+  for(const btn of el('list').children)btn.setAttribute('aria-current',String(btn.dataset.id===p.profile));
+  el('name').textContent=p.title;
+  el('ident').textContent=p.family+'  /  '+p.profile;
+  el('note').textContent=p.note;
+  el('hw').textContent=p.hardware?.length?'Идентификаторы · '+p.hardware.map(h=>h.signature+(h.fw?' (от '+h.fw+')':'')).join(', '):'';
+  if(blob) URL.revokeObjectURL(blob);
+  blob=URL.createObjectURL(new Blob([profiles[data.indexOf(p)]+'\n'],{type:'application/json'}));
+  el('download').href=blob;
+  el('download').download=p.profile+'.json';
+  el('find').value=el('section').value=el('access').value='';
+  table();
+}
+function filter(){
+  const q=key(el('models').value);
+  const matched=data.filter(p=>key([p.family,p.profile,p.title,...(p.products||[]),...(p.hardware||[]).map(h=>h.signature)].join(' ')).includes(q));
+  el('list').replaceChildren();
+  el('pick').replaceChildren();
+  el('count').textContent=matched.length?'Найдено '+matched.length+' из '+data.length:'Модель не найдена';
+  el('card').hidden=!matched.length;
+  for(const p of matched){
+    const [title,description]=p.title.split(' · ');
+    const btn=add(el('list'),'button',title);
+    btn.dataset.id=p.profile;
+    add(btn,'span',description||p.note);
+    btn.onclick=()=>select(p);
+    const choice=add(el('pick'),'option',p.title);
+    choice.value=p.profile;
+  }
+  if(matched.length)select(matched.includes(current)?current:matched[0]);
+}
+el('models').oninput=filter;
+el('pick').onchange=()=>select(data.find(p=>p.profile===el('pick').value));
+el('find').oninput=table;
+el('section').onchange=el('access').onchange=table;
+filter();
+</script>
+</html>

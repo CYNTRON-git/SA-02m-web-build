@@ -81,6 +81,13 @@ fi
 # zeros so the JSON value and the MQTT payload stay a number. Fail-closed:
 # VAL never reaches a shell word as attacker text.
 case "$CONTROL" in
+    channel_[1-3]|*_brightness)
+        if ! [[ "$VAL" =~ ^[0-9]{1,3}$ ]] || (( 10#$VAL > 100 )); then
+            echo '{"ok":false,"error":"bad_value"}'
+            exit 0
+        fi
+        VAL=$((10#$VAL))
+        ;;
     ao_*)
         if ! [[ "$VAL" =~ ^[0-9]{1,4}$ ]] || (( 10#$VAL > 1000 )); then
             echo '{"ok":false,"error":"bad_value"}'

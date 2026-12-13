@@ -4901,6 +4901,14 @@ html[data-theme="light"] .homeconnect-verify-link { color: var(--cyan-hover); }
 .mqtt-ch-widget .widget-title {
   margin-bottom: 10px;
 }
+.mqtt-wb-options { padding-block: .5rem; min-width: 0; }
+.mqtt-wb-options summary { cursor: pointer; }
+.mqtt-wb-options input[type="search"] { width: 100%; margin-block: .5rem; }
+.mqtt-wb-list { max-height: 18rem; overflow: auto; }
+.mqtt-wb-list label { display: block; overflow-wrap: anywhere; padding-block: .25rem; }
+.mqtt-wb-list small { display: block; opacity: .8; }
+.mqtt-wb-list input[type="checkbox"] { margin-inline-end: .5rem; }
+#mqtt-add-template { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
 .mqtt-ch-widget-body {
   display: flex;
   flex-direction: column;
@@ -6088,7 +6096,7 @@ html[data-theme="light"] .mqtt-ch-live-ok { color: var(--cyan-hover); }
      the value and the mobile sub land in their own grid rows; desktop bars are
      restored via .dash-kpi (RK3588 parity). */
   .dash-grid > .widget.dash-kpi:not(.dash-wide):not(.dash-eth):not(.dash-span-top4),
-  .dash-grid > .widget:not(.dash-wide):not(.dash-eth):not(.dash-span-top4):not(.dash-kpi) {
+  .dash-grid > .widget:not(.dash-wide):not(.dash-eth):not(.dash-span-top4):not(.dash-kpi):not(.mqtt-ch-widget) {
     aspect-ratio: 1 / 1;
     height: auto;
     max-height: none;

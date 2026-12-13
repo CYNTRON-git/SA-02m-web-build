@@ -1,12 +1,12 @@
 /* SA-02m MQTT tab — v1.0 */
 
-import { AI_SENSOR_LABELS } from './ai-sensors.js?v=1.0.8.3';
+import { AI_SENSOR_LABELS } from './ai-sensors.js?v=1.0.8.7';
 
 // The add-device dialog's Modbus TCP rules and wording (pure, unit-tested).
 import {
   makeTcpDeviceId as tcpDeviceId, typeOptionAllowed, dialogRows, addrMax,
   buildTcpEntry, saveRefusalText, probeResultView,
-} from './mqtt/tcp-dialog.js?v=1.0.8.3&r=spodes1';
+} from './mqtt/tcp-dialog.js?v=1.0.8.7&r=spodes1';
 
 function uiT(s) {
   return window.sa02mI18n ? window.sa02mI18n.t(String(s)) : String(s);
@@ -57,8 +57,19 @@ function mr02mTypeLabelRu(mtCode) {
 /** `host:tcp_port` of a network device. Modbus TCP defaults to 502; a
  *  transparent gateway (`rtu_tcp`) defaults to 4001, the flasher's RTU/TCP port. */
 function deviceEndpointLabel(dev) {
-  const fallback = dev && dev.transport === 'rtu_tcp' ? 4001 : 502;
+  const fallback = dev && dev.transport === 'rtu_tcp' ? 4001 : dev?.template === 'pi02m' ? 9999 : 502;
   return `${(dev && dev.host) || '—'}:${(dev && dev.tcp_port) || fallback}`;
+}
+
+// The template key belongs to saved configurations and MQTT topics.
+// Recognize only the old stock captions. Keep operator labels verbatim.
+const AHU_PLC_NAME = 'ПЛК ПВУ';
+function templateCaption(template, value) {
+  if (template === 'mp02-ahu' &&
+      (!value || value === template || value === AHU_PLC_NAME || /^(?:MP|МП)-02 (?:AHU|ПВУ)$/.test(value))) {
+    return uiT(AHU_PLC_NAME);
+  }
+  return value;
 }
 
 function formatDeviceDisplayName(dev) {
@@ -67,7 +78,9 @@ function formatDeviceDisplayName(dev) {
   const stored = (dev.name && String(dev.name).trim()) ? String(dev.name).trim() : '';
   if (dev.transport === 'tcp' || dev.transport === 'rtu_tcp') {
     if (stored && /\([^)]*addr=\d+/i.test(stored)) return stored;
-    return `${stored || dev.id} (${deviceEndpointLabel(dev)} addr=${addr})`;
+    const caption = dev.type === 'template'
+      ? templateCaption(dev.template, stored === dev.id ? '' : stored) : stored;
+    return `${caption || dev.id} (${deviceEndpointLabel(dev)} addr=${addr})`;
   }
   if (dev.type === 'mr02m') {
     // Count-first product names (6AI6AO / 4DO6DI), matching MR-02m main.h /
@@ -139,7 +152,7 @@ function scanShortName(scanDev, type) {
   if (type === 'dtv') return 'ДТВ-RS-485';
   if (type === 'ce02m3') return 'СЭ-02м-3';
   if (type === 'led') return 'LED';
-  if (type === 'template') return 'MTD262-MB';
+  if (type === 'template') return (scanDev.template && scanDev.type_name) || 'MTD262-MB';
   if (type === 'carel') {
     return scanDev.family === 'uaria' ? 'Carel uAria' : 'Carel c.pCOmini';
   }
@@ -339,50 +352,62 @@ function devicePollCountText(dev) {
   return count == null ? '—' : String(count);
 }
 
-const CE02M3_UNITS = {
-  voltage_a: 'V', voltage_b: 'V', voltage_c: 'V', voltage_ab: 'V', voltage_bc: 'V', voltage_ca: 'V',
-  current_a: 'A', current_b: 'A', current_c: 'A', current_n: 'A',
-  power_a: 'W', power_b: 'W', power_c: 'W', power_total: 'W',
-  reactive_a: 'var', reactive_b: 'var', reactive_c: 'var', reactive_total: 'var',
-  pf_a: '', pf_b: '', pf_c: '', pf_total: '', frequency: 'Hz',
-  // Bridge publishes primary-circuit Wh / varh / VAh, converted from the meter's
-  // counter units (docs/contracts/ce-energy-mqtt.md).
-  energy_active_import: 'Wh', energy_active_export: 'Wh',
-  energy_reactive_import: 'varh', energy_reactive_export: 'varh',
-  energy_apparent: 'VAh',
-};
-
+// Mirror CE02M3Poller._power_controls and _energy_controls. Only phase
+// voltage and active power use the optional phases list in this contract.
 const CE02M3_CHANNELS = [
-  {key:'voltage_a',   label:'Ua', group:'voltages'},
-  {key:'voltage_b',   label:'Ub', group:'voltages'},
-  {key:'voltage_c',   label:'Uc', group:'voltages'},
-  // Line voltages have their own bridge switch (channels_enabled.line_voltages,
-  // bridge_dtv_ce.py) — under `voltages` an unticked Uab stopped Ua/Ub/Uc.
-  {key:'voltage_ab',  label:'Uab',group:'voltages', en:'line_voltages'},
-  {key:'voltage_bc',  label:'Ubc',group:'voltages', en:'line_voltages'},
-  {key:'voltage_ca',  label:'Uca',group:'voltages', en:'line_voltages'},
-  {key:'current_a',   label:'Ia', group:'currents'},
-  {key:'current_b',   label:'Ib', group:'currents'},
-  {key:'current_c',   label:'Ic', group:'currents'},
-  {key:'current_n',   label:'In', group:'currents'},
-  {key:'power_a',     label:'Pa', group:'power'},
-  {key:'power_b',     label:'Pb', group:'power'},
-  {key:'power_c',     label:'Pc', group:'power'},
-  {key:'power_total', label:'P сумм.', group:'power'},
-  {key:'reactive_a',  label:'Qa', group:'reactive'},
-  {key:'reactive_b',  label:'Qb', group:'reactive'},
-  {key:'reactive_c',  label:'Qc', group:'reactive'},
-  {key:'reactive_total',label:'Q сумм.', group:'reactive'},
-  {key:'pf_a',        label:'cosφ A', group:'pf'},
-  {key:'pf_b',        label:'cosφ B', group:'pf'},
-  {key:'pf_c',        label:'cosφ C', group:'pf'},
-  {key:'pf_total',    label:'cosφ сумм.', group:'pf'},
-  {key:'frequency',   label:'Частота', group:'pf'},
-  {key:'energy_active_import',  label:'Энергия акт. импорт', group:'energy'},
-  {key:'energy_active_export',  label:'Энергия акт. экспорт',group:'energy'},
-  {key:'energy_reactive_import',label:'Энергия реакт. импорт',group:'energy'},
-  {key:'energy_apparent',       label:'Полная энергия',      group:'energy'},
+  {key:'voltage_a', label:'Ua', group:'voltages', unit:'V', phase:'A'},
+  {key:'voltage_b', label:'Ub', group:'voltages', unit:'V', phase:'B'},
+  {key:'voltage_c', label:'Uc', group:'voltages', unit:'V', phase:'C'},
+  {key:'voltage_ab', label:'Uab', group:'voltages', unit:'V', en:'line_voltages'},
+  {key:'voltage_bc', label:'Ubc', group:'voltages', unit:'V', en:'line_voltages'},
+  {key:'voltage_ca', label:'Uca', group:'voltages', unit:'V', en:'line_voltages'},
+  {key:'current_a', label:'Ia', group:'currents', unit:'A'},
+  {key:'current_b', label:'Ib', group:'currents', unit:'A'},
+  {key:'current_c', label:'Ic', group:'currents', unit:'A'},
+  {key:'current_n', label:'In', group:'currents', unit:'A'},
+  {key:'power_a', label:'Pa', group:'power_active', unit:'W', phase:'A'},
+  {key:'power_b', label:'Pb', group:'power_active', unit:'W', phase:'B'},
+  {key:'power_c', label:'Pc', group:'power_active', unit:'W', phase:'C'},
+  {key:'power_total', label:'P суммарная', group:'power_active', unit:'W'},
+  {key:'reactive_a', label:'Qa', group:'power_reactive', unit:'var'},
+  {key:'reactive_b', label:'Qb', group:'power_reactive', unit:'var'},
+  {key:'reactive_c', label:'Qc', group:'power_reactive', unit:'var'},
+  {key:'reactive_total', label:'Q суммарная', group:'power_reactive', unit:'var'},
+  {key:'apparent_a', label:'Sa', group:'power_apparent', unit:'VA'},
+  {key:'apparent_b', label:'Sb', group:'power_apparent', unit:'VA'},
+  {key:'apparent_c', label:'Sc', group:'power_apparent', unit:'VA'},
+  {key:'apparent_total', label:'S суммарная', group:'power_apparent', unit:'VA'},
+  {key:'pf_a', label:'cosφ A', group:'power_factor'},
+  {key:'pf_b', label:'cosφ B', group:'power_factor'},
+  {key:'pf_c', label:'cosφ C', group:'power_factor'},
+  {key:'pf_total', label:'cosφ суммарный', group:'power_factor'},
+  {key:'frequency', label:'Частота', group:'power_factor', unit:'Hz', en:'frequency'},
+  {key:'asic_temp', label:'Температура ASIC', group:'power_factor', unit:'°C', fixed:true},
+  {key:'energy_active_import', label:'Энергия акт. импорт', group:'energy', unit:'Wh'},
+  {key:'energy_active_export', label:'Энергия акт. экспорт', group:'energy', unit:'Wh'},
+  {key:'energy_reactive_import', label:'Энергия реакт. импорт', group:'energy', unit:'varh'},
+  {key:'energy_reactive_export', label:'Энергия реакт. экспорт', group:'energy', unit:'varh'},
+  {key:'energy_apparent', label:'Полная энергия', group:'energy', unit:'VAh'},
+  {key:'energy_active_import_a', label:'Импорт фазы A', group:'energy', unit:'Wh', perPhase:true},
+  {key:'energy_active_import_b', label:'Импорт фазы B', group:'energy', unit:'Wh', perPhase:true},
+  {key:'energy_active_import_c', label:'Импорт фазы C', group:'energy', unit:'Wh', perPhase:true},
 ];
+
+function ceChannelAvailable(dev, ch) {
+  const en = dev.channels_enabled || {};
+  if (ch.phase && Array.isArray(dev.phases) && !dev.phases.includes(ch.phase)) return false;
+  if (ch.en === 'line_voltages') return en.voltages !== false;
+  if (ch.perPhase) return en.energy !== false;
+  return true;
+}
+
+function ceChannelEnabled(dev, ch) {
+  if (!ceChannelAvailable(dev, ch)) return false;
+  if (ch.fixed) return true;
+  if (ch.perPhase) return Boolean(dev.publish_per_phase_energy);
+  const flag = (dev.channels_enabled || {})[ch.en || ch.group];
+  return flag === undefined ? ch.group !== 'power_apparent' : Boolean(flag);
+}
 
 // ── State ─────────────────────────────────────────────────────────────────────
 let _config = {mqtt:{broker:'127.0.0.1',port:1883,qos:1,retain:true}, devices:[]};
@@ -442,6 +467,8 @@ function pruneDeviceListSelection() {
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
+    // Presence alone enables checked, hidden and disabled in HTML.
+    if (v == null) continue;
     if (k === 'class') el.className = v;
     else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else el.setAttribute(k, v);
@@ -466,7 +493,9 @@ function showToast(msg, type = 'ok') {
 function templateIdPrefix() {
   const tEl = document.getElementById('mqtt-add-template');
   const tName = (tEl && tEl.value) ? String(tEl.value) : '';
-  return tName.replace(/[^A-Za-z0-9._-]/g, '') || 'tmpl';
+  const slot = (_templateCatalog || []).find(item => item.name === tName)?.wb_slot_stride
+    ? '-s' + (document.getElementById('mqtt-add-slot')?.value || '1') : '';
+  return (tName.replace(/[^A-Za-z0-9._-]/g, '') || 'tmpl') + slot;
 }
 
 function makeRtuTcpDeviceId(type, host, tcp, addr, templateStem) {
@@ -801,6 +830,7 @@ function liveUnitFor(devId, controlName, fallback) {
   if (/^ao_\d+$/.test(controlName) && mrAoIsDimmer(devId)) return '%';
   const ai = /^ai_(\d+)$/.exec(controlName);
   if (ai) {
+    if (_liveUnits[devId]?.[controlName] === 'raw') return uiT('ед. шкалы');
     const observed = _liveSensorTypes[devId]?.[controlName];
     if (observed != null && observed !== '') return aiUnitsForCode(Number(observed));
     return formatUnitLabel(_liveUnits[devId]?.[controlName] || '');
@@ -926,6 +956,11 @@ function updateLiveCell(devId, controlName, cell) {
     el.textContent = formatLiveDisplay(controlName, rec, devId);
     el.className = 'mqtt-ch-live' + (rec && rec.isError ? ' mqtt-ch-live-err' : rec ? ' mqtt-ch-live-ok' : '');
   }
+  const conditional = el.closest?.('[data-wb-conditional]');
+  if (conditional) {
+    const output = conditional.querySelector('.mqtt-ao-input');
+    if (output) output.disabled = !rec || rec.isError || rec.value === '';
+  }
   const unitEl = el.parentElement.querySelector('[data-unit]');
   if (unitEl) {
     const u = liveUnitFor(devId, controlName, unitEl.getAttribute('data-unit-default') || '');
@@ -944,6 +979,7 @@ function refreshLiveCellsForDevice(devId) {
     if (!key || key.indexOf(':') < 1) return;
     updateLiveCell(devId, key.slice(prefix.length), el);
   });
+  body.querySelector('details[data-mr-counters][open]')?.dispatchEvent(new Event('mr-refresh'));
   refreshDoTogglesForDevice(devId);
   refreshAoInputsForDevice(devId);
 }
@@ -1362,7 +1398,7 @@ function refreshAiTypeSelects(dev) {
     if (aiTypeIsEditBlocked(dev.id, i, sel)) continue;
     sel.value = String(effType);
     const nMirror = mr02mAiNMirrorActive(dev, i, channels, mtCode);
-    sel.disabled = !!nMirror;
+    sel.disabled = !!nMirror || !mr02mPhysicalChannelEnabled(channels, 'ai', i);
     sel.title = nMirror
       ? 'Тип наследуется с P-канала (ТХА / 3-проводный RTD)'
       : '';
@@ -1372,7 +1408,7 @@ function refreshAiTypeSelects(dev) {
       const u = liveUnitFor(dev.id, ctrl, '');
       unitEl.setAttribute('data-unit-default', u);
       unitEl.textContent = u;
-      unitEl.hidden = !u ? '' : undefined;
+      unitEl.hidden = !u;
     }
   }
 }
@@ -1392,6 +1428,12 @@ async function prefetchDeviceLive(devId) {
   for (const [ctrl, val] of Object.entries(data.controls || {})) {
     if (ctrl === 'uptime_s') setLiveUptimeAnchor(devId, val);
     setLiveValue(devId, ctrl, val, false, {skipDom: true});
+  }
+  // A switch or disabled sensor clears its old unit from the bridge cache.
+  if (data.sensor_types && data.units && _liveUnits[devId]) {
+    for (const key of Object.keys(data.sensor_types)) {
+      if (!Object.prototype.hasOwnProperty.call(data.units, key)) delete _liveUnits[devId][key];
+    }
   }
   for (const [ctrl, u] of Object.entries(data.units || {})) {
     if (!_liveUnits[devId]) _liveUnits[devId] = Object.create(null);
@@ -1917,8 +1959,7 @@ async function loadConfig() {
     // template I/O counts; it must not hold the table or the accordion.
     paintMqttDevices();
     if (seq !== _mqttTabSeq) return;
-    const needsCatalog = (_config.devices || []).some(d => d && d.type === 'template')
-      && !Array.isArray(_templateCatalog);
+    const needsCatalog = (_config.devices || []).some(d => d && d.type === 'template');
     if (needsCatalog) {
       void fetchTemplateCatalog(false).then(() => {
         if (seq !== _mqttTabSeq) return;
@@ -2061,8 +2102,9 @@ function templateChannelList(dev) {
   const cat = (_templateCatalog || []).find(t => t && t.name === name);
   const ch = cat && Array.isArray(cat.channels) ? cat.channels : [];
   if (!ch.length) return [];
+  const extra = new Set(Array.isArray(dev.wb_extra) ? dev.wb_extra : []);
   const idBytes = new TextEncoder().encode(String(dev.id)).length;
-  return ch.filter(c => c && typeof c.name === 'string' && c.name &&
+  return ch.filter(c => c && (!c.optional || extra.has(c.name)) && typeof c.name === 'string' && c.name &&
     (c.max_device_id_bytes == null || idBytes <= c.max_device_id_bytes));
 }
 
@@ -2081,19 +2123,7 @@ function countChannelsEnabled(dev) {
   }
   if (dev.type === 'dtv') return !_dtvCaps || dtvAutomatic(dev) ? null
     : dtvSelectedSensors(dev).length + _dtvCaps.always_polled_keys.length;
-  if (dev.type === 'ce02m3') {
-    const en = dev.channels_enabled || {};
-    let n = 0;
-    if (en.voltages !== false) n += 3;
-    if (en.line_voltages !== false) n += 3;
-    if (en.currents !== false) n += 4;
-    if (en.power_active !== false) n += 4;
-    if (en.power_reactive !== false) n += 4;
-    if (en.power_factor !== false) n += 4;
-    if (en.frequency !== false) n += 1;
-    if (en.energy !== false) n += 4;
-    return n;
-  }
+  if (dev.type === 'ce02m3') return CE02M3_CHANNELS.filter(ch => ceChannelEnabled(dev, ch)).length;
   return 0;
 }
 
@@ -2258,13 +2288,82 @@ function buildCarelChannels(dev, container) {
   row.appendChild(pack.widget);
 }
 
+function wbRegisterLabel(ch, dev, cat) {
+  const address = ch.address == null ? '' : String(ch.address + (Number(dev.wb_slot || 1) - 1) * (cat.wb_slot_stride || 0));
+  return [address && (ch.reg_type + ' ' + address), ch.format, ch.units, ch.fw && ('FW ≥ ' + ch.fw),
+    ch.condition].filter(Boolean).join(' · ');
+}
+
+function wbOptions(dev, cat, body) {
+  const extra = new Set(Array.isArray(dev.wb_extra) ? dev.wb_extra : []);
+  const fields = cat.parameters || [];
+  const optional = cat.channels.filter(c => c.optional);
+  if (!optional.length && !fields.length) return;
+  const desc = h('details', {'class': 'mqtt-wb-options'}, h('summary', {},
+    uiT('Дополнительные каналы и параметры') + ' (' + optional.length + ' / ' + fields.length + ')'));
+  desc.addEventListener('toggle', () => {
+    if (!desc.open || desc.querySelector('input')) return;
+    const search = h('input', {type:'search', placeholder:uiT('Поиск по названию или регистру')});
+    const list = h('div', {'class':'mqtt-wb-list'});
+    desc.append(search, list);
+    function render() {
+      list.replaceChildren();
+      const q = search.value.trim().toLowerCase();
+      for (const ch of [...optional, ...fields]) {
+        const label = ch.title + ' · ' + (ch.name || ch.id);
+        const info = wbRegisterLabel(ch, dev, cat);
+        if (q && !(label + ' ' + info).toLowerCase().includes(q)) continue;
+        const line = h('label', {}, label, h('small', {}, info));
+        if (ch.optional) {
+          const input = h('input', {type:'checkbox', onchange: () => {
+            if (input.checked) extra.add(ch.name); else extra.delete(ch.name);
+            dev.wb_extra = [...extra];
+            markUnsaved();
+            renderDeviceList();
+          }});
+          input.checked = extra.has(ch.name);
+          line.prepend(input);
+        } else if (ch.virtual && Array.isArray(ch.enum)) {
+          const select = h('select', {'aria-label': ch.title}, h('option', {value:''}, '—'));
+          for (const v of ch.enum) select.appendChild(h('option', {value:v}, String(v)));
+          select.value = String(dev.wb_virtual?.[ch.id] ?? '');
+          select.onchange = () => {
+            dev.wb_virtual = {...dev.wb_virtual};
+            if (select.value) dev.wb_virtual[ch.id] = Number(select.value);
+            else delete dev.wb_virtual[ch.id];
+            markUnsaved();
+          };
+          line.append(select);
+        }
+        list.appendChild(line);
+      }
+    }
+    search.oninput = render;
+    render();
+  });
+  desc.addEventListener('toggle', () => {
+    if (!desc.open && desc.querySelector('input')) refreshTemplateBodiesAfterCatalog();
+  });
+  body.appendChild(desc);
+}
+
 function buildTemplateChannels(dev, container) {
   const channels = templateChannelList(dev);
   const row = mqttChannelWidgetsRow();
   container.appendChild(row);
   const cat = (_templateCatalog || []).find(t => t && t.name === String(dev.template || ''));
-  const pack = buildChannelWidget((cat && cat.title) || uiT('Каналы шаблона'));
+  const pack = buildChannelWidget(templateCaption(dev.template, cat && cat.title) || uiT('Каналы шаблона'));
   row.appendChild(pack.widget);
+  if (cat && cat.lazy) {
+    pack.body.appendChild(h('div', {'class':'muted'}, uiT('Загрузка каналов…')));
+    void loadTemplateDetails(cat).then(ok => {
+      if (ok) refreshTemplateBodiesAfterCatalog();
+      else pack.body.replaceChildren(h('button', {type:'button', 'class':'btn btn-sm',
+        onclick: refreshTemplateBodiesAfterCatalog}, uiT('Повторить')));
+    });
+    return;
+  }
+  if (cat && cat.wb) wbOptions(dev, cat, pack.body);
   const localRtu = !dev.transport || dev.transport === 'rtu';
   // mqtt_set.cgi permits writes only to a flat ASCII device ID (up to 64 characters).
   const canWriteDevice = /^[a-zA-Z0-9._-]{1,64}$/.test(String(dev.id));
@@ -2304,6 +2403,12 @@ function buildTemplateChannels(dev, container) {
       h('span', {'class': 'topic-preview mono', 'title': topic}, name),
       liveSpan(dev.id, name, ch.units || ''),
     );
+    if (cat && cat.wb) {
+      const info = wbRegisterLabel(ch, dev, cat);
+      line.title = info;
+      line.querySelector('input').title = (ch.title || name) + ' · ' + info;
+      if (ch.condition || ch.fw) line.setAttribute('data-wb-conditional', '');
+    }
     if (canSelectEvents) {
       const label = uiT('Fast Modbus');
       const input = h('input', {type: 'checkbox', 'aria-label': label + ' — ' + name,
@@ -2320,15 +2425,19 @@ function buildTemplateChannels(dev, container) {
         && dev.fmb_event_channels.includes(name);
       line.appendChild(h('label', {'class': 'mqtt-ch-toggle'}, input, label));
     }
-    if (canWriteDevice && ch.web_write === true) {
+    if (canWriteDevice && ch.web_write === true && (!cat.wb || (dev.wb_serial && dev.transport !== 'tcp'))) {
       line.appendChild(h('input', {
         'type': 'number',
         'class': 'mqtt-ao-input',
-        'step': 'any',
+        'step': cat.wb ? '1' : 'any',
+        'disabled': cat.wb && (ch.condition || ch.fw) ? '' : null,
+        'min': cat.wb ? (ch.min ?? 0) : null,
+        'max': cat.wb ? (ch.max ?? 1) : null,
         'title': uiT('Записать (Enter)'),
         'onkeydown': e => {
           if (e.key !== 'Enter') return;
           e.preventDefault();
+          if (!e.target.checkValidity()) { e.target.reportValidity(); return; }
           writeTemplateControl(dev, name, e.target.value);
           if (e.target && typeof e.target.blur === 'function') e.target.blur();
         },
@@ -2548,6 +2657,8 @@ function appendMr02mAiGroup(dev, channels, mtCode, count) {
         applyAiSensorType(dev, i, code);
       }});
     const nMirror = mr02mAiNMirrorActive(dev, i, channels, mtCode);
+    sel.disabled = chCfg.enabled === false;
+    row.querySelector('.mqtt-ch-toggle input').addEventListener('change', () => refreshAiTypeSelects(dev));
     if (nMirror) {
       sel.disabled = true;
       sel.title = 'Тип наследуется с P-канала (ТХА / 3-проводный RTD)';
@@ -2574,6 +2685,45 @@ function ensureMr02mChannels(dev) {
   for (let i = 1; i <= mt.ai; i++) getOrCreateChannel(channels, 'ai', i);
 }
 
+function buildMrCounters(dev, mt) {
+  const rows = h('div', {'class': 'mqtt-ch-widget-body'});
+  const group = h('details', {'class': 'widget mqtt-ch-widget', 'data-mr-counters': ''},
+    h('summary', {}, uiT('Счётчики выходов и сигналы входов')), rows);
+  const labels = {count: 'включения', freq: 'частота', short: 'короткие нажатия',
+    long: 'длинные нажатия', double: 'двойные нажатия', shortlong: 'короткое и длинное нажатия'};
+  function refresh() {
+    if (!group.open) return;
+    const keys = [];
+    for (const kind of ['do', 'di']) {
+      for (let i = 1; i <= mt[kind]; i++) {
+        if (!mr02mPhysicalChannelEnabled(dev.channels, kind, i)) continue;
+        const suffixes = kind === 'do' ? ['count'] : ['freq', 'short', 'long', 'double', 'shortlong'];
+        for (const suffix of suffixes) {
+          const key = `${kind}_${i}_${suffix}`;
+          const rec = _liveByDevice[dev.id]?.[key];
+          if (rec && rec.value !== '') keys.push(key);
+        }
+      }
+    }
+    // Live values update in place. Rebuild only on first open or a mode change.
+    const signature = keys.join(',');
+    if (rows.dataset.keys === signature) return;
+    rows.dataset.keys = signature;
+    rows.replaceChildren();
+    if (!keys.length) rows.appendChild(h('p', {'class': 'field-hint'}, uiT('Нет показаний')));
+    for (const key of keys) {
+      const [kind, i, suffix] = key.split('_');
+      rows.appendChild(h('div', {'class': 'mqtt-ch-row'},
+        h('span', {'class': 'mqtt-ch-name'}, `${kind.toUpperCase()}${i} · ${uiT(labels[suffix])}`),
+        h('span', {'class': 'topic-preview mono', title: topicPath(dev.id, key)}, key),
+        liveSpan(dev.id, key, suffix === 'freq' ? 'Hz' : '')));
+    }
+  }
+  group.addEventListener('toggle', refresh);
+  group.addEventListener('mr-refresh', refresh);
+  return group;
+}
+
 function buildMR02mChannels(dev, container) {
   ensureMr02mChannels(dev);
   const channels = dev.channels || {};
@@ -2588,6 +2738,7 @@ function buildMR02mChannels(dev, container) {
   if (mt.di > 0) row.appendChild(appendMr02mDiGroup(dev, channels, mt.di));
   if (mt.ai > 0) row.appendChild(appendMr02mAiGroup(dev, channels, mtCode, mt.ai));
   if (mt.ao > 0) row.appendChild(appendMr02mAoGroup(dev, channels, mt.ao));
+  if (mt.do || mt.di) row.appendChild(buildMrCounters(dev, mt));
 }
 
 function buildDTVChannels(dev, container) {
@@ -2656,12 +2807,9 @@ function buildDTVChannels(dev, container) {
 }
 
 function buildCE02M3Channels(dev, container) {
-  if (!dev.channels_enabled) dev.channels_enabled = {};
-  const en = dev.channels_enabled;
-
   const row = mqttChannelWidgetsRow();
   container.appendChild(row);
-  row.appendChild(buildSysChannelGroup(dev, 'Системные', CE02M3_SYS_VARS));
+  row.appendChild(buildSysChannelGroup(dev, uiT('Системные'), CE02M3_SYS_VARS, true));
 
   const ctPack = buildChannelWidget('Параметры CT');
   // Keep label + value on one row (widget .mqtt-form-row defaults to column).
@@ -2682,9 +2830,10 @@ function buildCE02M3Channels(dev, container) {
   const groupMeta = {
     voltages: 'Напряжения (В)',
     currents: 'Токи (А)',
-    power: 'Активная мощность (Вт)',
-    reactive: 'Реактивная мощность (вар)',
-    pf: 'Cos φ / Частота',
+    power_active: 'Активная мощность (Вт)',
+    power_reactive: 'Реактивная мощность (вар)',
+    power_apparent: 'Полная мощность (ВА)',
+    power_factor: 'Cos φ / Частота',
     energy: 'Счётчики энергии',
   };
 
@@ -2703,38 +2852,43 @@ function buildCE02M3Channels(dev, container) {
 
   const groups = {};
   for (const [gk, gl] of Object.entries(groupMeta)) {
-    const pack = buildChannelWidget(gl);
+    const pack = buildChannelWidget(uiT(gl));
     groups[gk] = pack.body;
     row.appendChild(pack.widget);
   }
 
-  for (const ch of CE02M3_CHANNELS) {
-    const gk = ch.group;
-    const topic = topicPath(dev.id, ch.key);
-    // Map channel to channels_enabled key
-    const enKey = ch.en ? ch.en
-      : gk === 'voltages' ? 'voltages'
-      : gk === 'currents' ? 'currents'
-      : gk === 'power' ? 'power_active'
-      : gk === 'reactive' ? 'power_reactive'
-      : gk === 'pf' && ch.key === 'frequency' ? 'frequency'
-      : gk === 'pf' ? 'power_factor'
-      : gk === 'energy' ? 'energy' : null;
-
-    const enabled = enKey ? (en[enKey] !== false) : true;
-    const row = h('div', {'class':'mqtt-ch-row'},
-      h('label', {'class':'mqtt-ch-toggle'},
-        h('input', {'type':'checkbox', checked: enabled ? '' : undefined,
-          'onchange': e => {
-            if (enKey) { en[enKey] = e.target.checked; onPollConfigChanged(dev.id); }
-          }}),
-        h('span', {'class':'mqtt-ch-name'}, ch.label)
-      ),
-      h('span', {'class':'topic-preview', 'title': topic}, topic),
-      liveSpan(dev.id, ch.key, CE02M3_UNITS[ch.key] || ''),
-    );
-    groups[gk].appendChild(row);
+  // One switch in YAML can affect multiple rows and invalidate another
+  // group. Reconcile the checkbox properties without rebuilding the form.
+  const toggles = new Map();
+  function syncToggles() {
+    for (const [ch, input] of toggles) {
+      input.checked = ceChannelEnabled(dev, ch);
+      input.disabled = Boolean(ch.fixed) || !ceChannelAvailable(dev, ch);
+    }
   }
+  for (const ch of CE02M3_CHANNELS) {
+    const topic = topicPath(dev.id, ch.key);
+    const input = h('input', {type:'checkbox', 'data-ce-channel':ch.key, 'aria-label':uiT(ch.label),
+      onchange: e => {
+        if (ch.fixed || !ceChannelAvailable(dev, ch)) return;
+        if (ch.perPhase) {
+          dev.publish_per_phase_energy = e.target.checked;
+        } else {
+          if (!dev.channels_enabled) dev.channels_enabled = {};
+          dev.channels_enabled[ch.en || ch.group] = e.target.checked;
+        }
+        syncToggles();
+        onPollConfigChanged(dev.id);
+      },
+    });
+    toggles.set(ch, input);
+    groups[ch.group].appendChild(h('div', {'class':'mqtt-ch-row'},
+      h('label', {'class':'mqtt-ch-toggle'}, input, h('span', {'class':'mqtt-ch-name'}, uiT(ch.label))),
+      h('span', {'class':'topic-preview', 'title':topic}, topic),
+      liveSpan(dev.id, ch.key, ch.unit || ''),
+    ));
+  }
+  syncToggles();
 }
 
 function buildChannelRow(chCfg, topicHint, kind, idx, dev, controlName, unit, opts) {
@@ -2957,7 +3111,8 @@ function refreshScanAddAll() {
     const sel = tr && tr.querySelector('select');
     return !!(sel && sel.value);
   };
-  const newCount = view.devices.filter((d, i) => !already(d) && typed(i)).length;
+  const blocked = (d) => view.blocked.has(Number(d.addr));
+  const newCount = view.devices.filter((d, i) => !blocked(d) && !already(d) && typed(i)).length;
   if (newCount <= 0) {
     if (view.addAllBtn) view.addAllBtn.remove();
     view.addAllBtn = null;
@@ -2969,7 +3124,7 @@ function refreshScanAddAll() {
     addAllBtn.onclick = () => {
       const rows = view.tbody.querySelectorAll('tr');
       view.devices.forEach((d, i) => {
-        if (already(d)) return;
+        if (blocked(d) || already(d)) return;
         const tr = rows[i];
         if (!tr) return;
         const sel = tr.querySelector('select');
@@ -3004,23 +3159,49 @@ function beginScanResults(target) {
   table.appendChild(tbody);
   el.appendChild(table);
   _scanView = {
-    el, tbody, target, seen: new Set(), devices: [], addAllBtn: null,
+    el, tbody, target, seen: new Set(), blocked: new Set(), devices: [], addAllBtn: null,
   };
   return _scanView;
+}
+
+function scanSerialHex(serial) {
+  if (!Number.isInteger(serial) || serial < 0 || serial > 0xffffffff) return '';
+  return '0x' + serial.toString(16).toUpperCase().padStart(8, '0');
+}
+
+function showScanAddressConflicts(conflicts) {
+  const view = _scanView;
+  if (!view || !Array.isArray(conflicts)) return;
+  const lines = [];
+  for (const item of conflicts) {
+    if (!item || !Number.isInteger(item.addr) || item.addr < 1 || item.addr > 247
+        || !Array.isArray(item.serials)) continue;
+    const serials = [...new Set(item.serials.filter(
+      (sn) => Number.isInteger(sn) && sn >= 0 && sn <= 0xffffffff))];
+    if (serials.length < 2) continue;
+    view.blocked.add(item.addr);
+    lines.push(h('li', {}, String(item.addr) + ': '
+      + serials.map(scanSerialHex).join(', ')));
+  }
+  if (!lines.length) return;
+  view.el.appendChild(h('div', {'role': 'alert'},
+    h('p', {}, uiT('Конфликт адресов Modbus. Эти адреса не опрашиваются и не добавляются.')),
+    h('ul', {}, ...lines)));
 }
 
 function appendScanDevice(dev) {
   const view = _scanView;
   if (!view || !dev) return;
   const addr = Number(dev.addr);
-  if (!Number.isInteger(addr) || view.seen.has(addr)) return;
+  if (!Number.isInteger(addr) || view.seen.has(addr) || view.blocked.has(addr)) return;
   view.seen.add(addr);
   view.devices.push(dev);
   const target = view.target;
   const gateway = target.via === 'gateway';
   const port = target.port;
   const baud = target.baud;
-  const typeOptions = scanTypeOptions(gateway);
+  if (dev.identity_error) view.blocked.add(addr);
+  const typeOptions = dev.identity_error ? [] : scanTypeOptions(gateway);
   const devType = scanPreselectType(dev, typeOptions);
   const typeSelect = h('select', {'class': 'mqtt-select-small'});
   if (!devType) {
@@ -3029,7 +3210,7 @@ function appendScanDevice(dev) {
     typeSelect.appendChild(ph);
   }
   for (const [val, lbl] of typeOptions) {
-    const opt = h('option', {value: val}, lbl);
+    const opt = h('option', {value: val}, val === 'template' && dev.type === 'template' ? (dev.type_name || lbl) : lbl);
     if (val === devType) opt.selected = true;
     typeSelect.appendChild(opt);
   }
@@ -3059,16 +3240,20 @@ function appendScanDevice(dev) {
         addBtn = h('button', {'class': 'btn btn-primary btn-sm'}, uiT('+ Добавить'));
         addBtn.disabled = !typeSelect.value;
         addBtn.onclick = () => {
-          if (!typeSelect.value) return;
+          if (!typeSelect.value || view.blocked.has(addr)) return;
           addDeviceFromScan(dev, typeSelect.value, nameInput.value, port, baud, gateway ? target : null);
           addBtn.replaceWith(scanListedCheck());
           refreshScanAddAll();
         };
         return addBtn;
       })());
+  const sn = dev.identity_error ? null : (dev.fast_serial ?? dev.register_serial);
+  const wireSn = scanSerialHex(sn);
   view.tbody.appendChild(h('tr', {},
     h('td', {'class': 'mono'}, String(dev.addr)),
-    h('td', {'class': 'mqtt-scan-sig'}, scanTypeHint(dev)),
+    h('td', {'class': 'mqtt-scan-sig'}, scanTypeHint(dev)
+      + (wireSn ? ' · SN ' + wireSn + ' (' + sn + ')' : '')
+      + (dev.identity_error ? ' · ' + uiT('Идентификация не подтверждена') : '')),
     h('td', {}, typeSelect),
     h('td', {}, nameInput),
     actionCell
@@ -3145,12 +3330,13 @@ async function postScanPhase(body, signal, onDevice, onProgress) {
     buf += dec.decode();
     if (buf.trim()) apply(buf, acc);
   }
-  if (!acc.saw) return {error: {ok: false, error: 'invalid_response'}};
+  if (!acc.done && !acc.error) return {error: {ok: false, error: 'invalid_response'}};
   return {error: acc.error, done: acc.done};
 }
 
 async function runScan() {
   const viaEl = document.getElementById('mqtt-scan-via');
+  const fastProfile = document.getElementById('mqtt-scan-fast-profile')?.value === 'legacy' ? 'legacy' : 'modern';
   const portEl  = document.getElementById('mqtt-scan-port');
   const baudEl  = document.getElementById('mqtt-scan-baud');
   const rangeEl = document.getElementById('mqtt-scan-range');
@@ -3208,18 +3394,35 @@ async function runScan() {
   const finishBar = () => { if (alive()) setScanProgress(100, true); };
 
   try {
+    // Address-conflict information is terminal. Do not make a fast row
+    // actionable until that information has been applied.
+    const fastDevices = new Map();
     const fast = await postScanPhase(
-      Object.assign({}, base, {phase: 'fast'}), ac.signal, onDevice, onProgress);
+      Object.assign({}, base, {phase: 'fast', fast_profile: fastProfile}), ac.signal,
+      (dev) => { if (dev) fastDevices.set(Number(dev.addr), dev); }, onProgress);
     if (!alive()) return;
     if (fast.error) {
       showError(fast.error);
       finishBar();
       return;
     }
+    const fastReport = fast.done && fast.done.fast_scan;
+    const fastStatus = fastReport && fastReport.status;
+    showScanAddressConflicts(fastReport && fastReport.address_conflicts);
+    if ((fast.done && fast.done.cancelled) || fastStatus === 'cancelled') {
+      setScanStatus(uiT('Сканирование отменено'), false);
+      return;
+    }
+    fastDevices.forEach(onDevice);
+    const fastWarning = fastStatus === 'timeout'
+      ? uiT('Быстрый поиск: нет ответа.')
+      : fastStatus === 'partial' ? uiT('Быстрый поиск завершён не полностью.') : '';
+    const finishStatus = (message) => setScanStatus(
+      fastWarning ? message + ' ' + fastWarning : message, false);
     setScanProgress(SCAN_FAST_PCT, true);
     _scanStdProgress = true;
     setScanStatus(uiT('Обычный опрос…'), true);
-    const known = _scanView ? Array.from(_scanView.seen) : [];
+    const known = _scanView ? [...new Set([..._scanView.seen, ..._scanView.blocked])] : [];
     const windows = scanAddrWindows(range);
     for (let wi = 0; wi < windows.length; wi++) {
       const win = windows[wi];
@@ -3238,6 +3441,10 @@ async function runScan() {
         finishBar();
         return;
       }
+      if (std.done && std.done.cancelled) {
+        setScanStatus(uiT('Сканирование отменено'), false);
+        return;
+      }
       if (_scanView) {
         _scanView.seen.forEach((addr) => {
           if (known.indexOf(addr) < 0) known.push(addr);
@@ -3250,18 +3457,21 @@ async function runScan() {
     finishBar();
     const n = _scanView ? _scanView.devices.length : 0;
     if (n === 0) {
-      setScanStatus(via === 'gateway'
+      if (_scanView && _scanView.blocked.size > 0) {
+        finishStatus(uiT('Нет устройств с уникальными адресами для добавления.'));
+        return;
+      }
+      finishStatus(via === 'gateway'
         ? uiT('Устройства не найдены. Проверьте IP шлюза, TCP-порт и линию RS-485.')
-        : 'Устройства не найдены. Проверьте порт, скорость и подключение.', false);
+        : 'Устройства не найдены. Проверьте порт, скорость и подключение.');
       return;
     }
     if (via === 'gateway') {
-      setScanStatus(
-        uiT('Найдено устройств через шлюз') + ': ' + n + ' (' + host + ':' + tcp + ')',
-        false);
+      finishStatus(
+        uiT('Найдено устройств через шлюз') + ': ' + n + ' (' + host + ':' + tcp + ')');
       return;
     }
-    setScanStatus('Найдено: ' + n + '. Проверьте имя и добавьте нужные.', false);
+    finishStatus('Найдено: ' + n + '. Проверьте имя и добавьте нужные.');
   } catch (e) {
     if (!alive() || (e && e.name === 'AbortError')) return;
     showError({error: String(e)});
@@ -3319,6 +3529,10 @@ function addGatewayDeviceFromScan(scanDev, type, name, gateway) {
     dev.poll_text_s = 30;
   } else if (type === 'template') {
     dev.template = scanDev.template || 'mtdx62-mb';
+    if (scanDev.wb_serial) {
+      dev.wb_serial = scanDev.wb_serial;
+      dev.fast_modbus = false;
+    }
     dev.poll_s = 2;
   }
   _config.devices.push(dev);
@@ -3329,6 +3543,7 @@ function addGatewayDeviceFromScan(scanDev, type, name, gateway) {
 }
 
 function addDeviceFromScan(scanDev, type, name, port, baud, gateway) {
+  if (scanDev.identity_error) return;
   if (!type) {
     showToast('Выберите тип устройства', 'warn');
     return;
@@ -3380,6 +3595,10 @@ function addDeviceFromScan(scanDev, type, name, port, baud, gateway) {
     dev.poll_s = 2;
   } else if (type === 'template') {
     dev.template = scanDev.template || 'mtdx62-mb';
+    if (scanDev.wb_serial) {
+      dev.wb_serial = scanDev.wb_serial;
+      dev.fast_modbus = false;
+    }
     dev.poll_s = 2;
     // 8N1 shares the port with the modules already on it. stopbits 2 only
     // when the sensor was silent on 8N1 and answered the 8N2 pass.
@@ -3408,24 +3627,63 @@ function removeDevice(id) {
 // ── Device-template picker (type: template) ──────────────────────────────────
 let _templateCatalog = null;
 
+async function loadTemplateDetails(item) {
+  if (!item.lazy) return true;
+  if (!item.loading) {
+    item.loading = apiGet('cgi-bin/mqtt_templates.cgi?name=' + encodeURIComponent(item.name))
+      .then(data => {
+        const row = data?.templates?.find(t => t.name === item.name);
+        if (!row || !Array.isArray(row.channels)) return false;
+        Object.assign(item, row, {lazy:false});
+        return true;
+      }).catch(() => false).finally(() => { delete item.loading; });
+  }
+  return item.loading;
+}
+
 function fillTemplateSelect(sel, list) {
+  const selected = sel.value;
   sel.innerHTML = '';
   if (!list.length) {
     sel.appendChild(h('option', {value: ''}, uiT('нет доступных шаблонов')));
     return;
   }
   for (const t of list) {
-    const label = (t.title || t.name || '').trim() || t.name;
+    if (['wb-led-diag', 'wb-dali3-diag', 'wb-mr6c-diag'].includes(t.name)) continue;
+    const label = templateCaption(t.name, (t.title || t.name || '').trim() || t.name);
     // Honesty: register maps are unverified against hardware until bench-checked.
     const suffix = t.verified ? '' : ' — ' + uiT('не проверено на оборудовании');
     sel.appendChild(h('option', {value: t.name}, label + suffix));
   }
+  if (selected && list.some(t => t.name === selected)) sel.value = selected;
+}
+
+function onTemplateChange() {
+  const key = document.getElementById('mqtt-add-template')?.value;
+  const item = (_templateCatalog || []).find(t => t.name === key);
+  const tr = document.getElementById('mqtt-add-transport');
+  const port = document.getElementById('mqtt-add-tcp-port');
+  if (key === 'pi02m' && _tcpCaps && tr && port) {
+    tr.value = 'tcp';
+    port.value = '9999';
+    document.getElementById('mqtt-add-addr').value = '1';
+    onAddTransportChange();
+  } else if (port?.value === '9999') {
+    port.value = '502';
+  }
+  setRowShown('mqtt-add-slot-row', !!item?.wb_slot_stride);
+  updateAddModalId();
 }
 
 async function fetchTemplateCatalog(force) {
-  if (!force && Array.isArray(_templateCatalog)) return _templateCatalog;
-  const data = await apiGet('cgi-bin/mqtt_templates.cgi').catch(() => null);
-  if (data && data.ok && Array.isArray(data.templates)) _templateCatalog = data.templates;
+  if (force || !Array.isArray(_templateCatalog)) {
+    const data = await apiGet('cgi-bin/mqtt_templates.cgi').catch(() => null);
+    if (data && data.ok && Array.isArray(data.templates)) _templateCatalog = data.templates;
+  }
+  const configured = new Set((_config.devices || []).map(d => d.template));
+  for (const item of _templateCatalog || []) {
+    if (item.lazy && configured.has(item.name)) await loadTemplateDetails(item);
+  }
   return _templateCatalog || [];
 }
 
@@ -3470,6 +3728,8 @@ function onAddTypeChange() {
   }
   const rows = dialogRows(addTransportIsTcp(), type, !!_tcpCaps);
   setRowShown('mqtt-add-template-row', rows.template);
+  setRowShown('mqtt-add-slot-row', rows.template && !!_templateCatalog?.find(
+    t => t.name === document.getElementById('mqtt-add-template')?.value)?.wb_slot_stride);
   setRowShown('mqtt-add-carel-family-row', rows.carelFamily);
   if (rows.template) void loadTemplateCatalog(false);
   applySpodesDialog(type);
@@ -3623,7 +3883,8 @@ function readTcpEntry(type, addr, name, idEl, templateName) {
   const id = (idEl ? idEl.value.trim() : '') || makeTcpDeviceId(type, host, addr);
   return buildTcpEntry({
     id, type, template: templateName, family, host,
-    tcpPort: tcpPortEl ? tcpPortEl.value : '', address: addr, name,
+    tcpPort: tcpPortEl ? tcpPortEl.value : '', address: addr,
+    name: name || (type === 'template' && templateName === 'mp02-ahu' ? AHU_PLC_NAME : ''),
   });
 }
 
@@ -3633,6 +3894,7 @@ function readTcpEntry(type, addr, name, idEl, templateName) {
 function confirmAddTcpDevice(type, addr, name, idEl, templateName) {
   const dev = readTcpEntry(type, addr, name, idEl, templateName);
   if (!dev) return;
+  if (type === 'template') applyProfileDefaults(dev);
   if (_config.devices.find(d => d.id === dev.id)) {
     showToast(`Устройство ${dev.id} уже добавлено`, 'warn');
     return;
@@ -3751,6 +4013,10 @@ function confirmAddDevice() {
   if (type === 'template') {
     const tEl = document.getElementById('mqtt-add-template');
     templateName = tEl ? String(tEl.value || '').trim() : '';
+    if (templateName === 'pi02m' && (!addTransportIsTcp() || !(addr >= 1 && addr <= 248))) {
+      showToast('Для ПИ-02м укажите Modbus TCP и адрес от 1 до 248', 'warn');
+      return;
+    }
     if (!templateName) {
       showToast('Выберите шаблон устройства', 'warn');
       return;
@@ -3799,6 +4065,7 @@ function confirmAddDevice() {
   if (type === 'template') {
     dev.template = templateName;
     dev.poll_s = 2;
+    applyProfileDefaults(dev);
   }
   if (type === 'mr02m') {
     dev.module_type = 1;
@@ -4081,6 +4348,20 @@ window.mqttShowAddModal  = showAddModal;
 window.mqttHideAddModal  = hideAddModal;
 window.mqttConfirmAdd    = confirmAddDevice;
 window.mqttUpdateId      = updateAddModalId;
+function applyProfileDefaults(dev) {
+  const item = (_templateCatalog || []).find(t => t.name === dev.template);
+  if (dev.template === 'pi02m') dev.poll_s = 10;
+  if (!item?.wb) return;
+  dev.fast_modbus = false;
+  if (item.wb_slot_stride) dev.wb_slot = Number(document.getElementById('mqtt-add-slot')?.value || 1);
+  if (dev.port) {
+    const peer = (_config.devices || []).find(d => d.port === dev.port && d.baudrate);
+    dev.baudrate = peer ? Number(peer.baudrate) : 9600;
+    dev.stopbits = peer ? (peer.stopbits || 1) : 2;
+  }
+}
+
+window.mqttOnTemplateChange = onTemplateChange;
 window.mqttOnAddTypeChange = onAddTypeChange;
 window.mqttOnAddTransportChange = onAddTransportChange;
 window.mqttProbeTcp      = probeTcpDevice;

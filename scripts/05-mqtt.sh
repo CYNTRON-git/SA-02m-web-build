@@ -172,6 +172,8 @@ fi
 # running (module interfaces stay backward-compatible) — the last copy is the
 # one that switches the composition. Keep this ordered list in sync with
 # tests/test_entry_surface.py EXPECTED_MODULES and scripts/update-www-only.sh.
+sa02m_atomic_install -m 0644 -o root -g root "$OPT_DIR/wb_profiles.json" "$BRIDGE_DIR/wb_profiles.json" || exit 1
+sa02m_atomic_install -m 0755 -o root -g root "$OPT_DIR/wb_profile.py" "$BRIDGE_DIR/wb_profile.py" || exit 1
 for f in bridge_meta.py bridge_uart.py bridge_serial.py bridge_bus.py bridge_probe.py bridge_tcp.py bridge_rtu_tcp.py bridge_scan_lease.py \
          bridge_mqtt.py bridge_fmb.py bridge_mr02m_map.py \
          bridge_device.py bridge_mr02m.py bridge_dtv_catalog.py bridge_dtv_ce.py bridge_template_channels.py bridge_template.py \
@@ -181,8 +183,7 @@ done
 
 sa02m_atomic_install -m 0755 -o root -g root "$OPT_DIR/modbus_mqtt_bridge.py" "$BRIDGE_DIR/modbus_mqtt_bridge.py" || exit 1
 
-# Device-template drop-in dir (type: template devices). Ship the self-authored
-# example + README; the integrator drops their own WB-format JSON here.
+# Device-template drop-in dir (type: template devices). Ship SA profiles and preserve local additions.
 install -d -m 0755 -o root -g root "$BRIDGE_DIR/templates"
 for f in "$OPT_DIR/templates/"*.json "$OPT_DIR/templates/README.md"; do
     [ -f "$f" ] && install -m 0644 -o root -g root "$f" "$BRIDGE_DIR/templates/$(basename "$f")"

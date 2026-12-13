@@ -106,6 +106,7 @@ def _capturing_publisher():
     pub._retain = False
     pub._unchanged_republish_s = 0
     pub._last_pub = {}
+    pub._ctrl_errors = {}
     pub._ctrl_meta = {}
     pub._ctrl_meta_pub = {}
     pub._dev_meta = {}

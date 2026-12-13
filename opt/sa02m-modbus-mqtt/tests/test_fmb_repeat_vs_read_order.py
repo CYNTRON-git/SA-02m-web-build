@@ -88,7 +88,8 @@ class TestDtvRepeatAfterRead(OrderCase):
         self.first = batch(self.ADDR, 0x21, [wb_record(4, 2, 215)])
         self.burst(self.first, LOST)
         self.assertEqual(self.values("temp_mcp9808"), ["21.5"])
-        self.poller.read_input_registers = mock.Mock(return_value=[230])
+        # I2 temperature and the corresponding I65517 MCP9808 freshness bit.
+        self.poller.read_input_registers = mock.Mock(side_effect=[[230], [0x8001]])
         self.poller._poll_sensors(from_reg=2, upto_reg=2)
         self.assertEqual(self.values("temp_mcp9808")[-1], "23.0")
 
