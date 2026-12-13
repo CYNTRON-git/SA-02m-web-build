@@ -301,7 +301,7 @@ def _prev_ce_row(
     row = conn.execute(
         """
         SELECT voltage_a, voltage_b, voltage_c,
-               current_a, current_b, current_c
+               current_a, current_b, current_c, ts
         FROM ce_samples
         WHERE device_id = ? AND ts < ?
         ORDER BY ts DESC LIMIT 1
@@ -312,7 +312,7 @@ def _prev_ce_row(
         return None
     keys = (
         "voltage_a", "voltage_b", "voltage_c",
-        "current_a", "current_b", "current_c",
+        "current_a", "current_b", "current_c", "ts",
     )
     out: dict[str, float | None] = {}
     for i, k in enumerate(keys):
@@ -353,9 +353,12 @@ def detect_ce_events(
     path: Path | None = None,
     conn: sqlite3.Connection | None = None,
     generation: str | None = None,
+    max_gap_s: float = 600.0,
 ) -> list[dict[str, Any]]:
     """Сравнить текущий снимок СЭ с предыдущим/средним за день и записать события.
 
+    Allow sparse standalone series up to ten minutes apart. The live logger
+    passes its cache freshness bound.
     `conn` given: run inside the caller's open transaction (the logger's batch
     writer) — no open, no commit, no close."""
     ts = float(snapshot.get("ts") or time.time())
@@ -371,19 +374,20 @@ def detect_ce_events(
         with journal.event_operation(path, external_connection=True) as state:
             ensure_events_schema_on(conn)
             _ensure_seed_table(conn, path, "ce_samples")
-            return _detect_ce(conn, ts, ce_list, generation or state.generation)
+            return _detect_ce(conn, ts, ce_list, generation or state.generation, max_gap_s)
     with journal.event_operation(path) as state:
         conn = _connect(path)
         try:
             _ensure_seed_table(conn, path, "ce_samples")
             with conn:
-                return _detect_ce(conn, ts, ce_list, state.generation)
+                return _detect_ce(conn, ts, ce_list, state.generation, max_gap_s)
         finally:
             conn.close()
 
 
 def _detect_ce(
-    conn: sqlite3.Connection, ts: float, ce_list: list[dict[str, Any]], generation: str
+    conn: sqlite3.Connection, ts: float, ce_list: list[dict[str, Any]], generation: str,
+    max_gap_s: float,
 ) -> list[dict[str, Any]]:
     created: list[dict[str, Any]] = []
     for ce in ce_list:
@@ -394,6 +398,10 @@ def _detect_ce(
         volt = ce.get("voltage") if isinstance(ce.get("voltage"), dict) else {}
         curr = ce.get("current") if isinstance(ce.get("current"), dict) else {}
         prev = _prev_ce_row(conn, did, ts)
+        # A long gap cannot establish a sudden change, even against a daily mean.
+        # The writer has already stored this reading as the next baseline.
+        if prev and prev["ts"] is not None and ts - prev["ts"] > max_gap_s:
+            continue
         day_avg = _day_avg_current(conn, did, ts)
 
         for ph in _PHASES:
@@ -569,7 +577,7 @@ def detect_carel_events(
     carel_list = [
         d
         for d in (snapshot.get("carel") or [])
-        if isinstance(d, dict) and str(d.get("id") or "").strip()
+        if isinstance(d, dict) and d.get("ok") is not False and str(d.get("id") or "").strip()
     ]
     if not carel_list:
         return []

@@ -28,6 +28,7 @@ from sa02m_devices.device_events import (
     detect_ce_events,
     ensure_events_schema_on,
 )
+from sa02m_devices.stand_devices import STALE_S
 from sa02m_devices.history_write import (
     insert_carel_sample,
     insert_mr_sample,
@@ -198,8 +199,9 @@ class ArchiveWriter:
         before = carel_state_save()
         conn.execute("SAVEPOINT ev")
         try:
-            created = detect_ce_events(snap, path=self.path, conn=conn,
-                                       generation=captured.generation) if emit else []
+            created = detect_ce_events(
+                snap, path=self.path, conn=conn, generation=captured.generation, max_gap_s=STALE_S,
+            ) if emit else []
             created += detect_carel_events(snap, path=self.path, conn=conn,
                                             generation=captured.generation, emit=emit)
         except Exception as exc:  # noqa: BLE001

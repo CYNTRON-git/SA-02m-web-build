@@ -754,7 +754,7 @@ def _build_carel(
 
 
 def _build_mtd(raw: dict[str, Any] | None, *, fallback_id: str = "") -> dict[str, Any]:
-    """Карточка MTDX62-MB: живые controls из кэша моста, без архива."""
+    """Keep cached values on the card and mark failed readings for the archive."""
     device_id = str((raw or {}).get("device") or fallback_id or "")
     meta = _sample_meta(raw, device_id)
     controls = {}
@@ -764,6 +764,12 @@ def _build_mtd(raw: dict[str, Any] | None, *, fallback_id: str = "") -> dict[str
     ok_flag = bool(raw) and bool((raw or {}).get("ok", True)) and bool(controls)
     if age is not None and age > STALE_S:
         ok_flag = False
+    errors = raw.get("errors") if raw and isinstance(raw.get("errors"), dict) else {}
+    metrics = {
+        "presence": "presence_status",
+        "illuminance_lux": "illuminance",
+        "target_distance_m": "target_distance",
+    }
     label = device_label("mtd", meta.get("addr"), meta.get("port_num"), host=meta.get("host", ""))
     return {
         "id": device_id,
@@ -776,9 +782,8 @@ def _build_mtd(raw: dict[str, Any] | None, *, fallback_id: str = "") -> dict[str
         "ts": (raw or {}).get("ts") if raw else None,
         "age_s": age,
         "age_label": _fmt_age(age),
-        "presence": _f(controls.get("presence_status")),
-        "illuminance_lux": _f(controls.get("illuminance")),
-        "target_distance_m": _f(controls.get("target_distance")),
+        **{metric: _f(controls.get(key)) for metric, key in metrics.items()},
+        "invalid_metrics": [metric for metric, key in metrics.items() if errors.get(key)],
         "device_status": _f(controls.get("device_status")),
         "detection_distance_m": _f(controls.get("detection_distance")),
         "detection_shielding_m": _f(controls.get("detection_shielding_distance")),
