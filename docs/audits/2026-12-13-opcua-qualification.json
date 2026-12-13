@@ -1,0 +1,119 @@
+{
+  "tested_source": "724d88f1370e0ac780321c2f3e4105079a951959",
+  "image": "cyntron-build:sa-release-quality-full",
+  "network": "private Docker loopback only",
+  "mqtt": "Mosquitto 2.1.4",
+  "legacy": "Linux ARM64 CPython 3.12.3, opcua 0.98.13",
+  "managed": "Linux ARMv7 CPython 3.12.3 on user-mode qemu-arm-static 8.2.2, cortex-a7",
+  "physical_board_tested": false,
+  "runtime_installation_tested": false,
+  "scope": "Telemetry, write acceptance and ordering, retained metadata, disconnect before command and reconnect. No guarantee for an interrupted in-flight publication.",
+  "results": {
+    "legacy": {
+      "ready_s": 0.656,
+      "endpoint_s": 0.858,
+      "cold_boolean_writable": true,
+      "nodes": {
+        "temp": [
+          "ns=2;i=3",
+          "Double",
+          21.5
+        ],
+        "switch": [
+          "ns=2;i=4",
+          "Boolean",
+          false
+        ],
+        "late": [
+          "ns=2;i=5",
+          "Int64",
+          7
+        ]
+      },
+      "telemetry_commands": [],
+      "strict_writes": true,
+      "external_commands": [
+        "1",
+        "0",
+        "1"
+      ],
+      "batch_commands": [
+        "0",
+        "1"
+      ],
+      "offline_write_refused": true,
+      "retained_replay_quiet": true,
+      "post_reconnect_write": true,
+      "mqtt_reconnected": true,
+      "memory": {
+        "VmHWM": "269408 kB",
+        "VmRSS": "219620 kB"
+      },
+      "exit": 0,
+      "stop_s": 1.067
+    },
+    "managed": {
+      "ready_s": 4.058,
+      "endpoint_s": 8.403,
+      "cold_boolean_writable": true,
+      "nodes": {
+        "temp": [
+          "ns=2;i=3",
+          "Double",
+          21.5
+        ],
+        "switch": [
+          "ns=2;i=4",
+          "Boolean",
+          false
+        ],
+        "late": [
+          "ns=2;i=5",
+          "Int64",
+          7
+        ]
+      },
+      "telemetry_commands": [],
+      "strict_writes": true,
+      "external_commands": [
+        "1",
+        "0",
+        "1"
+      ],
+      "batch_commands": [
+        "0",
+        "1"
+      ],
+      "offline_write_refused": true,
+      "retained_replay_quiet": true,
+      "post_reconnect_write": true,
+      "mqtt_reconnected": true,
+      "memory": {
+        "VmHWM": "118784 kB",
+        "VmRSS": "118784 kB"
+      },
+      "exit": 0,
+      "stop_s": 0.567
+    }
+  },
+  "sha256": {
+    "qualify.log": "7b08f965df2508877f9831ee2c01d3a317582af87a43cb0c28262a3d2b5fe915",
+    "report/legacy/broker.log": "6f42987700e2943db1bfa9a315716b223fea64d62ed6258e88d85b483ac4b2bb",
+    "report/legacy/gateway.log": "5399b196b364207e61d0631c9c986d1360281780a0b37382bae7f124fbaec8aa",
+    "report/legacy/result.json": "774bcb295d7ce4e1adee2c4ff77680507ee20ca3fea1741ebe0f9e8fe1f2c04e",
+    "report/managed/broker.log": "a1da8f0d44e00a97775d6b80bcc97012d96d5194a9e6c625aea236d463269c90",
+    "report/managed/gateway.log": "dd06fa210f0f509f4cf83448eea671e9a9b99c19c515ea1bc36aa0feecadde5b",
+    "report/managed/result.json": "83e7af9725d73871a1d7022d0c753e135aef4cd97229fa5966f4bf05392ff2b1",
+    "report/managed-origins.json": "78b33ae7a7f51f0f5607719f616ca10ee57d85fc1ebb1d87acaf5b0426db93e8",
+    "report/old-origins.json": "daa2aedc0097494abcdf8b5f902ad5dcedfff83df40edde8a4c43bf6c8d94ce1",
+    "status": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+    "opt/sa02m-mqtt-opcua/sa02m-mqtt-opcua.py": "c6c22adfc53a89da13be86cc1d7387375ab6536c73f6a70297feed6e2c434c46",
+    "opt/sa02m-mqtt-opcua/sa02m-mqtt-opcua-managed.py": "8fef32b489d02b7f62458ab44b02463b78429a87866bbab9c535329c708eafa9",
+    "opt/sa02m-mqtt-opcua/tests/qualify_managed.py": "d5c37a3eb944deb7b9d80364005bf3b985311f61427060a85212881abace5315",
+    "opt/sa02m-mqtt-opcua/tests/protocol_fixture.py": "12c2097a5080b231c3bbc2e1a4c97b0a7207c82dd0e96d426ff32870e146bd76",
+    "opt/sa02m-mqtt-opcua/tests/managed_transport_fixture.py": "cf9bb532185e6646c2a59f79b5dec9d2735e95d45b8dc7783df7869f9cbca489",
+    "opcua.lock": "aacd644bedca8e17182f8d8789fdc62dc098cd964b52360eac6c3658a9c6194a"
+  },
+  "integrated_source": "12bfd24d18aac5ffd59d45f278f447a99963d48d",
+  "verified_tree": "opt/sa02m-mqtt-opcua"
+}

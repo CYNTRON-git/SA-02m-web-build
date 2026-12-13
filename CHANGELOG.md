@@ -11,6 +11,7 @@
 - **Panel**. Resume polling after a lost response. Protect the COM configuration and service state from late reads, avoid duplicate submissions, and distinguish a stopped agent from a working connection.
 - **Measurements**. Confirm Carel availability on a complete poll, flag non-finite readings, and keep the operating state separate from the alarm indication. Read the MP02 alarm reaction where available. Exclude failed DTV, CE and MTD readings from live values and history. Keep energy stale until its own read succeeds.
 - **HomeKit**. Mark a sensor unavailable when it loses all mapped measurement properties. A zero reading remains valid.
+- **OPC UA**. Separate client writes from MQTT readings in both gateways. Restore typed controls after broker restarts and refuse commands while the broker is disconnected.
 - **Installation**. Publish complete logrotate rules, back up damaged rules under unique names and preserve valid files with names resembling temporary files.
 - **Board**. Include the reviewed RTC result and shared-bus retry changes. See [qualification and remaining device tests](docs/audits/2026-12-13-sa02m-1086.md) before any deployment.
 
