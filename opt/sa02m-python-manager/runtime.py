@@ -12,12 +12,12 @@ import shutil
 import stat
 import subprocess
 import sys
-from time import sleep
+from time import monotonic, sleep
 import zipfile
 
 HERE = Path(__file__).absolute().parent
 sys.path.insert(0, str(HERE))
-from integrity import (SYSTEM_SITE, checked, read_json, require, run, sha,
+from integrity import (SYSTEM_SITE, ChildFailed, Unavailable, checked, prepare_checks, read_json, require, run, sha,
                        sync_dir, tree_digest, trusted, validate_abi, validate_bridge, validate_native)
 
 BASE = Path("/opt/sa02m-python-runtimes")
@@ -118,7 +118,7 @@ class Manager:
         if bridge:
             expected["cryptography"] = self.cat.bridge["packages"]["python3-cryptography"]["version"].split("-")[0]
         output = run([str(path/"bin/python"), "-I", "-B", str(self.cat.dir/"probe.py"),
-                      json.dumps([config, expected, bridge,self.cat.native if config.get("native") else {}])], GROUP_PROBE_TIMEOUT)
+                      json.dumps([config, expected, bridge,self.cat.native if config.get("native") else {}])], GROUP_PROBE_TIMEOUT, read_only=True)
         return {"tree_sha256":actual, **json.loads(output)}
 
     def build(self, group, path):
@@ -132,7 +132,7 @@ class Manager:
              "--no-index","--find-links", str(self.cat.wheels), "--require-hashes",
              "-r", str(self.cat.dir/(group+".lock"))], 180)
         # Validate wheel dependency markers before adding distro-native metadata.
-        run([*pip, "check"])
+        run([*pip, "check"], read_only=True)
         site, _, bridge = self.layout(path, config)
         for rel, target in bridge.items():
             dest = site/rel
@@ -205,13 +205,20 @@ def main():
     parser.add_argument("action", choices=["prepare", "verify"])
     parser.add_argument("release_id", nargs="?")
     args = parser.parse_args()
+    # Leave a margin for interpreter startup and the manager response inside
+    # the activation owner's 540 s deadline. Its hard limit remains in force.
+    deadline = monotonic() + 525
+    if not (sys.flags.isolated and sys.flags.no_site):
+        print(json.dumps({"ok":False, "code":"verification_failed",
+                          "error":"manager requires isolated system Python without site"}))
+        return 1
     try:
-        require(sys.flags.isolated and sys.flags.no_site, "manager requires isolated system Python without site")
         require((args.action == "verify") == bool(args.release_id), "invalid action arguments")
         os.umask(0o022)
         manager = Manager(Catalogue(HERE))
         if args.action == "prepare":
-            result = manager.prepare()
+            with prepare_checks(deadline):
+                result = manager.prepare()
         else:
             try:
                 result = manager.verify(args.release_id)
@@ -229,7 +236,18 @@ def main():
             code = "payload_missing"
         elif isinstance(exc, BlockingIOError):
             code = "runtime_busy"
-        print(json.dumps({"ok":False, "code":code, "error":str(exc)}))
+        # Neither subprocess argv/output nor paths belong in public diagnostics.
+        if isinstance(exc, subprocess.TimeoutExpired):
+            cause = "timeout"
+        elif isinstance(exc, ChildFailed):
+            cause = "child_exit"
+        elif isinstance(exc, OSError):
+            cause = "io"
+        elif isinstance(exc, (Unavailable, zipfile.BadZipFile)):
+            cause = "integrity"
+        else:
+            cause = "invalid_data"
+        print(json.dumps({"ok":False, "code":code, "cause":cause, "error":"runtime check failed: " + cause}))
         return 1
     print(json.dumps(result))
     return 0

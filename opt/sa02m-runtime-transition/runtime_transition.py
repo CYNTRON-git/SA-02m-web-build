@@ -92,18 +92,34 @@ def runtime(action, release=None):
     args = ['/usr/bin/python3', '-I', '-S', '-B', str(MANAGER / 'runtime.py'), action]
     if release is not None:
         args.append(release)
-    result = bounded_command(args, 540)
-    data = json.loads(result.stdout)
+    try:
+        result = bounded_command(args, 540)
+    except subprocess.TimeoutExpired:
+        raise ValueError('runtime_prepare_deadline' if action == 'prepare' else 'runtime_verify_deadline') from None
+    if result.returncode and not result.stdout:
+        raise ValueError('runtime_prepare_child_exit' if action == 'prepare' else 'runtime_verify_child_exit')
+    try:
+        data = json.loads(result.stdout)
+    except (ValueError, TypeError, RecursionError):
+        raise ValueError('runtime_evidence_invalid') from None
+    if not isinstance(data, dict):
+        raise ValueError('runtime_evidence_invalid')
     if result.returncode:
         if action == 'verify' and data.get('ok') is False and data.get('code') == 'verification_timeout':
             raise ValueError('runtime_verification_timeout')
         if data.get('code') in ('payload_missing', 'runtime_busy'):
             raise BlockingIOError(data['code'])
+        cause = data.get('cause')
+        if (data.get('ok') is False and data.get('code') == 'verification_failed'
+                and cause in ('timeout', 'child_exit', 'integrity', 'io', 'invalid_data')):
+            phase = 'prepare' if action == 'prepare' else 'verify'
+            raise ValueError('runtime_' + phase + '_' + cause)
         raise ValueError('runtime_verification_failed')
     rid = data.get('release_id')
     groups = release_groups()
     if (data.get('ok') is not True or not isinstance(rid, str) or not HEX.fullmatch(rid)
-            or not HEX.fullmatch(data.get('manifest_sha256', '')) or data.get('groups') != groups
+            or not isinstance(data.get('manifest_sha256'), str) or not HEX.fullmatch(data['manifest_sha256'])
+            or data.get('groups') != groups
             or data.get('base') != '/opt/sa02m-python-runtimes/releases/' + rid
             or release is not None and rid != release):
         raise ValueError('runtime_evidence_invalid')

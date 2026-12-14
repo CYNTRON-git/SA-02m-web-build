@@ -21,8 +21,11 @@ CAT=ROOT/"opt/sa02m-python-manager"
 sys.path.insert(0,str(CAT))
 from integrity import Unavailable, sha, tree_digest, trusted
 from native_guard import stamp,check
+import integrity
 import runtime
 from runtime import Catalogue
+sys.path.insert(0, str(ROOT/"opt/sa02m-runtime-transition"))
+import runtime_transition as transition
 
 
 class RuntimeTest(unittest.TestCase):
@@ -232,6 +235,107 @@ class RuntimeTest(unittest.TestCase):
                 if code == "verification_timeout":
                     self.assertNotIn(sys.executable, result["error"])
                 self.assertEqual(pause.call_count, retries)
+
+    def test_prepare_diagnostics_and_single_read_only_retry(self):
+        marker = "private-path-or-command"
+        expired = subprocess.TimeoutExpired([marker], 10)
+        bad = subprocess.CompletedProcess([marker], 1, stdout=marker, stderr=marker)
+        good = subprocess.CompletedProcess([marker], 0, stdout="ok", stderr="")
+        for label, outcomes, read_only, cause, count in (
+            ("recovered", [expired, good], True, None, 2),
+            ("timeout twice", [expired, expired], True, "timeout", 2),
+            ("write timeout", [expired], False, "timeout", 1),
+            ("child exited", [bad], True, "child_exit", 1),
+            ("bad after retry", [expired, bad], True, "child_exit", 2),
+            ("integrity", [Unavailable(marker)], True, "integrity", 1),
+            ("integrity after retry", [expired, Unavailable(marker)], True, "integrity", 2),
+        ):
+            def prepare():
+                integrity.run([marker], 10, read_only=read_only)
+                return {"ok": True}
+            out = io.StringIO()
+            with (self.subTest(label=label), patch.object(sys, "argv", ["runtime.py", "prepare"]),
+                  patch.object(runtime, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=1, no_site=1))),
+                  patch.object(runtime, "Catalogue"), patch.object(runtime, "Manager") as manager,
+                  patch.object(integrity.subprocess, "run", side_effect=outcomes) as child,
+                  patch.object(integrity, "sleep", create=True) as pause, redirect_stdout(out)):
+                manager.return_value.prepare.side_effect = prepare
+                self.assertEqual(runtime.main(), int(cause is not None))
+                manager.return_value.prepare.assert_called_once_with()
+                self.assertEqual(child.call_count, count)
+                self.assertEqual(pause.call_count, count - 1)
+                self.assertNotIn(marker, out.getvalue())
+                result = json.loads(out.getvalue())
+                self.assertEqual(result.get("cause"), cause)
+                self.assertEqual(result["ok"], cause is None)
+
+    def test_dependency_retry_budget_is_shared_and_checked_after_sleep(self):
+        expired = subprocess.TimeoutExpired(["private"], 10)
+        ok = subprocess.CompletedProcess([], 0, stdout="ok", stderr="")
+        for times, expected, pauses in (([99], 1, 0), ([0, 99], 1, 1), ([0, 1], 3, 1)):
+            with (self.subTest(times=times), integrity.prepare_checks(100),
+                  patch.object(integrity, "monotonic", side_effect=times),
+                  patch.object(integrity, "sleep") as delay,
+                  patch.object(integrity.subprocess, "run", side_effect=[expired, ok, expired]) as child,
+                  self.assertRaises(subprocess.TimeoutExpired)):
+                try:
+                    integrity.dpkg("fixture")
+                    integrity.dpkg("fixture")
+                finally:
+                    self.assertEqual(child.call_count, expected)
+                    self.assertEqual(delay.call_count, pauses)
+
+    def test_activation_only_exposes_known_failure_categories(self):
+        for cause, expected in (("timeout", "runtime_prepare_timeout"),
+                                ("child_exit", "runtime_prepare_child_exit"),
+                                ("integrity", "runtime_prepare_integrity"),
+                                ("private-path", "runtime_verification_failed")):
+            data = {"ok":False, "code":"verification_failed", "cause":cause, "error":"private"}
+            proc = subprocess.CompletedProcess([], 1, stdout=json.dumps(data))
+            with patch.object(transition, "bounded_command", return_value=proc), self.assertRaises(ValueError) as ctx:
+                transition.runtime("prepare")
+            self.assertEqual(str(ctx.exception), expected)
+        with (patch.object(transition, "bounded_command", side_effect=subprocess.TimeoutExpired(["private"],540)),
+              self.assertRaisesRegex(ValueError, "^runtime_prepare_deadline$")):
+            transition.runtime("prepare")
+
+    def test_activation_preserves_pending_codes_and_child_exit_without_output(self):
+        for code in ("runtime_busy", "payload_missing"):
+            msg = {"ok": False, "code": code, "cause": "io", "error":"private"}
+            result = subprocess.CompletedProcess([], 1, stdout=json.dumps(msg))
+            with patch.object(transition, "bounded_command", return_value=result), self.assertRaises(BlockingIOError) as error:
+                transition.runtime("prepare")
+            self.assertEqual(str(error.exception), code)
+        result = subprocess.CompletedProcess([], -9, stdout=b"")
+        with (patch.object(transition, "bounded_command", return_value=result),
+              self.assertRaisesRegex(ValueError, "^runtime_prepare_child_exit$")):
+            transition.runtime("prepare")
+
+    def test_activation_rejects_malformed_or_non_object_manager_output(self):
+        for status in (0, 1):
+            for output in (b"[]", b"null", b'["private"]', b'{"private":', b'"private"',
+                           b"false", b"123", b"\xffprivate", b"[" * 2000):
+                proc = subprocess.CompletedProcess([], status, stdout=output)
+                with (self.subTest(status=status, output=output[:10]),
+                      patch.object(transition, "bounded_command", return_value=proc),
+                      patch.object(transition, "release_groups", side_effect=AssertionError("late rejection")),
+                      self.assertRaisesRegex(ValueError, "^runtime_evidence_invalid$")):
+                    transition.runtime("prepare")
+
+    def test_activation_validates_manager_receipt_and_digest_type(self):
+        groups = list(runtime.GROUPS)
+        rid, digest = "a"*64, "b"*64
+        evidence = dict(ok=True, release_id=rid, groups=groups, manifest_sha256=digest,
+                        base="/opt/sa02m-python-runtimes/releases/" + rid)
+        with patch.object(transition, "release_groups", return_value=groups):
+            proc = subprocess.CompletedProcess([], 0, stdout=json.dumps(evidence))
+            with patch.object(transition, "bounded_command", return_value=proc):
+                self.assertEqual(transition.runtime("verify", rid), dict(schema=1, release_id=rid,
+                                 groups=groups, manifest_sha256=digest))
+            proc.stdout = json.dumps(dict(evidence, manifest_sha256=["private"]))
+            with (patch.object(transition, "bounded_command", return_value=proc),
+                  self.assertRaisesRegex(ValueError, "^runtime_evidence_invalid$")):
+                transition.runtime("verify", rid)
 
     def test_system_manager_requires_no_site_and_returns_json(self):
         p=subprocess.run([sys.executable,"-I","-B",str(CAT/"runtime.py"),"prepare"],capture_output=True,text=True)

@@ -1,4 +1,6 @@
 """Trusted filesystem, package and ABI checks shared by runtime staging and verification."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 from functools import cache
 import json
@@ -8,6 +10,7 @@ import stat
 import subprocess
 import sys
 import sysconfig
+from time import monotonic, sleep
 
 
 class Unavailable(ValueError):
@@ -55,19 +58,51 @@ def checked(path, row):
             f"file mismatch {path}")
 
 
-def run(argv, timeout=60):
+class ChildFailed(Unavailable):
+    pass
+
+
+# One retry across *all* read-only checks in this prepare invocation.
+# Never restart a writer after a partial pip installation or venv creation.
+_retry_deadline = ContextVar("prepare_retry_deadline", default=None)
+_RETRY_DELAY = 5
+
+
+@contextmanager
+def prepare_checks(deadline):
+    token = _retry_deadline.set(deadline)
+    try:
+        yield
+    finally:
+        _retry_deadline.reset(token)
+
+
+def run(argv, timeout=60, *, read_only=False):
     env = {"LANG":"C.UTF-8", "PATH":"/usr/sbin:/usr/bin:/sbin:/bin",
            "PIP_CONFIG_FILE":"/dev/null"}
-    result = subprocess.run(argv, cwd="/", env=env, stdin=subprocess.DEVNULL,
-                            capture_output=True, text=True, timeout=timeout)
-    require(result.returncode == 0,
-            f"{Path(argv[0]).name} exit {result.returncode}: {(result.stderr or result.stdout)[-2000:]}")
-    return result.stdout
+    def invoke():
+        result = subprocess.run(argv, cwd="/", env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=timeout)
+        if result.returncode:
+            raise ChildFailed("runtime child returned an error")
+        return result.stdout
+
+    try:
+        return invoke()
+    except subprocess.TimeoutExpired:
+        deadline = _retry_deadline.get()
+        if not read_only or deadline is None or monotonic() + _RETRY_DELAY + timeout >= deadline:
+            raise
+        _retry_deadline.set(None)
+        sleep(_RETRY_DELAY)
+        if monotonic() + timeout >= deadline:
+            raise
+        return invoke()
 
 
 def dpkg(package):
     fmt = "${binary:Package}\t${Version}\t${Architecture}\t${db:Status-Status}"
-    return run(["/usr/bin/dpkg-query", "-W", "-f="+fmt, package], 10).split("\t")
+    return run(["/usr/bin/dpkg-query", "-W", "-f="+fmt, package], 10, read_only=True).split("\t")
 
 
 def validate_abi(target, query=dpkg):
@@ -84,7 +119,7 @@ def validate_abi(target, query=dpkg):
         binary, version, actual_arch, status = query(obj["owner"])
         require(binary.split(":")[0] == obj["owner"] and (version, actual_arch, status)
                 == (obj["version"], arch, "installed"), f"package mismatch {obj['owner']}")
-        require(run(["/usr/bin/dpkg-query", "-S", str(path)], 10).strip()
+        require(run(["/usr/bin/dpkg-query", "-S", str(path)], 10, read_only=True).strip()
                 == f"{binary}: {path}", f"package does not own {path}")
 
 
@@ -97,7 +132,7 @@ def validate_native(catalogue):
     def inventory(binary):
         package, version, arch, state = dpkg(binary)
         require(package==binary and arch=="armhf" and state=="installed", "native package changed "+binary)
-        return version, set(run(["/usr/bin/dpkg-query","-L",binary],10).splitlines())
+        return version, set(run(["/usr/bin/dpkg-query","-L",binary],10, read_only=True).splitlines())
     selected={}
     for soname,row in catalogue.items():
         version,owned=inventory(row["binary"])
@@ -117,7 +152,7 @@ def validate_bridge(bridge, system_site=SYSTEM_SITE, query=dpkg):
         binary = pkg["binary"]
         require(query(name) == [binary, pkg["version"], pkg["architecture"], "installed"],
                 f"bridge package changed {name}")
-        owned[name] = set(run(["/usr/bin/dpkg-query", "-L", binary], 10).splitlines())
+        owned[name] = set(run(["/usr/bin/dpkg-query", "-L", binary], 10, read_only=True).splitlines())
     seen = set()
     for row in bridge["files"]:
         rel = Path(row["path"])
