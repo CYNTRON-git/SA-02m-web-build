@@ -92,6 +92,70 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(txn["source"], "file")
         self.assertEqual(txn["download_source"], "site")
 
+    def test_missing_catalog_and_git_timeout_use_small_ref_then_pinned_version(self):
+        sha = "c" * 40
+        urls = []
+
+        def fetch(url, dest, limit, seconds):
+            urls.append(url)
+            self.assertEqual((limit, seconds), (65536, 4))
+            if url == site.SITE + "index.json":
+                raise ConnectionError
+            if url == "https://api.github.com/repos/CYNTRON-git/SA-02m-web-build/git/ref/heads/main":
+                dest.write_text(json.dumps({"ref": "refs/heads/main",
+                                            "object": {"type": "commit", "sha": sha}}))
+            elif url == f"https://raw.githubusercontent.com/{site.REPOSITORY}/{sha}/www/network_config/VERSION":
+                dest.write_text("# application\n1.0.8.12\n")
+            else:
+                self.fail(f"unexpected URL {url}")
+
+        with patch.object(site, "_fetch", side_effect=fetch), \
+             patch.object(site.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 4)) as git:
+            result = site.check("1.0.8.11", "1.0.8.11", "main", "origin")
+        self.assertEqual(git.call_args.args[0], ["git", "ls-remote", "origin", "refs/heads/main"])
+        self.assertEqual((len(urls), urls[0]), (3, site.SITE + "index.json"))
+        self.assertEqual((result["source"], result["remote_commit"], result["remote_version"]),
+                         ("github", sha, "1.0.8.12"))
+        self.assertIs(result["update_available"], True)
+
+    def test_github_rejects_wrong_ref_type_or_sha_before_reading_version(self):
+        sha = "a" * 40
+        obj = {"type": "commit", "sha": sha}
+        for ref in [[], None, {"sha": sha}, {"ref": "refs/heads/dev", "object": obj},
+                    {"ref": "refs/tags/main", "object": obj},
+                    *[{"ref": "refs/heads/main", "object": value} for value in
+                      (None, [], {"sha": sha}, dict(obj, type="tag"), dict(obj, sha=4),
+                       dict(obj, sha=sha[:-1]), dict(obj, sha=sha + "1"), dict(obj, sha="z" * 40))]]:
+            with self.subTest(ref=ref), patch.object(site.subprocess, "run", side_effect=OSError), \
+                 patch.object(site, "_read", side_effect=[ConnectionError, json.dumps(ref)]) as read:
+                result = site.check("1.0.8.11", "1.0.8.11", "main", "origin")
+                self.assertEqual(read.call_count, 2)
+                self.assertEqual(result["error"], "network_or_git_failed")
+                self.assertIsNone(result["update_available"])
+                self.assertNotIn("selection", result)
+
+    def test_git_exact_branch_avoids_api_and_uses_pinned_version(self):
+        sha = "b" * 40
+        proc = subprocess.CompletedProcess([], 0, stdout=sha + "\trefs/heads/dev\n")
+        with patch.object(site.subprocess, "run", return_value=proc), \
+             patch.object(site, "_read", return_value="1.0.8.7") as read:
+            result = site.check("1.0.8.11", "1.0.8.11", "dev", "origin")
+        read.assert_called_once_with(
+            f"https://raw.githubusercontent.com/{site.REPOSITORY}/{sha}/www/network_config/VERSION")
+        self.assertIs(result["update_available"], False)
+
+    def test_wrong_git_branch_uses_exact_development_ref(self):
+        sha = "f" * 40
+        proc = subprocess.CompletedProcess([], 0, stdout="a" * 40 + "\trefs/heads/main\n")
+        ref = {"ref": "refs/heads/dev/topic", "object": {"type": "commit", "sha": sha}}
+        with patch.object(site.subprocess, "run", return_value=proc), \
+             patch.object(site, "_read", side_effect=[json.dumps(ref), "1.0.8.12"]) as read:
+            result = site.check("1.0.8.11", "1.0.8.11", "dev/topic", "origin")
+        self.assertEqual([c.args[0] for c in read.call_args_list], [
+            f"https://api.github.com/repos/{site.REPOSITORY}/git/ref/heads/dev%2Ftopic",
+            f"https://raw.githubusercontent.com/{site.REPOSITORY}/{sha}/www/network_config/VERSION"])
+        self.assertEqual(result["remote_commit"], sha)
+
     def test_stale_or_modified_check_rejected(self):
         good = self.check(release())
         for changes in (dict(checked_at="2000-01-01T00:00:00Z"), dict(target="other", source="other"),

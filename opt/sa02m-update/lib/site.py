@@ -84,17 +84,22 @@ def _read(url, seconds=4):
 
 
 def _github(branch, repo):
+    ref = "refs/heads/" + branch
     try:
-        proc = subprocess.run(["git", "ls-remote", repo, "refs/heads/" + branch],
+        proc = subprocess.run(["git", "ls-remote", repo, ref],
                               capture_output=True, text=True, check=True, timeout=4,
                               env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
-        commit = proc.stdout.partition("\t")[0].strip()
+        commit, _, name = proc.stdout.rstrip("\n").partition("\t")
+        if name != ref:
+            commit = ""
     except (OSError, subprocess.SubprocessError):
         commit = ""
     if not COMMIT.fullmatch(commit):
-        api = "https://api.github.com/repos/" + REPOSITORY + "/commits/"
+        # A full commit can include a diff far larger than the 64 KiB check limit.
+        api = "https://api.github.com/repos/" + REPOSITORY + "/git/ref/heads/"
         answer = json.loads(_read(api + quote(branch, safe="")))
-        commit = answer.get("sha") if isinstance(answer, dict) else None
+        obj = answer.get("object") if isinstance(answer, dict) and answer.get("ref") == ref else None
+        commit = obj.get("sha") if isinstance(obj, dict) and obj.get("type") == "commit" else None
     if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
         raise ValueError("invalid GitHub commit")
     raw = "https://raw.githubusercontent.com/" + REPOSITORY + "/" + commit
