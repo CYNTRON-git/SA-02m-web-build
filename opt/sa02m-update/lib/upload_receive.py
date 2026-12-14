@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, MutableMapping, Optional, Tuple, Union
 
@@ -263,6 +264,19 @@ def receive_multipart_file(
         partial.unlink(missing_ok=True)  # type: ignore[call-arg]
         raise PackageError("E_UPLOAD", "empty upload")
 
+    if validate:
+        from .fit import is_fit, validate_fit
+        if is_fit(partial):
+            # The installed runner still receives the signed application only.
+            try:
+                with tempfile.TemporaryDirectory(dir=incoming_dir, prefix=".fit-") as work:
+                    package = Path(work) / "signed.sa02m"
+                    validate_fit(partial, package_out=package)
+                    os.replace(package, partial)
+                    size = partial.stat().st_size
+            except Exception:
+                partial.unlink(missing_ok=True)
+                raise
     os.replace(str(partial), str(final))
     _fsync_dir(incoming_dir)
 

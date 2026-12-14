@@ -1073,6 +1073,7 @@
                   <dl class="web-upd-meta">
                     <div><dt data-i18n="Текущая версия">Текущая версия</dt><dd id="web-upd-deployed-ver">—</dd></div>
                     <div><dt data-i18n="Доступная версия">Доступная версия</dt><dd id="web-upd-remote-ver">—</dd></div>
+                    <div><dt data-i18n="Источник">Источник</dt><dd id="web-upd-source">—</dd></div>
                     <div><dt data-i18n="Проверка">Проверка</dt><dd id="web-upd-checked" class="mono">—</dd></div>
                   </dl>
                   <div class="btn-group system-manage-tile-foot-row web-upd-section-actions">
@@ -1084,7 +1085,7 @@
                 <section id="web-upd-file-section" class="web-upd-section" aria-labelledby="web-upd-file-title">
                   <h4 id="web-upd-file-title" class="web-upd-section-title" data-i18n="Из файла">Из файла</h4>
                   <p id="web-upd-file-disabled-hint" class="field-hint" hidden data-i18n="Доступно после обновления до версии с поддержкой загрузки из файла">Доступно после обновления до версии с поддержкой загрузки из файла</p>
-                  <input type="file" id="web-upd-file-input" accept=".sa02m,application/octet-stream" hidden>
+                  <input type="file" id="web-upd-file-input" accept=".fit,.sa02m,application/octet-stream" hidden>
                   <div class="btn-group web-upd-section-actions">
                     <button type="button" class="btn" id="web-upd-file-pick-btn" onclick="pickOfflineUpdateFile()" disabled data-i18n="Выбрать файл">Выбрать файл</button>
                   </div>
@@ -1097,7 +1098,7 @@
                     </dl>
                     <p id="web-upd-pkg-warnings" class="field-hint web-upd-pkg-warnings" hidden></p>
                     <div class="btn-group web-upd-section-actions">
-                      <button type="button" class="btn btn-warn" id="web-upd-file-apply-btn" onclick="applyOfflineUpdate()" data-i18n="Создать резервную копию и установить">Создать резервную копию и установить</button>
+                      <button type="button" class="btn btn-warn" id="web-upd-file-apply-btn" disabled onclick="applyOfflineUpdate()" data-i18n="Создать резервную копию и установить">Создать резервную копию и установить</button>
                       <button type="button" class="btn btn-sm" id="web-upd-file-cancel-btn" onclick="cancelOfflineUpdate()" hidden data-i18n="Отменить">Отменить</button>
                     </div>
                   </div>

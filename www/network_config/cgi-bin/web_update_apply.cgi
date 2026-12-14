@@ -1,9 +1,9 @@
 #!/bin/bash
-# Web update apply / status (legacy GitHub OTA + offline file transaction).
+# Web update apply / status (site-first OTA + offline file transaction).
 # GET: transaction fields + legacy.status/log for status.js (plan §2.10 / §6.1),
 #      plus runner_alive / stale (1.0.6.52 — a dead runner is reported, not polled forever).
 # POST: authenticated/CSRF checked request to the fixed root controller;
-# empty body selects GitHub, confirm_version selects the uploaded package.
+# empty body selects the checked online release, confirm_version selects the uploaded package.
 # shellcheck disable=SC1091
 . "$(dirname "$0")/lib_web_auth.sh"
 # shellcheck disable=SC1091
@@ -91,7 +91,7 @@ _emit_status() {
   local alive=0
   web_upd_runner_alive && alive=1
   python3 - "$STATEDIR" "$LEGACY_STATEDIR" "$alive" "$WEB_UPD_STALE_AFTER_S" "$WEB_UPD_RUNNING_STAGES" <<'PY'
-import datetime, json, sys, time
+import datetime, json, os, re, sys, time
 from pathlib import Path
 
 statedir = Path(sys.argv[1])
@@ -210,6 +210,15 @@ if txn:
     out["error_code"] = txn.get("error_code")
     out["error_message"] = txn.get("error_message")
     out["target_version"] = txn.get("target_version")
+    out["installed_version"] = None
+    if stage == "done" and txn.get("operation") == "update":
+        try:
+            path = Path(os.environ.get("SA02M_WEB_VERSION_FILE", "/var/www/network_config/VERSION"))
+            out["installed_version"] = next((line.strip() for line in path.read_text().splitlines()
+                                             if re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}", line.strip())), None)
+        except (OSError, UnicodeError):
+            pass
+    out["download_source"] = txn.get("download_source")
     out["source"] = txn.get("source")
     out["operation"] = txn.get("operation")
     out["result"] = txn.get("result")
@@ -290,8 +299,8 @@ if [ -n "$CONFIRM" ]; then
   exit 0
 fi
 
-# ── Legacy GitHub OTA (status.js BC — empty/no confirm_version) ───
-# CSRF required: this path launches a full root update from GitHub through the
+# ── Internet OTA (Legacy GitHub OTA + signed packages, status.js BC — empty/no confirm_version) ───
+# CSRF required: this path launches a full root update through the
 # fixed root controller (`web_update_control online` → `sudo -n sa02m-update-control`,
 # which starts sa02m-update-download.service). The policy (docs/decisions/selective-csrf-policy.md)
 # and the threat model both say every session-authed mutating endpoint carries the
@@ -324,7 +333,7 @@ try:
     j = json.load(open(sys.argv[1], encoding="utf-8"))
 except Exception:
     raise SystemExit(3)
-if not isinstance(j, dict):
+if not isinstance(j, dict) or j.get("error"):
     raise SystemExit(3)
 # Freshness: checked_at is the checker's UTC stamp (etc/sa02m-web-update-check.sh).
 try:
@@ -376,4 +385,13 @@ if _legacy_running || web_upd_runner_alive; then
   printf '{"ok":true,"status":"running","legacy":{"status":"running"}}\n'
   exit 0
 fi
-web_update_control online
+if [ -n "${HTTP_X_SA02M_UPDATE:-}" ]; then
+  if [[ ! "$HTTP_X_SA02M_UPDATE" =~ ^[a-f0-9]{64}$ ]]; then
+    _json_headers
+    printf '{"ok":false,"error_code":"E_CHECK_STALE"}\n'
+    exit 0
+  fi
+  web_update_control online "$HTTP_X_SA02M_UPDATE"
+else
+  web_update_control online
+fi

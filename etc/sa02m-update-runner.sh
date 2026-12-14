@@ -2642,7 +2642,7 @@ health_check() {
     facts=$(python3 -c 'import json,sys
 m=json.load(open(sys.argv[1],encoding="utf-8"))
 h=m.get("services",{}).get("health",{})
-vals=[h.get("http_url",""),h.get("version_file","/var/www/network_config/VERSION"),m.get("version","")]
+vals=[h.get("http_url",""),h.get("version_file",""),m.get("version","")]
 vals+=list(h.get("units_active",[]))
 for v in vals:
     v=str(v)
@@ -2727,7 +2727,13 @@ for v in vals:
             fi
         fi
     fi
-    if [ -f "$version_file" ]; then
+    if [ -n "$version_file" ] && [ ! -f "$version_file" ]; then
+        HEALTH_FAIL_REASON="required version file missing"
+        log "health: $HEALTH_FAIL_REASON"
+        return 1
+    fi
+    if [ -f "${version_file:-/var/www/network_config/VERSION}" ]; then
+        version_file="${version_file:-/var/www/network_config/VERSION}"
         local got
         got=$(tr -d '\r' <"$version_file" | grep -E '^[0-9]+(\.[0-9]+){1,3}$' | head -1 || true)
         if [ -n "$version_want" ] && [ "$got" != "$version_want" ]; then
