@@ -1847,7 +1847,7 @@ function applyWebUpdateCheckUI(j) {
   } else if (emsg || j.selection != null) {
     if (emsg === 'incompatible_update') st.textContent = uiT('Обновление несовместимо с контроллером.');
     else if (emsg === 'invalid_catalog') st.textContent = uiT('Не удалось проверить каталог обновлений.');
-    else if (emsg === 'network_or_git_failed') st.textContent = uiT('Сервер обновлений недоступен. Можно выбрать файл .sa02m.');
+    else if (emsg === 'network_or_git_failed') st.textContent = uiT('Сервер обновлений недоступен. Можно выбрать файл .fit или .sa02m.');
     else st.textContent = uiT('Проверка не удалась.');
     st.classList.add('is-err');
     st.hidden = false;
@@ -2213,8 +2213,8 @@ function uploadOfflineUpdateFile(file) {
     toast('Загрузка из файла недоступна', 'error');
     return;
   }
-  if (!file || !/\.sa02m$/i.test(file.name)) {
-    toast('Выберите файл .sa02m', 'error');
+  if (!file || !/\.(?:fit|sa02m)$/i.test(file.name)) {
+    toast('Выберите файл .fit или .sa02m', 'error');
     return;
   }
   var pick = document.getElementById('web-upd-file-pick-btn');
@@ -2296,7 +2296,7 @@ function uploadOfflineUpdateFile(file) {
 function applyOfflineUpdate() {
   if (_webUpdTxnActive) return;
   if (!_webUpdInspect) {
-    toast('Сначала загрузите пакет .sa02m', 'error');
+    toast('Сначала загрузите пакет .fit или .sa02m', 'error');
     return;
   }
   var ver = String(_webUpdInspect.version || '').trim();

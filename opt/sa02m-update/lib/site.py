@@ -40,7 +40,8 @@ def validate_release(data: dict) -> dict:
             raise ValueError("invalid " + field)
     if (not semver.gt(data["version"], data["min_version"])
             or not semver.ge(data["version"], data["min_updater"])
-            or data["file"] != "SA-02m-update-" + data["version"] + ".sa02m"
+            or data["file"] not in ("SA-02m-update-" + data["version"] + ".sa02m",
+                                     "SA-02m-update-" + data["version"] + ".fit")
             or type(data["size"]) is not int or not 0 < data["size"] <= DEFAULT_MAX_FILE
             or not isinstance(data["repo_commit"], str) or not COMMIT.fullmatch(data["repo_commit"])
             or not isinstance(data["sha256"], str) or not re.fullmatch("[0-9a-f]{64}", data["sha256"])):
@@ -205,8 +206,15 @@ def download(state, version_file=VERSION_FILE, **validator_options):
         _fetch(SITE + release["file"], path, release["size"], 180)
         if path.stat().st_size != release["size"] or read_package_sha256(path) != release["sha256"]:
             raise PackageError("E_HASH", "site package size or digest mismatch")
-        info = validate_package(path, installed_version=installed, runner_version=updater,
-                                check_compat=True, **validator_options)
+        options = dict(installed_version=installed, runner_version=updater,
+                       check_compat=True, **validator_options)
+        if release["file"].endswith(".fit"):
+            from .fit import validate_fit
+            inner = Path(tmp) / "signed.sa02m"
+            info = validate_fit(path, package_out=inner, **options)
+            path = inner
+        else:
+            info = validate_package(path, **options)
         if not info["signature_ok"] or any(info["manifest"][k] != release[k] for k in MANIFEST_KEYS):
             raise PackageError("E_COMPAT", "signed manifest differs from checked release")
         dest = incoming / "package.sa02m"

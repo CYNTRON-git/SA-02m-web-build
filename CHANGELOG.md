@@ -7,6 +7,9 @@
 
 ## 1.0.8.8 - Site-first updates and Modbus/MQTT driver project (December 2026)
 
+- Accept a controller-specific application FIT through both the file receiver and the site download. Verify the complete container, then feed the unchanged signed package to the existing runner.
+- Add the December release public key next to the August key. Keep private signing material outside the tree.
+
 - Check cyntron.ru first, pin a selected release across download and apply, and hand the signed package to the existing file runner. Retain a clearly labelled GitHub fallback with a commit check for unavailable channels.
 - Fix the file confirmation request, preserve pending inspection after reload, and confirm completion against the accepted transaction and installed version. Refuse a missing required version file.
 - Prepare an offline site bundle with the same signed package and a dedicated index. Record hardware evidence separately from release readiness.

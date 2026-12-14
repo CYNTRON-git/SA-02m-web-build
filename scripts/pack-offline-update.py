@@ -40,7 +40,7 @@ DEPLOY_MAP_PATH = ROOT / "scripts" / "offline-update-deploy-map.json"
 SYNC_SCRIPT = ROOT / "scripts" / "sync-app-version.py"
 VERSION_FILE = ROOT / "www" / "network_config" / "VERSION"
 DEFAULT_OUT_DIR = ROOT / "out"
-DEFAULT_KEY_ID = "release-2026-08"
+DEFAULT_KEY_ID = "release-2026-12"
 MIN_UPDATER = "1.0.7.5"
 MIN_VERSION = "1.0.5.60"
 # First on-device validator that accepts services.enable / restart_if_*
