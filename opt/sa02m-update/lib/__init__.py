@@ -34,6 +34,7 @@ ERROR_CODES = frozenset(
         "E_RECOVERY_REQUIRED",
         "E_BUSY",
         "E_DOWNLOAD",
+        "E_CHECK_STALE",
     }
 )
 

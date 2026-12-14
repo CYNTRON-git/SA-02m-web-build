@@ -2937,6 +2937,18 @@ html[data-theme="light"] .homeconnect-verify-link { color: var(--cyan-hover); }
    stays visible and disabled when current ≥ available; keep hidden working
    if a caller still sets the attribute. */
 #web-upd-apply-btn[hidden] { display: none !important; }
+#web-upd-file-cancel-btn[hidden] { display: none !important; }
+#web-upd-pkg-commit {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#web-upd-file-apply-btn {
+  white-space: normal;
+  height: auto;
+  padding: 6px 10px;
+}
 #web-upd-apply-btn:disabled { pointer-events: none; cursor: not-allowed; }
 .web-upd-progress {
   display: flex;

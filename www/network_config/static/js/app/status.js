@@ -1722,7 +1722,9 @@ function compareSemver(a, b) {
 }
 
 function webUpdResolveAvailable(j) {
-  if (!j || typeof j !== 'object') return null;
+  if (!j || typeof j !== 'object' || j.error) return null;
+  // Legacy checks omit selection. A malformed binding must not become a legacy request.
+  if (j.selection != null && (typeof j.selection !== 'string' || !/^[a-f0-9]{64}$/.test(j.selection))) return null;
   const depVer = j.deployed_version != null ? String(j.deployed_version).trim() : '';
   const remVer = j.remote_version != null ? String(j.remote_version).trim() : '';
   if (depVer && remVer) {
@@ -1793,7 +1795,7 @@ function webUpdSetOnlineApplyEnabled(canApply) {
   applyBtn.hidden = false;
   applyBtn.disabled = !_webUpdOnlineCanApply;
   applyBtn.setAttribute('aria-disabled', applyBtn.disabled ? 'true' : 'false');
-  applyBtn.title = applyBtn.disabled ? uiT('Обновлений нет') : '';
+  applyBtn.title = applyBtn.disabled && webUpdResolveAvailable(_webUpdLastCheck) === false ? uiT('Обновлений нет') : '';
   if (!_webUpdTxnActive) applyBtn.textContent = uiT('Применить');
 }
 
@@ -1810,8 +1812,8 @@ function webUpdVersionDisplay(ver, commitOrLabel, fallbackLabel) {
 }
 
 function applyWebUpdateCheckUI(j) {
-  if (!j || typeof j !== 'object') return;
-  if (j.error === 'unauthorized') {
+  if (!j || typeof j !== 'object' || j.error === 'unauthorized') {
+    _webUpdLastCheck = null;
     webUpdSetOnlineApplyEnabled(false);
     return;
   }
@@ -1820,7 +1822,9 @@ function applyWebUpdateCheckUI(j) {
   const remVer = webUpdVersionDisplay(j.remote_version, j.remote_commit, null);
   setText('web-upd-deployed-ver', depVer);
   setText('web-upd-remote-ver', remVer);
+  setText('web-upd-source', j.source === 'site' ? 'cyntron.ru' : j.source === 'github' ? 'GitHub' : '—');
   setText('web-upd-checked', fmtWebUpdChecked(j.checked_at));
+  if (_webUpdTxnActive) return;
   const st = document.getElementById('web-upd-status');
   if (!st) {
     webUpdSetOnlineApplyEnabled(webUpdOnlineApplyAllowed(j));
@@ -1830,15 +1834,21 @@ function applyWebUpdateCheckUI(j) {
   const emsg = j.error && j.error !== 'no_cache_yet' ? String(j.error) : '';
   const ua = webUpdResolveAvailable(j);
   if (ua === true) {
-    st.textContent = 'Доступно обновление';
-    st.classList.add('is-ok');
+    const github = j.source === 'github';
+    st.textContent = github
+      ? uiT('GitHub. Установка по коммиту без подписи пакета .sa02m.')
+      : uiT('Доступно обновление');
+    st.classList.add(github ? 'is-warn' : 'is-ok');
     st.hidden = false;
   } else if (ua === false) {
-    st.textContent = 'Обновлений нет';
+    st.textContent = uiT('Обновлений нет');
     st.classList.add('is-muted');
     st.hidden = false;
-  } else if (emsg && !j.remote_commit) {
-    st.textContent = 'Проверка не удалась.';
+  } else if (emsg || j.selection != null) {
+    if (emsg === 'incompatible_update') st.textContent = uiT('Обновление несовместимо с контроллером.');
+    else if (emsg === 'invalid_catalog') st.textContent = uiT('Не удалось проверить каталог обновлений.');
+    else if (emsg === 'network_or_git_failed') st.textContent = uiT('Сервер обновлений недоступен. Можно выбрать файл .sa02m.');
+    else st.textContent = uiT('Проверка не удалась.');
     st.classList.add('is-err');
     st.hidden = false;
   } else {
@@ -1849,32 +1859,38 @@ function applyWebUpdateCheckUI(j) {
   webUpdSetOnlineApplyEnabled(ua === true);
 }
 
+// A cached GET started on tab entry must never supersede a later manual check.
+var _webUpdCheckGeneration = 0;
 function loadWebUpdateStatus() {
+  const generation = ++_webUpdCheckGeneration;
   fetchWithTimeout('cgi-bin/web_update_check.cgi', {
     credentials: 'same-origin',
     cache: 'no-store'
   }, 8000)
     .then(function (r) { return r.json(); })
-    .then(applyWebUpdateCheckUI)
-    .catch(function () { webUpdSetOnlineApplyEnabled(false); });
+    .then(function (j) { if (generation === _webUpdCheckGeneration) applyWebUpdateCheckUI(j); })
+    .catch(function () { if (generation === _webUpdCheckGeneration) applyWebUpdateCheckUI(null); });
 }
 
 function checkWebUpdatesManual() {
+  const generation = ++_webUpdCheckGeneration;
   const btn = document.getElementById('web-upd-check-btn');
   if (btn) btn.disabled = true;
+  webUpdSetOnlineApplyEnabled(false);
   fetchWithTimeout('cgi-bin/web_update_check.cgi?force=1', {
     method: 'POST',
     credentials: 'same-origin',
     cache: 'no-store',
     headers: withCsrfHeaders()
-  }, 25000)
+  }, 30000)
     .then(function (r) { return r.json(); })
     .then(function (j) {
+      if (generation !== _webUpdCheckGeneration) return;
       applyWebUpdateCheckUI(j);
       if (j.error === 'unauthorized') {
         toast('Сессия истекла', 'error');
-      } else if (j.error && j.error !== 'no_cache_yet' && !j.remote_commit) {
-        toast('Проверка не удалась: ' + j.error, 'error');
+      } else if (j.error && j.error !== 'no_cache_yet') {
+        toast('Проверка не удалась.', 'error');
       } else {
         const ua = webUpdResolveAvailable(j);
         if (ua === true) toast('Доступно обновление', 'info');
@@ -1883,20 +1899,24 @@ function checkWebUpdatesManual() {
       }
     })
     .catch(function (e) {
-      webUpdSetOnlineApplyEnabled(false);
+      if (generation !== _webUpdCheckGeneration) return;
+      applyWebUpdateCheckUI(null);
+      _webUpdSetStatus('Проверка не удалась.', 'is-err');
       if (e && e.name === 'AbortError') {
         toast('Таймаут — повторите', 'error');
       } else {
         toast('Нет связи с сервером', 'error');
       }
     })
-    .finally(function () { if (btn) btn.disabled = false; });
+    .finally(function () { if (btn) btn.disabled = _webUpdTxnActive; });
 }
 
 var _webUpdPollTimer = null;
 var _webUpdPollBackoffMs = 2000;
 var _webUpdPollInFlight = false;
 var _webUpdTxnActive = false;
+var _webUpdExpected = null;
+var _webUpdFinalChecks = 0;
 var _webUpdOfflineReady = false;
 var _webUpdInspect = null;
 var _webUpdLastCheck = null;
@@ -1915,7 +1935,9 @@ var WEB_UPD_STAGE_UI = {
   applying: 'Установка…',
   verifying: 'Проверка сервисов…',
   committing: 'Проверка сервисов…',
-  done: 'Обновление установлено. Перезагрузка через 5 с…',
+  done: 'Обновление установлено. Страница обновится через 5 с…',
+  checking_version: 'Проверка установленной версии…',
+  unconfirmed: 'Установка не подтверждена. Проверьте текущую версию и журнал событий.',
   disconnect: 'Плата применяет обновление. Повторное подключение…',
   error: 'Ошибка',
   cancelled: 'Обновление отменено',
@@ -2016,6 +2038,8 @@ function _webUpdIsTerminal(j) {
 function _webUpdIsBusy(j) {
   if (!j) return false;
   var stage = String(j.stage || '').trim();
+  // An inspected upload waits for the operator. No runner is polling it.
+  if (stage === 'uploaded') return false;
   if (stage && stage !== 'idle' && stage !== 'done' && stage !== 'error' &&
       stage !== 'cancelled' && stage !== 'rolled_back') return true;
   return _webUpdLegacyStatus(j) === 'running';
@@ -2042,27 +2066,62 @@ function initOfflineUpdateUi() {
   probeOfflineUpdateCapability();
 }
 
-function probeOfflineUpdateCapability() {
-  // Resume shared apply polling if a transaction is already running.
+// A reload may straddle the controller restart. Scope the pending receipt to
+// this tab and panel path (including the controller prefix in the cloud).
+function webUpdReceiptKey() {
+  return 'sa02m-update:' + location.pathname;
+}
+
+function webUpdSaveExpected(expected) {
+  _webUpdExpected = expected;
+  try {
+    const key = webUpdReceiptKey();
+    if (expected) sessionStorage.setItem(key, JSON.stringify(expected));
+    else sessionStorage.removeItem(key);
+  } catch (_) { /* In-memory matching still works without session storage. */ }
+}
+
+function webUpdResume() {
+  if (_webUpdTxnActive) return;
+  let pending;
+  try {
+    pending = JSON.parse(sessionStorage.getItem(webUpdReceiptKey()));
+  } catch (_) { /* No previous receipt in this tab. */ }
+  if (pending && typeof pending.id === 'string' && typeof pending.version === 'string') {
+    _webUpdTxnActive = true;
+    webUpdSetOnlineApplyEnabled(false);
+    _webUpdExpected = pending;
+    _webUpdStartPolling();
+    return;
+  }
+  // An unrelated finished operation on first visit is not a confirmation.
   fetchWithTimeout('cgi-bin/web_update_apply.cgi', {
     credentials: 'same-origin',
     cache: 'no-store'
   }, 8000)
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (j) {
-      if (j && _webUpdIsBusy(j)) {
+      if (!_webUpdTxnActive && j && _webUpdIsBusy(j) && !_webUpdIsTerminal(j)) {
         _webUpdTxnActive = true;
+        webUpdSetOnlineApplyEnabled(false);
+        setOfflineUpdateEnabled(_webUpdOfflineReady);
+        var fileApply = document.getElementById('web-upd-file-apply-btn');
+        if (fileApply) fileApply.disabled = true;
         _webUpdApplyTxnUI(j);
+        // A different tab can observe progress but did not accept this install.
         _webUpdStartPolling();
       }
     })
     .catch(function () { /* ignore */ });
+}
 
-  // Capability: upload CGI answers JSON (404 not_found = ready, no package yet).
+function probeOfflineUpdateCapability() {
+  webUpdResume();
+  // Inspection can revalidate the whole package on reload (controller limit 120 s).
   fetchWithTimeout('cgi-bin/web_update_upload.cgi', {
     credentials: 'same-origin',
     cache: 'no-store'
-  }, 8000)
+  }, 125000)
     .then(function (r) {
       return r.text().then(function (t) {
         var j = null;
@@ -2072,13 +2131,14 @@ function probeOfflineUpdateCapability() {
     })
     .then(function (x) {
       var j = x.j;
-      if (!j || typeof j !== 'object') {
+      if (!x.r.ok || !j || typeof j !== 'object' || j.error === 'unauthorized') {
+        applyOfflineInspectUI(null);
         setOfflineUpdateEnabled(false);
         return;
       }
-      if (j.error === 'unauthorized') return;
       var msg = String(j.error_message || j.error || '');
       if (j.error_code === 'E_CMD' && /missing|inspect|upload_receive|sudo/i.test(msg)) {
+        applyOfflineInspectUI(null);
         setOfflineUpdateEnabled(false,
           'Доступно после обновления до версии с поддержкой загрузки из файла');
         return;
@@ -2086,26 +2146,41 @@ function probeOfflineUpdateCapability() {
       setOfflineUpdateEnabled(true);
       if (j.inspect && typeof j.inspect === 'object' && j.ok !== false) {
         applyOfflineInspectUI(j.inspect, j);
+      } else if (!_webUpdTxnActive) {
+        applyOfflineInspectUI(null);
       }
     })
     .catch(function () {
+      applyOfflineInspectUI(null);
       setOfflineUpdateEnabled(false);
     });
 }
 
 function pickOfflineUpdateFile() {
   var input = document.getElementById('web-upd-file-input');
-  if (!input || input.disabled) return;
+  if (_webUpdTxnActive || !input || input.disabled) return;
   input.value = '';
   input.onchange = function () {
     var file = input.files && input.files[0];
-    if (file) uploadOfflineUpdateFile(file);
+    if (file && !_webUpdTxnActive) {
+      applyOfflineInspectUI(null);
+      uploadOfflineUpdateFile(file);
+    }
   };
   input.click();
 }
 
 function applyOfflineInspectUI(inspect, wrap) {
-  _webUpdInspect = inspect || null;
+  _webUpdInspect = inspect && inspect.signature_ok === true && inspect.compatible === true &&
+    typeof inspect.version === 'string' && compareSemver(inspect.version, '0.0.0') === 1 &&
+    (!wrap || wrap.ok !== false) ? inspect : null;
+  var applyBtn = document.getElementById('web-upd-file-apply-btn');
+  if (applyBtn) applyBtn.disabled = !_webUpdInspect || _webUpdTxnActive;
+  var cancelBtn = document.getElementById('web-upd-file-cancel-btn');
+  if (cancelBtn && !_webUpdTxnActive) {
+    cancelBtn.hidden = !inspect;
+    cancelBtn.disabled = !inspect;
+  }
   var box = document.getElementById('web-upd-inspect');
   if (!box) return;
   if (!inspect) {
@@ -2116,9 +2191,9 @@ function applyOfflineInspectUI(inspect, wrap) {
   setText('web-upd-pkg-ver', inspect.version || (wrap && wrap.target_version) || '—');
   setText('web-upd-pkg-commit', inspect.commit || inspect.repo_commit || '—');
   var sigOk = inspect.signature_ok;
-  setText('web-upd-pkg-sig', sigOk === true ? 'OK' : (sigOk === false ? 'нет' : '—'));
+  setText('web-upd-pkg-sig', sigOk === true ? 'OK' : (sigOk === false ? uiT('нет') : '—'));
   var compat = inspect.compatible;
-  setText('web-upd-pkg-compat', compat === true ? 'да' : (compat === false ? 'нет' : '—'));
+  setText('web-upd-pkg-compat', compat === true ? uiT('да') : (compat === false ? uiT('нет') : '—'));
   var warnEl = document.getElementById('web-upd-pkg-warnings');
   var warnings = inspect.warnings;
   if (warnEl) {
@@ -2130,10 +2205,7 @@ function applyOfflineInspectUI(inspect, wrap) {
       warnEl.textContent = '';
     }
   }
-  var applyBtn = document.getElementById('web-upd-file-apply-btn');
-  if (applyBtn) {
-    applyBtn.disabled = compat === false || sigOk === false || _webUpdTxnActive;
-  }
+  return !!_webUpdInspect;
 }
 
 function uploadOfflineUpdateFile(file) {
@@ -2211,14 +2283,18 @@ function uploadOfflineUpdateFile(file) {
       toast('Ошибка: ' + err, 'error');
       return;
     }
-    _webUpdSetStatus('Проверка пакета…', 'is-warn');
-    _webUpdSetProgress(100, '100%');
-    applyOfflineInspectUI(j.inspect || j, j);
+    _webUpdSetProgress(null, '');
+    if (!applyOfflineInspectUI(j.inspect || j, j)) {
+      _webUpdSetStatus('Пакет не прошёл проверку.', 'is-err');
+      return;
+    }
+    _webUpdSetStatus('Пакет проверен. Можно установить обновление.', 'is-ok');
     toast('Пакет загружен', 'success');
   });
 }
 
 function applyOfflineUpdate() {
+  if (_webUpdTxnActive) return;
   if (!_webUpdInspect) {
     toast('Сначала загрузите пакет .sa02m', 'error');
     return;
@@ -2246,23 +2322,25 @@ function applyOfflineUpdate() {
     credentials: 'same-origin',
     cache: 'no-store',
     headers: withCsrfHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ action: 'apply', confirm_version: ver, source: 'file' })
-  }, 15000)
+    body: JSON.stringify({ confirm_version: ver })
+  }, 60000)
     .then(function (r) { return r.json().then(function (j) { return { r: r, j: j }; }); })
     .then(function (x) {
       var j = x.j || {};
       var refusal = webUpdApplyRefusal(j);
-      if (refusal) { _webUpdFinishRefused(refusal, j.log); return; }
-      if (x.r.status === 202 || j.ok === true || _webUpdIsBusy(j) ||
-          _webUpdLegacyStatus(j) === 'running' || _webUpdLegacyStatus(j) === 'idle') {
-        _webUpdStartPolling();
+      if (refusal) {
+        _webUpdFinishRefused(refusal, j.log);
+        if (applyBtn) applyBtn.disabled = !_webUpdInspect;
         return;
       }
-      _webUpdFinish(j.stage === 'done' || _webUpdLegacyStatus(j) === 'done' ? 'done' : 'error',
-        j.log || j.error_message || '');
+      if (j.ok !== false && (x.r.status === 202 || _webUpdIsBusy(j))) {
+        _webUpdStartPolling(j, ver);
+        return;
+      }
+      _webUpdFinish('error', j.log || j.error_message || '');
     })
     .catch(function () {
-      _webUpdFinish('error', 'Нет ответа от сервера');
+      _webUpdConfirmError('error', 'Нет ответа от сервера');
     });
 }
 
@@ -2358,21 +2436,25 @@ function applyWebUpdate() {
   _webUpdSetStatus('Загрузка и установка обновления…', 'is-warn');
   _webUpdShowLog('=== Обновление ===\nОбновление запущено…');
 
+  const headers = {};
+  const selection = _webUpdLastCheck.selection;
+  const expectedVersion = _webUpdLastCheck.remote_version;
+  if (selection) headers['X-SA02M-Update'] = selection;
   fetchWithTimeout('cgi-bin/web_update_apply.cgi', {
     method: 'POST',
     credentials: 'same-origin',
     cache: 'no-store',
-    headers: withCsrfHeaders()
+    headers: withCsrfHeaders(headers)
   }, 10000)
     .then(function (r) { return r.json(); })
     .then(function (j) {
       const refusal = webUpdApplyRefusal(j);
       if (refusal) {
         _webUpdFinishRefused(refusal, j.log || '');
-      } else if (j.status === 'running' || j.status === 'idle' || _webUpdIsBusy(j)) {
-        _webUpdStartPolling();
+      } else if (j.ok !== false && (j.status === 'running' || j.status === 'idle' || _webUpdIsBusy(j))) {
+        _webUpdStartPolling(j, expectedVersion);
       } else {
-        _webUpdConfirmError(j.status || j.stage || 'error', j.log || '');
+        _webUpdConfirmError('error', j.log || '');
       }
     })
     .catch(function () {
@@ -2397,7 +2479,7 @@ function _webUpdConfirmError(status, log) {
     }, 8000)
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (j2) {
-        if (j2 && _webUpdIsBusy(j2)) {
+        if (j2 && _webUpdIsBusy(j2) && j2.stage !== 'done' && _webUpdLegacyStatus(j2) !== 'done') {
           _webUpdApplyTxnUI(j2);
           _webUpdStartPolling();
           return;
@@ -2459,6 +2541,15 @@ function _webUpdSchedulePoll(delayMs) {
   }, delayMs);
 }
 
+function webUpdConfirmed(j, expected) {
+  return !!(expected && expected.id && expected.id === j.transaction_id &&
+    j.ok === true && !j.stale && !j.error && !j.error_code && j.runner_alive !== true && j.operation === 'update' &&
+    j.stage === 'done' && j.result === 'success' && j.status === 'done' && _webUpdLegacyStatus(j) === 'done' &&
+    typeof j.target_version === 'string' && typeof j.installed_version === 'string' &&
+    compareSemver(expected.version, j.target_version) === 0 &&
+    compareSemver(expected.version, j.installed_version) === 0);
+}
+
 function _webUpdPollOnce() {
   if (_webUpdPollInFlight) return;
   _webUpdPollInFlight = true;
@@ -2471,17 +2562,43 @@ function _webUpdPollOnce() {
     })
     .then(function (j) {
       _webUpdPollBackoffMs = 2000;
-      _webUpdApplyTxnUI(j);
-      if (_webUpdIsTerminal(j)) {
+      if (!j || j.error === 'unauthorized') throw new Error('update status unavailable');
+      const expected = _webUpdExpected;
+      const foreign = expected && expected.id && j.transaction_id !== expected.id;
+      const done = j.stage === 'done' || _webUpdLegacyStatus(j) === 'done';
+      // The runner writes "done" before it releases the launcher's PID lock.
+      if (!foreign && j.stage === 'done' && (_webUpdLegacyStatus(j) === 'running' || j.runner_alive === true) &&
+          !j.stale && _webUpdFinalChecks++ < 5) {
         _webUpdPollInFlight = false;
+        _webUpdSetStatus(WEB_UPD_STAGE_UI.checking_version, 'is-warn');
+        _webUpdSchedulePoll(2000);
+        return;
+      }
+      // Check before rendering. Even a transient green "done" is misleading
+      // when a reboot exposes an earlier journal or an older CGI.
+      if (foreign || _webUpdIsTerminal(j) || !_webUpdIsBusy(j)) {
+        _webUpdPollInFlight = false;
+        webUpdSaveExpected(null);
+        ++_webUpdCheckGeneration;
+        if (foreign || (done && !webUpdConfirmed(j, expected)) || !_webUpdIsTerminal(j)) {
+          _webUpdFinish('unconfirmed', '');
+          return;
+        }
+        if (done) setText('web-upd-deployed-ver', j.installed_version);
+        if (j.stage === 'cancelled') {
+          applyOfflineInspectUI(null);
+          _webUpdFinish('cancelled', j.log || '');
+          return;
+        }
         var keepText = (j.stale === true || j.stage === 'rolled_back') ? _webUpdStageText(j) : '';
         _webUpdFinish(
-          (j.stage === 'done' || _webUpdLegacyStatus(j) === 'done') ? 'done' : 'error',
+          done ? 'done' : 'error',
           j.log || j.error_message || '',
           keepText
         );
         return;
       }
+      _webUpdApplyTxnUI(j);
       _webUpdPollInFlight = false;
       _webUpdSchedulePoll(2000);
     })
@@ -2496,7 +2613,14 @@ function _webUpdPollOnce() {
     });
 }
 
-function _webUpdStartPolling() {
+function _webUpdStartPolling(accepted, version) {
+  if (accepted) {
+    webUpdSaveExpected({
+      id: accepted.ok === true && typeof accepted.transaction_id === 'string' ? accepted.transaction_id : '',
+      version: typeof version === 'string' ? version : ''
+    });
+  }
+  _webUpdFinalChecks = 0;
   _webUpdPollBackoffMs = 2000;
   if (_webUpdPollTimer) clearTimeout(_webUpdPollTimer);
   _webUpdPollTimer = null;
@@ -2515,7 +2639,15 @@ function _webUpdFinish(status, log, text) {
   if (fileApply) fileApply.disabled = !_webUpdInspect;
   setOfflineUpdateEnabled(_webUpdOfflineReady);
   if (log) _webUpdShowLog(log);
-  if (status === 'done') {
+  if (status === 'unconfirmed') {
+    _webUpdSetStatus(WEB_UPD_STAGE_UI.unconfirmed, 'is-warn');
+    _webUpdSetProgress(null, '');
+    webUpdSetOnlineApplyEnabled(false);
+  } else if (status === 'cancelled') {
+    _webUpdSetStatus(WEB_UPD_STAGE_UI.cancelled, 'is-muted');
+    _webUpdSetProgress(null, '');
+    webUpdSetOnlineApplyEnabled(webUpdOnlineApplyAllowed(_webUpdLastCheck));
+  } else if (status === 'done') {
     _webUpdSetStatus(WEB_UPD_STAGE_UI.done, 'is-ok');
     _webUpdSetProgress(100, '100%');
     webUpdSetOnlineApplyEnabled(false);

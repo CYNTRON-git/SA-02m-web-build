@@ -1,5 +1,5 @@
 [Unit]
-Description=SA-02m web UI — проверка обновлений (GitHub)
+Description=SA-02m web UI — проверка обновлений (cyntron.ru, GitHub)
 Documentation=https://github.com/CYNTRON-git/SA-02m-web-build
 
 [Service]

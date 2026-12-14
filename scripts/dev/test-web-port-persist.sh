@@ -443,8 +443,11 @@ mf, with_site, url, site = sys.argv[1:5]
 deploy = [{"src": "www/network_config/VERSION", "dst": "/var/www/network_config/VERSION", "mode": "0644", "owner": ""}]
 if with_site == "1":
     deploy.append({"src": "etc/nginx/network_config.conf", "dst": site, "mode": "0644", "owner": "root:root"})
+version_path = mf + ".VERSION"
+with open(version_path, "w", encoding="utf-8") as stream:
+    stream.write("1.0.6.99\n")
 m = {"version": "1.0.6.99", "deploy": deploy,
-     "services": {"health": {"http_url": url, "units_active": [], "version_file": "/nonexistent/VERSION"}}}
+     "services": {"health": {"http_url": url, "units_active": [], "version_file": version_path}}}
 open(mf, "w", encoding="utf-8").write(json.dumps(m, indent=2, sort_keys=True) + "\n")
 PY
         cp "$S/staging/t1/meta/manifest.json" "$R/$1/manifest.orig"
@@ -468,6 +471,15 @@ PY
     }
     SITE_OF() { printf '%s\n' "$S/staging/t1/overlay/etc/nginx/network_config.conf"; }
     URL9="http://127.0.0.1:$PACKED/login.html"
+
+    stage dmissing 1 "$URL9"
+    mv "$S/staging/t1/meta/manifest.json.VERSION" "$S/staging/t1/meta/missing-version"
+    out=$(rrun dmissing "$PORT_LIB" 'SA02M_WEB_PORT=8080'); rc=$?
+    if [ "$rc" = 4 ] && [[ "$out" == *"HEALTH_FAIL:required version file missing"* ]]; then
+        ok "required version file missing after port fit refuses completion"
+    else
+        bad "missing version after port fit: rc $rc ($out)"
+    fi
 
     stage d2 1 "$URL9"; out=$(rrun d2 "$PORT_LIB" 'SA02M_WEB_PORT=8080'); rc=$?
     render_ref 8080 > "$T/ref8080"

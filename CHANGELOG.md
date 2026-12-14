@@ -5,6 +5,13 @@
 
 ---
 
+## 1.0.8.8 - Site-first updates and Modbus/MQTT driver project (December 2026)
+
+- Check cyntron.ru first, pin a selected release across download and apply, and hand the signed package to the existing file runner. Retain a clearly labelled GitHub fallback with a commit check for unavailable channels.
+- Fix the file confirmation request, preserve pending inspection after reload, and confirm completion against the accepted transaction and installed version. Refuse a missing required version file.
+- Prepare an offline site bundle with the same signed package and a dedicated index. Record hardware evidence separately from release readiness.
+- Version, export and test the Modbus/MQTT driver independently. Verify its embedded source snapshot and installed paths before signing a controller update.
+
 ## 1.0.8.7 - Device profiles and bridge readback (December 2026)
 
 - Include 52 SA register profiles for 42 current Wiren Board products, with on-demand web details, mode and firmware selectors, exact counters and explicit invalid-value handling.

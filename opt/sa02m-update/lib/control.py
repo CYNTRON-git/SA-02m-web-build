@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import PackageError
 from . import transaction as txnmod
+from . import site
 from .upload_receive import receive_multipart_file
 from .state_security import require_secure_state
 
@@ -34,12 +35,15 @@ def control_lock(statedir):
 class Controller:
     def __init__(self, statedir=Path("/var/lib/sa02m-update"),
                  inspect="/usr/local/libexec/sa02m-update-inspect",
-                 systemctl="/usr/bin/systemctl", require_secure=True):
+                 systemctl="/usr/bin/systemctl", require_secure=True, check_path=None,
+                 version_file=site.VERSION_FILE):
         self.state = Path(statedir)
         self.require_secure = require_secure
         self.package = self.state / "incoming/package.sa02m"
         self.inspect_cmd = inspect
         self.systemctl = systemctl
+        self.check_path = site.CHECK_FILE if require_secure else check_path
+        self.version_file = version_file
 
     def inspect(self):
         proc = subprocess.run([self.inspect_cmd, str(self.package)], capture_output=True,
@@ -97,7 +101,10 @@ class Controller:
             raise PackageError("E_CMD", "invalid operation")
         command = args[0]
         counts = {"upload": 3, "apply": 2, "inspect": 1, "online": 1, "cancel": 1, "factory-reset": 3}
-        if len(args) != counts[command]:
+        selection = ""
+        if command == "online" and len(args) == 2 and re.fullmatch("[a-f0-9]{64}", args[1]):
+            selection = args[1]
+        elif len(args) != counts[command]:
             raise PackageError("E_CMD", "invalid arguments")
         if command == "factory-reset" and args[1:] != ["SA02M-RESET", "true"]:
             raise PackageError("E_CANCEL", "exact confirmation and mandatory backup required")
@@ -122,8 +129,10 @@ class Controller:
                 return self.cancel(txn)
             if self.busy(txn):
                 same = ((command == "apply" and txn.get("source") == "file"
-                         and txn.get("target_version") == args[1])
-                        or (command == "online" and txn.get("source") == "github")
+                         and not txn.get("download_source") and txn.get("target_version") == args[1])
+                        or (command == "online" and (txn.get("source") == "github"
+                            or txn.get("download_source") == "site")
+                            and (not selection or txn.get("selection") == selection))
                         or (command == "factory-reset" and txn.get("operation") == "factory_reset"))
                 if same:
                     try:
@@ -179,6 +188,8 @@ class Controller:
                         raise PackageError("E_COMPAT", "invalid confirm_version")
                     info = self.inspect()
                     details = info.get("inspect") or info
+                    if details.get("signature_ok") is not True:
+                        raise PackageError("E_SIG", "signed package required")
                     if details.get("version") != args[1]:
                         raise PackageError("E_COMPAT", "confirmed version differs from package")
                     new = txnmod.default_transaction(source="file", stage="validating",
@@ -187,8 +198,12 @@ class Controller:
                     (self.state / "cancel").unlink(missing_ok=True)
                     return self.start(new, "sa02m-update.service")
                 # Download and apply share the same reservation; the launcher preserves its ID.
-                new = txnmod.default_transaction(source="github", stage="validating", package_path="")
-                new["download_pending"] = True
+                if self.check_path is not None:
+                    new = site.reserve(self.check_path, site.version_at(self.version_file), selection)
+                else:
+                    # Isolated controllers without a device filesystem.
+                    new = txnmod.default_transaction(source="github", stage="validating", package_path="")
+                    new["download_pending"] = True
                 (self.state / "cancel").unlink(missing_ok=True)
                 return self.start(new, "sa02m-update-download.service")
 

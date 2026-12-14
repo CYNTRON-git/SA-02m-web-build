@@ -861,6 +861,14 @@ def main() -> int:
             _die(f"payload VERSION {first!r} != pack version {version!r}")
 
         deploy = build_deploy_list(overlay_files, deploy_map, min_updater, overlay=overlay)
+        # Check the staged bytes and deployment paths before signing, including
+        # in --allow-dirty mode. The source-project tools stay off the board.
+        sys.path.insert(0, str(ROOT / "tools"))
+        from mqtt_driver.project import verify_package
+        try:
+            verify_package(overlay, deploy)
+        except (KeyError, TypeError, OSError, ValueError) as error:
+            _die(f"MQTT driver verification failed: {error}")
         payload_gz, unc_size = make_payload_tar_gz(overlay, overlay_files)
         manifest = build_manifest(
             version=version,

@@ -7,8 +7,8 @@
        iPhone top/bottom areas must match the page background, not a default). -->
   <meta name="theme-color" content="#161618" id="theme-color-meta">
   <title>СА-02м — Панель управления</title>
-  <link rel="icon" type="image/svg+xml" href="static/favicon_cyntron.svg?v=1.0.8.7&r=devhist1">
-  <link rel="stylesheet" href="static/css/main.css?v=1.0.8.7&r=ifwrite1">
+  <link rel="icon" type="image/svg+xml" href="static/favicon_cyntron.svg?v=1.0.8.8&r=devhist1">
+  <link rel="stylesheet" href="static/css/main.css?v=1.0.8.8&r=ifwrite1">
   <script>try{var _lt=localStorage.getItem('sa02m-theme')==='light';if(_lt)document.documentElement.setAttribute('data-theme','light');var _m=document.getElementById('theme-color-meta');if(_m)_m.setAttribute('content',_lt?'#ececf3':'#161618');}catch(e){}</script>
 </head>
 <body>
@@ -21,8 +21,8 @@
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
     </button>
     <div class="topbar-logo">
-      <img class="topbar-logo-img" src="static/logo-vector_cyntron.svg?v=1.0.8.7&r=devhist1" height="28" width="120" alt="ЦИНТРОН" title="Сведения">
-      <img class="topbar-logo-chip" src="static/logo-chip_cyntron.svg?v=1.0.8.7&r=devhist1" height="28" width="28" alt="ЦИНТРОН" title="Сведения">
+      <img class="topbar-logo-img" src="static/logo-vector_cyntron.svg?v=1.0.8.8&r=devhist1" height="28" width="120" alt="ЦИНТРОН" title="Сведения">
+      <img class="topbar-logo-chip" src="static/logo-chip_cyntron.svg?v=1.0.8.8&r=devhist1" height="28" width="28" alt="ЦИНТРОН" title="Сведения">
     </div>
     <div class="topbar-branding">
       <span class="topbar-brand-text" id="device-title">Сервер автоматизации СА-02м</span><span class="topbar-brand-short" id="device-title-short">СА-02м</span><span class="topbar-brand-ver" id="app-version" title="Версия веб-интерфейса"></span>
@@ -1073,6 +1073,7 @@
                   <dl class="web-upd-meta">
                     <div><dt data-i18n="Текущая версия">Текущая версия</dt><dd id="web-upd-deployed-ver">—</dd></div>
                     <div><dt data-i18n="Доступная версия">Доступная версия</dt><dd id="web-upd-remote-ver">—</dd></div>
+                    <div><dt data-i18n="Источник">Источник</dt><dd id="web-upd-source">—</dd></div>
                     <div><dt data-i18n="Проверка">Проверка</dt><dd id="web-upd-checked" class="mono">—</dd></div>
                   </dl>
                   <div class="btn-group system-manage-tile-foot-row web-upd-section-actions">
@@ -1097,7 +1098,7 @@
                     </dl>
                     <p id="web-upd-pkg-warnings" class="field-hint web-upd-pkg-warnings" hidden></p>
                     <div class="btn-group web-upd-section-actions">
-                      <button type="button" class="btn btn-warn" id="web-upd-file-apply-btn" onclick="applyOfflineUpdate()" data-i18n="Создать резервную копию и установить">Создать резервную копию и установить</button>
+                      <button type="button" class="btn btn-warn" id="web-upd-file-apply-btn" disabled onclick="applyOfflineUpdate()" data-i18n="Создать резервную копию и установить">Создать резервную копию и установить</button>
                       <button type="button" class="btn btn-sm" id="web-upd-file-cancel-btn" onclick="cancelOfflineUpdate()" hidden data-i18n="Отменить">Отменить</button>
                     </div>
                   </div>
@@ -1866,31 +1867,31 @@
   </div>
 </div>
 
-<script src="static/js/i18n.js?v=1.0.8.7&r=presence83"></script>
-<script src="static/js/app.js?v=1.0.8.7&r=audio1"></script>
-<script src="static/js/app/status.js?v=1.0.8.7&r=mplcdeploy1"></script>
-<script src="static/js/app/hw.js?v=1.0.8.7&r=usbclock2"></script>
-<script src="static/js/app/rs485.js?v=1.0.8.7&r=presence83"></script>
-<script src="static/js/app/forms.js?v=1.0.8.7&r=tzkeep1"></script>
-<script src="static/js/app/services.js?v=1.0.8.7&r=services83"></script>
-<script src="static/js/app/misc.js?v=1.0.8.7&r=console83"></script>
-<script src="static/js/app/init.js?v=1.0.8.7&r=cloud53a"></script>
-<script src="static/js/app/nav.js?v=1.0.8.7&r=navscroll2"></script>
-<script src="static/js/flasher/led.js?v=1.0.8.7&r=led1"></script>
-<script src="static/js/flasher/bridge-relink.js?v=1.0.8.7&r=mtd1"></script>
-<script src="static/js/flasher/mtd.js?v=1.0.8.7&r=mtd3"></script>
-<script src="static/js/flasher.js?v=1.0.8.7&r=fl2"></script>
-<script type="module" src="static/js/mqtt.js?v=1.0.8.7&r=dtvauto1"></script>
-<script src="static/js/gateway.js?v=1.0.8.7&r=gwport2"></script>
-<script type="module" src="static/js/devices.js?v=1.0.8.7&r=presence83"></script>
-<script src="static/js/cloud.js?v=1.0.8.7&r=audit39a"></script>
-<script src="static/js/app/alice.js?v=1.0.8.7&r=alicepoll2"></script>
-<script src="static/js/app/smarthome.js?v=1.0.8.7&r=modalreader1"></script>
-<script src="static/js/app/homekit.js?v=1.0.8.7&r=syssub1"></script>
-<script src="static/js/app/homeconnect.js?v=1.0.8.7&r=syssub1"></script>
-<script src="static/js/app/agentapi.js?v=1.0.8.7&r=lean1"></script>
-<script src="static/js/app/audio.js?v=1.0.8.7&r=lmguard1"></script>
-<script src="static/js/devices-kpi-fit.js?v=1.0.8.7&r=kpifit1"></script>
+<script src="static/js/i18n.js?v=1.0.8.8&r=presence83"></script>
+<script src="static/js/app.js?v=1.0.8.8&r=audio1"></script>
+<script src="static/js/app/status.js?v=1.0.8.8&r=mplcdeploy1"></script>
+<script src="static/js/app/hw.js?v=1.0.8.8&r=usbclock2"></script>
+<script src="static/js/app/rs485.js?v=1.0.8.8&r=presence83"></script>
+<script src="static/js/app/forms.js?v=1.0.8.8&r=tzkeep1"></script>
+<script src="static/js/app/services.js?v=1.0.8.8&r=services83"></script>
+<script src="static/js/app/misc.js?v=1.0.8.8&r=console83"></script>
+<script src="static/js/app/init.js?v=1.0.8.8&r=cloud53a"></script>
+<script src="static/js/app/nav.js?v=1.0.8.8&r=navscroll2"></script>
+<script src="static/js/flasher/led.js?v=1.0.8.8&r=led1"></script>
+<script src="static/js/flasher/bridge-relink.js?v=1.0.8.8&r=mtd1"></script>
+<script src="static/js/flasher/mtd.js?v=1.0.8.8&r=mtd3"></script>
+<script src="static/js/flasher.js?v=1.0.8.8&r=fl2"></script>
+<script type="module" src="static/js/mqtt.js?v=1.0.8.8&r=dtvauto1"></script>
+<script src="static/js/gateway.js?v=1.0.8.8&r=gwport2"></script>
+<script type="module" src="static/js/devices.js?v=1.0.8.8&r=presence83"></script>
+<script src="static/js/cloud.js?v=1.0.8.8&r=audit39a"></script>
+<script src="static/js/app/alice.js?v=1.0.8.8&r=alicepoll2"></script>
+<script src="static/js/app/smarthome.js?v=1.0.8.8&r=modalreader1"></script>
+<script src="static/js/app/homekit.js?v=1.0.8.8&r=syssub1"></script>
+<script src="static/js/app/homeconnect.js?v=1.0.8.8&r=syssub1"></script>
+<script src="static/js/app/agentapi.js?v=1.0.8.8&r=lean1"></script>
+<script src="static/js/app/audio.js?v=1.0.8.8&r=lmguard1"></script>
+<script src="static/js/devices-kpi-fit.js?v=1.0.8.8&r=kpifit1"></script>
 
 <div id="dev-modal" class="dev-modal" hidden>
   <div class="dev-modal-backdrop" id="dev-modal-backdrop"></div>

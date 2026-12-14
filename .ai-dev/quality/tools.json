@@ -806,6 +806,7 @@
       "run": "bash .ai-dev/quality/checks/pytest-suite.sh py-unit-update opt/sa02m-update cryptography",
       "beat": "build",
       "covers": [
+        "tools/update/prepare_site.py", "tools/update/site.html.in", "etc/sa02m-web-update-check.sh", "etc/sa02m-web-update-apply.sh",
         "opt/sa02m-update/",
         ".ai-dev/quality/checks/pytest-suite.sh",
         "scripts/pack-offline-update.py",
@@ -1464,6 +1465,25 @@
       "beat": "build",
       "covers": ["www/network_config/cgi-bin/web_update_apply.cgi", "www/network_config/cgi-bin/lib_web_update.sh", "www/network_config/cgi-bin/reboot.cgi", "www/network_config/cgi-bin/lib_web_auth.sh", "scripts/dev/test-web-update-apply-guard.sh", "docs/contracts/web-update.md", "docs/contracts/cloud-panel-proxy.md"],
       "init": "bash + python3 + coreutils (present everywhere the project builds) — run on demand: bash scripts/dev/test-web-update-apply-guard.sh"
+    },
+    {
+      "id": "test-web-update-flow",
+      "checks": "Run the shipped panel in a VM, send its file request to the real Bash CGI and check site selection, inspection, resume and error states.",
+      "config": null,
+      "run": "node --test scripts/dev/test-web-update-flow.mjs",
+      "beat": "build",
+      "covers": ["www/network_config/static/js/app/status.js", "www/network_config/cgi-bin/web_update_apply.cgi", "www/network_config/cgi-bin/web_update_check.cgi", "www/network_config/cgi-bin/lib_web_update_control.sh", "www/network_config/cgi-bin/lib_web_auth.sh", "scripts/dev/test-web-update-flow.mjs", "docs/contracts/web-update.md"],
+      "init": "Node 18+, Bash, Python 3 and coreutils"
+    },
+    {
+      "id": "mqtt-driver-project",
+      "mutationExempt": "Runs isolated driver tests and negative packaging and import tests on actual bytes without matching source text.",
+      "checks": "Verify the pinned Modbus/MQTT project and run its isolated driver and packaging tests.",
+      "config": null,
+      "run": "python3 tools/mqtt_driver/project.py test && python3 tools/mqtt_driver/test_project.py",
+      "beat": "build",
+      "covers": ["tools/mqtt_driver/", "opt/sa02m-modbus-mqtt/", "tools/wb_profiles/", "opt/sa02m-led/", "opt/sa02m-spodes/", "opt/sa02m-carel/", "opt/sa02m-port-coordinator/", "scripts/pack-offline-update.py"],
+      "init": "Python 3.12 with standard library"
     },
     {
       "id": "test-web-update-semver",
