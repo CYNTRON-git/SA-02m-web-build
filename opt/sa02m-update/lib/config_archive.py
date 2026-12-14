@@ -18,7 +18,7 @@ import struct
 import tempfile
 
 from .config_archive_policy import (
-    ArchiveError, CHUNK, MAX_ARCHIVE_BYTES, MAX_FILES, MQTT_TEMPLATES, STATE_DIR, candidates,
+    ArchiveError, CHUNK, LIVE_PATHS, MAX_ARCHIVE_BYTES, MAX_FILES, MQTT_TEMPLATES, STATE_DIR, candidates,
     directory, group, new_file, permissions, regular, validate_content,
 )
 
@@ -242,7 +242,7 @@ class ConfigArchive:
         return {
             "files": len(live), "changed": len(changes), "created_at": doc["created_at"],
             "groups": sorted(groups), "preview_id": preview_id, "changes": changes,
-            "reboot_required": bool(changes),
+            "reboot_required": any(path not in LIVE_PATHS for path in changes),
         }, live
 
     @_guard

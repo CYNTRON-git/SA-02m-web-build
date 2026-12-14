@@ -85,7 +85,7 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(len(entries.splitlines()), 3)
         self.assertIn("MQTT", entries)
         self.assertIn("/etc/sa02m-modbus-mqtt.yaml", entries)
-        self.assertIn("требуется перезагрузка", entries)
+        self.assertIn("запуск перезагрузки не подтверждён", entries)
         self.assertNotIn("a"*64, entries)
         self.assertNotIn(json.loads(msg)["preview_id"], entries)
         self.assertNotIn("change", entries)
@@ -101,6 +101,80 @@ class TransportTests(unittest.TestCase):
             self.assertTrue(self.call("restore", msg)["ok"])
         self.assertEqual(self.target.read_text(), "old")
         self.assertEqual(self.call("restore", msg)["error_code"], "E_DEVICE")
+
+    def test_reboot_admission_is_after_commit_and_only_once(self):
+        msg = self.consent()
+        def check(controller, archive, report):
+            self.assertFalse(archive.pending.exists())
+            self.assertTrue(report["reboot_required"])
+            self.assertEqual(self.target.read_text(), "old")
+            return True
+        with patch("lib.config_control._finish_restore", side_effect=check) as send:
+            self.assertTrue(self.call("restore", msg)["reboot_accepted"])
+            self.assertEqual(self.call("restore", msg)["error_code"], "E_DEVICE")
+            send.assert_called_once()
+        self.assertIn("перезагрузка принята", (self.c.state/"config-archive.log").read_text())
+
+    def test_live_files_and_mixed_restore(self):
+        from lib.config_archive import ConfigArchive
+        from lib.config_archive_policy import LIVE_PATHS
+        from lib.config_control import _finish_restore
+        paths = [self.root/name.lstrip("/") for name in LIVE_PATHS]
+        self.assertEqual(len(paths), 4)
+        for file in paths:
+            file.parent.mkdir(exist_ok=True, parents=True)
+            file.write_text("{}")
+        data = self.call("export")
+        for file in paths:
+            file.write_text("{}\n")
+        preview = self.call("preview", data)
+        self.assertFalse(preview["reboot_required"])
+        self.assertEqual(preview["changed"], 4)
+        msg = json.dumps(dict(confirm=True, preview_id=preview["preview_id"])).encode()
+        with patch("lib.config_control._admit_reboot") as send:
+            result = self.call("restore", msg)
+            self.assertTrue(result["ok"])
+            self.assertFalse(result["reboot_accepted"])
+            self.assertFalse(_finish_restore(Controller(), ConfigArchive(), result))
+            send.assert_not_called()
+            self.target.write_text("other")
+            paths[0].write_text("{}\n")
+            mixed = self.call("preview", data)
+            self.assertTrue(mixed["reboot_required"])
+            send.assert_not_called()
+            send.return_value = True
+            self.assertTrue(_finish_restore(Controller(), ConfigArchive(), mixed))
+            self.assertEqual(send.call_args.args[1], "/usr/local/sbin/sa02m-web-reboot.sh")
+
+    def test_pending_reboot_interlocks_both_controllers(self):
+        self.c.require_secure = True
+        with (patch("lib.config_control.require_secure_state"),
+              patch("lib.config_control.require_memory"),
+              patch("lib.config_control.reboot_pending", return_value=True),
+              patch("lib.control.require_secure_state"),
+              patch("lib.control.reboot_pending", return_value=True),
+              patch("lib.config_control.record"),
+              patch("lib.config_control.subprocess.run") as run):
+            self.assertEqual(self.call("export")["error_code"], "E_BUSY")
+            with self.assertRaises(PackageError) as refusal:
+                self.c.execute(["inspect"], io.BytesIO())
+            self.assertEqual(refusal.exception.code, "E_BUSY")
+            run.assert_not_called()
+
+    def test_worker_admission_and_timeout_do_not_repeat(self):
+        import subprocess
+        from lib.config_control import _admit_reboot
+        from lib.control import reboot_pending
+        marker = self.root/"run/reboot"
+        self.assertFalse(reboot_pending(marker))
+        for error in (None, OSError(), subprocess.TimeoutExpired("worker", 15), subprocess.CalledProcessError(1, "worker")):
+            with patch("lib.config_control.subprocess.run", side_effect=error) as launch:
+                self.assertEqual(_admit_reboot(marker, "/fixture/helper"), error is None)
+                launch.assert_called_once()
+                self.assertEqual(launch.call_args.args[0], ["/fixture/helper"])
+                self.assertTrue(reboot_pending(marker))
+            with patch("lib.control.time.monotonic", return_value=1e12):
+                self.assertFalse(reboot_pending(marker))
 
     def test_late_change_survives(self):
         msg = self.consent()

@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import traceback
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -30,6 +31,22 @@ def control_lock(statedir):
         except BlockingIOError as exc:
             raise PackageError("E_LOCK", "update control busy") from exc
         yield
+
+
+REBOOT_MARKER = Path("/run/sa02m-config-reboot.json")
+REBOOT_GUARD_SECONDS = 180
+
+
+def reboot_pending(marker=REBOOT_MARKER):
+    # Root-owned tmpfs, cleared on boot. Bound the interlock if the reboot
+    # worker was admitted but failed before it could request shutdown.
+    try:
+        until = json.loads(marker.read_bytes())["until"]
+        return 0 < until - time.monotonic() <= REBOOT_GUARD_SECONDS
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
 
 
 def require_memory(minimum_mib, meminfo=Path("/proc/meminfo")):
@@ -132,6 +149,8 @@ class Controller:
                 if not caps.get("control_v1") or not caps.get("port_maintenance_v1"):
                     raise PackageError("E_BOOTSTRAP_REQUIRED", "run install.sh --refresh before updating")
         with control_lock(self.state):
+            if self.require_secure and reboot_pending():
+                raise PackageError("E_BUSY", "configuration reboot in progress")
             if self.require_secure and os.path.lexists("/var/lib/sa02m-config-archive/pending"):
                 raise PackageError("E_RECOVERY_REQUIRED", "unfinished configuration restore")
             txn = txnmod.load_transaction(self.state)

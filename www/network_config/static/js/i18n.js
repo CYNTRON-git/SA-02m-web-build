@@ -1068,7 +1068,8 @@
     'Проверка архива…': 'Checking archive…',
     'Восстановление настроек…': 'Restoring settings…',
     'Повтор через 2 с…': 'Retrying in 2 s…',
-    'Настройки восстановлены. Перезагрузите контроллер': 'Settings restored. Reboot the controller',
+    'Восстановить и перезагрузить': 'Restore and reboot',
+    'Настройки восстановлены. Перезагрузка не подтверждена': 'Settings restored. Reboot not confirmed',
     'Настройки восстановлены': 'Settings restored',
     'Выбрать файл': 'Choose file',
     // «Обновление проекта MPLC» — upload + deploy a MasterSCADA project.

@@ -29,7 +29,8 @@ def _line(operation, report, size):
             fields.append(f'различий {report["changed"]}')
             fields.extend(report["changes"])
         if operation == "restore" and report["reboot_required"]:
-            fields.append("требуется перезагрузка")
+            fields.append("перезагрузка принята" if report["reboot_accepted"]
+                          else "запуск перезагрузки не подтверждён")
     else:
         fields.append("отказ " + report["error_code"])
     # Source fields are policy-checked. Keep the journal one event per line.

@@ -28,7 +28,7 @@ function download(headers = {}, content = 'SA02M-CONFIG\x00\x02sample') {
 function panel(...responses) {
   const nodes = new Map(), requests = [], saved = [], timeouts = [], clones = [];
   function el(id) {
-    if (!nodes.has(id)) nodes.set(id, {hidden: false, value: '', textContent: '', disabled: false, click() {}});
+    if (!nodes.has(id)) nodes.set(id, {hidden: false, value: '', textContent: '', disabled: false, click() {}, setAttribute(key, value) { this[key] = value; }});
     return nodes.get(id);
   }
   const retries = [];
@@ -118,7 +118,7 @@ test('export rejects HTTP 200 errors, wrong format, size disagreement and trunca
 });
 
 test('file preview precedes explicit approval and a single restore of the inspected id', async () => {
-  const {ui, el, requests} = panel(Response.json(sample), Response.json(sample));
+  const {ui, el, requests, timeouts} = panel(Response.json(sample), Response.json({...sample,reboot_accepted:true}));
   const file = pick();
   await ui.restoreConfigArchive();
   assert.equal(requests.length, 0);
@@ -145,10 +145,26 @@ test('file preview precedes explicit approval and a single restore of the inspec
   assert.equal(requests[1].headers['X-SA02M-CSRF'], 'mock');
   assert.deepEqual(JSON.parse(requests[1].body), {confirm:true, preview_id:sample.preview_id});
   assert.equal(el('config-archive-preview').hidden, true);
-  assert.equal(el('config-archive-status').textContent, 'Настройки восстановлены. Перезагрузите контроллер');
+  assert.equal(el('config-archive-status').textContent, 'Настройки восстановлены');
+  assert.equal(el('config-archive-apply').textContent, 'Восстановить и перезагрузить');
+  assert.ok(timeouts.includes(180000));
   assert.equal(el('config-archive-actions').hidden, false);
   await ui.restoreConfigArchive();
   assert.equal(requests.length, 2);
+});
+
+test('live restore and uncertain reboot admission never reload or retry', async () => {
+  for (const cold of [true, false]) {
+    const preview = {...sample, reboot_required:cold};
+    const {ui, el, requests, timeouts} = panel(Response.json(preview),Response.json({...preview,reboot_accepted:false}));
+    await ui.previewConfigArchive(pick());
+    assert.equal(el('config-archive-apply').textContent, cold ? 'Восстановить и перезагрузить' : 'Подтвердить восстановление');
+    await ui.restoreConfigArchive();
+    assert.equal(el('config-archive-status').textContent, cold ?
+      'Настройки восстановлены. Перезагрузка не подтверждена' : 'Настройки восстановлены');
+    assert.equal(timeouts.includes(180000), false);
+    assert.equal(requests.length, 2);
+  }
 });
 
 test('invalid selection, failed preview, changed files or cancel invalidate prior approval', async () => {

@@ -2522,6 +2522,10 @@ function showConfigArchivePreview(j, started) {
     return;
   }
   configArchivePreviewId = j.preview_id;
+  const confirmButton = document.getElementById('config-archive-apply');
+  const label = j.reboot_required ? 'Восстановить и перезагрузить' : 'Подтвердить восстановление';
+  confirmButton.setAttribute('data-i18n', label);
+  confirmButton.textContent = uiT(label);
   // Start at upload time. The controller independently enforces its own 600 s TTL.
   configArchiveDeadline = started + 600000;
   configArchiveExpiryTimer = setTimeout(expireConfigArchive, Math.max(0, configArchiveDeadline - Date.now()));
@@ -2576,8 +2580,12 @@ async function runConfigArchive(operation, body) {
     if (operation === 'preview') showConfigArchivePreview(j, started);
     else {
       if (typeof j.reboot_required !== 'boolean' || j.preview_id !== JSON.parse(body).preview_id) throw new Error('E_RESPONSE');
-      configArchiveStatus(j.reboot_required ? uiT('Настройки восстановлены. Перезагрузите контроллер') :
-        uiT('Настройки восстановлены'), 'is-ok');
+      if (j.reboot_required && j.reboot_accepted !== true) {
+        configArchiveStatus(uiT('Настройки восстановлены. Перезагрузка не подтверждена'), 'is-err');
+      } else {
+        configArchiveStatus(uiT('Настройки восстановлены'), 'is-ok');
+        if (j.reboot_required) setTimeout(() => location.reload(), 180000);
+      }
     }
   } catch (e) {
     configArchiveStatus(configArchiveError(e.message, operation), 'is-err');

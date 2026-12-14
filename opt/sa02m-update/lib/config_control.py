@@ -20,7 +20,7 @@ from . import PackageError, transaction
 from .config_events import record
 from .config_archive import ArchiveError, ConfigArchive, MAX_ARCHIVE_BYTES
 from .config_archive_policy import CHUNK, STATE_DIR, directory
-from .control import control_lock, require_memory
+from .control import REBOOT_GUARD_SECONDS, REBOOT_MARKER, control_lock, reboot_pending, require_memory
 from .state_security import require_secure_state
 
 TTL = 600
@@ -34,6 +34,8 @@ def maintenance(controller, archive, writing):
         require_secure_state(controller.state)
         require_memory(48)
     with control_lock(controller.state), transaction.held_lock(controller.state), ExitStack() as locks:
+        if controller.require_secure and reboot_pending():
+            raise ArchiveError("E_BUSY")
         txn = transaction.load_transaction(controller.state)
         if (controller.busy(txn) or os.path.lexists(controller.state / "maintenance")
                 or (txn and txn.get("stage") == "error" and txn.get("operation") == "factory_reset")):
@@ -137,6 +139,28 @@ def _restore(archive, stream, size, session):
         upload.unlink(missing_ok=True)
 
 
+def _admit_reboot(marker, helper):
+    # Use the same fixed PID1 worker as the system panel. It waits before
+    # shutdown so the browser can receive the result. Never retry an
+    # uncertain dispatch or turn a committed restore into a failed write.
+    try:
+        transaction.atomic_write_json(marker, {"until": time.monotonic() + REBOOT_GUARD_SECONDS}, mode=0o600)
+        subprocess.run([helper], check=True, timeout=15, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _finish_restore(controller, archive, result):
+    if not result["changed"] or not result["reboot_required"]:
+        return False
+    # A disposable board tree can never reboot the host.
+    if not controller.require_secure or archive.root != Path("/"):
+        return False
+    return _admit_reboot(REBOOT_MARKER, "/usr/local/sbin/sa02m-web-reboot.sh")
+
+
 def _export(archive):
     ticket = archive.state/"ticket.json"
     if not ticket.is_file() or not 0 < json.loads(ticket.read_bytes())["expires"] - time.time() <= TTL:
@@ -173,6 +197,7 @@ def serve(controller, args, stream, output, *, root=Path("/")):
                 result = dict(ok=True, **_upload(archive, stream, size, session))
             else:
                 result = dict(ok=True, **_restore(archive, stream, size, session))
+                result["reboot_accepted"] = _finish_restore(controller, archive, result)
     except ArchiveError as exc:
         result = dict(ok=False, error_code=exc.code)
     except PackageError as exc:

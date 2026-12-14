@@ -53,6 +53,14 @@ FILES = {
     "/etc/sa02m-homeconnect/sa02m-homeconnect.conf": "home",
     "/var/lib/sa02m-stand/devices_widgets.json": "widgets",
 }
+# Read per request or refreshed by the running service. All other files
+# have at least one startup reader or require a service restart.
+LIVE_PATHS = frozenset({
+    "/etc/sa02m_status_blocks.conf",
+    "/var/lib/sa02m-stand/devices_widgets.json",
+    "/etc/sa02m-rules/scenarios.json",
+    "/etc/sa02m-rules/http-allow.json",
+})
 MQTT_TEMPLATES = "/opt/sa02m-modbus-mqtt/templates"
 # Pin the release's whole set. The bridge accepts both spellings for each
 # device. A custom file must never shadow a factory template by either name.
