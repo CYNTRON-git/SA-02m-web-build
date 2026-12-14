@@ -44,8 +44,7 @@ EXIT_FATAL = 1
 # loop. Leaf dependencies come first so the status names the real culprit;
 # `sa02m_homekit.bridge` last covers everything the bridge imports.
 REQUIRED_MODULES = (
-    # apt python3-cffi-backend: cryptography's Rust core loads it, and the lock
-    # installs cryptography with --no-deps (docs/decisions/homekit-home-connect.md G1).
+    # The HAP venv carries the matching cffi native backend and PyCA wheel.
     "_cffi_backend",
     "cryptography.hazmat.primitives.asymmetric.ed25519",
     "zeroconf",

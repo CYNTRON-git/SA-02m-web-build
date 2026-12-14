@@ -171,6 +171,24 @@ else
     bad "W9 unexpected wheel bytes on the media: rc=$RC"
 fi
 
+X86=foo_bar-1.0-cp312-cp312-manylinux_2_17_x86_64.whl
+X86_LOCK="$SB/x86.lock"
+arm_digest=$(printf '%s' "$ARM" | sha256sum)
+x86_digest=$(printf '%s' "$X86" | sha256sum)
+sed "s/${arm_digest%% *}/${x86_digest%% *}/" "$LOCK" > "$X86_LOCK"
+HK_FAKE_WHEELS="$X86 $PURE" run_tool "$X86_LOCK" "$SB/wh" x86_64
+if [ "$RC" -eq 0 ] && pip_has 'manylinux_2_28_x86_64' && out_has '2 wheels for x86_64/cp312'; then
+    ok "W10 installable x86_64 closure"
+else
+    bad "W10 x86_64 closure rc=$RC"
+fi
+HK_FAKE_WHEELS="$ARM $PURE" run_tool "$LOCK" "$SB/wh" x86_64
+if [ "$RC" -eq 1 ] && out_has 'not an x86_64'; then
+    ok "W11 ARM wheel rejected by x86_64 builder"
+else
+    bad "W11 foreign-arch wheel rc=$RC"
+fi
+
 if [ "$fails" -eq 0 ]; then
     echo "homekit-wheelhouse: all checks passed"
     exit 0

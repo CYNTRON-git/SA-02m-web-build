@@ -160,8 +160,8 @@
     "sha256": "1687d405db1403e375e8280a007b2f052c8bf89a447695e1969fb7c32ca6c89b"
   },
   "opt/sa02m-homekit/requirements.lock": {
-    "bytes": 1802,
-    "sha256": "9432d18f9216fcbfe0f0781775e65763bb4004d735a55f2f3d68e042f0e024b7"
+    "bytes": 1599,
+    "sha256": "366d530d9909367d049a5da7ac7a18164b3fef0f3d32f36ccb23c667a5787f48"
   },
   "opt/sa02m-homekit/sa02m_homekit/__init__.py": {
     "bytes": 177,
@@ -200,8 +200,8 @@
     "sha256": "a63eba0f492a1f7dc513bef541f3753e11de736b57a3cfa7d80603ecbef926a0"
   },
   "opt/sa02m-homekit/sa02m_homekit/main.py": {
-    "bytes": 24778,
-    "sha256": "b54aeff3f6a0016baa4eb97700b06e1c5166eee47f3f20410bfa1ce669033c5c"
+    "bytes": 24686,
+    "sha256": "9de0fcaff30181b1673bf3f4b90f514db260aaa7254ac23ef7354ca239dea27a"
   },
   "opt/sa02m-homekit/sa02m_homekit/mqtt_link.py": {
     "bytes": 5046,
@@ -226,6 +226,10 @@
   "opt/sa02m-homekit/sa02m_homekit/status.py": {
     "bytes": 4162,
     "sha256": "aea349498c1d7d8a8279e1a66b6923579c2cc0246516c9fe8ebbbb522ec7cf51"
+  },
+  "opt/sa02m-homekit/verify-locked.py": {
+    "bytes": 2196,
+    "sha256": "02942d3045b8959d7f3585e7065a18d46f813a9ac5c2441578391501f568a663"
   },
   "opt/sa02m-modbus-mqtt/bridge_admission.py": {
     "bytes": 2863,
@@ -448,7 +452,7 @@
     "sha256": "6d8de82737c0edad71d4bbe6543831b8b197b85c8d7b953dadce6957d8080c95"
   },
   "scripts/06c-homekit.sh": {
-    "bytes": 21755,
-    "sha256": "60274249d4873f78ab65c0b3972213b0cae3a6e529be7aa29f6ffd43978ceb2b"
+    "bytes": 22132,
+    "sha256": "dbea4774278ae78a246f5f45ce7702e96edbc2ce9714d6da52e8d1da0af4a9cb"
   }
 }

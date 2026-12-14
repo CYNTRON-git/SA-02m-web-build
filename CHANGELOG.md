@@ -5,6 +5,12 @@
 
 ---
 
+## 1.0.8.12 - Совместимость с СА-02м 1ETH 1.0.8.5 R2 (декабрь 2026)
+
+- **Обновление приложений.** Сохранены состав управляемого окружения Python и процедура смены окружения с исходной платы 1.0.8.5 R2. В пакет входят модуль `retirement.py`, проверенные зависимости PyCA 51.0.1 и проверка источника библиотек HomeKit.
+- **Обновление установщиком.** При обновлении без явной смены пароля сохраняются существующие учётные записи веб-панели.
+- **Подготовка образа.** Восстановлены проверки сетевой идентичности, журналов и файлов CODESYS в отдельной рабочей копии образа. Сохранены проверки архивов настроек версии 2.
+
 ## 1.0.8.8 - Site-first updates and Modbus/MQTT driver project (December 2026)
 
 - Accept a controller-specific application FIT through both the file receiver and the site download. Verify the complete container, then feed the unchanged signed package to the existing runner.

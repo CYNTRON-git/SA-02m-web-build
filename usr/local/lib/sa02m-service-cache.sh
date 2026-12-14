@@ -274,7 +274,8 @@ try:
             reconcile()
             with locked():
                 if catalogue():
-                    raise ValueError('service_operations_pending')
+                    print('service cache: service_operations_pending', file=sys.stderr)
+                    sys.exit(76)
     elif mode == 'open-epoch':
         with locked():
             if catalogue():
