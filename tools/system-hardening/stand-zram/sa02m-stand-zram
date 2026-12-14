@@ -1,0 +1,53 @@
+#!/bin/bash
+# Stand only. Claim one NEW kernel-created zram device. Never reuse any block device.
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+umask 077
+size=224
+fail() { printf 'Stand zram: %s\n' "$1" >&2; exit 1; }
+case "$#:$*" in 0:|1:--check) ;; *) exit 64 ;; esac
+[[ $EUID == 0 ]] || fail 'root required'
+[[ -d /opt/hardpy_tests && $(findmnt -n -o SOURCE /) == /dev/mmcblk2p2 ]] || fail 'unexpected board'
+cid=/sys/block/mmcblk2/device/cid
+pin=/etc/sa02m-stand-zram.cid
+[[ -r $cid && -f $pin && ! -L $pin && $(stat -c '%u:%a' "$pin") == 0:600 ]] || fail 'no stand binding'
+actual=$(sha256sum "$cid")
+[[ $(<"$pin") == "${actual%% *}" ]] || fail 'binding mismatch'
+ram=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
+(( ram >= 450*1024 && ram <= 550*1024 )) || fail 'unexpected RAM size'
+if [[ ${1:-} == --check ]]; then echo "Stand binding verified, $size MiB LZ4"; exit 0; fi
+exec 9>/run/sa02m-stand-zram.lock
+flock -n 9 || fail 'already starting'
+if [[ $(awk 'END{print NR}' /proc/swaps) != 1 ]]; then
+    echo 'Existing swap left unchanged'
+    exit 0
+fi
+control=/sys/class/zram-control
+[[ -r $control/hot_add ]] || modprobe zram num_devices=0
+[[ -r $control/hot_add ]] || fail 'zram hot_add missing'
+index=$(cat "$control/hot_add")
+[[ $index =~ ^[0-9]+$ ]] || fail 'invalid zram index'
+name=zram$index
+dev=/dev/$name
+sys=/sys/block/$name
+# If setup fails, remove only this new, unused zram instance.
+release_unused() {
+    if ! awk -v d="$dev" '$1==d {found=1} END{exit !found}' /proc/swaps; then
+        printf '%s\n' "$index" >"$control/hot_remove" || true
+    fi
+}
+trap release_unused EXIT
+for _ in {1..30}; do [[ -b $dev ]] && break; sleep 0.1; done
+[[ -b $dev && ! -L $dev && $(readlink -f "$sys") == /sys/devices/virtual/block/"$name" ]] || fail 'not virtual zram'
+[[ $(lsblk -dnro MAJ:MIN "$dev") == "$(<"$sys/dev")" && $(<"$sys/disksize") == 0 ]] || fail 'unexpected target'
+[[ ! -e $sys/backing_dev || $(<"$sys/backing_dev") == none ]] || fail 'disk backing not permitted'
+if findmnt -n --source "$dev" >/dev/null; then fail 'already mounted'; fi
+grep -qw lz4 "$sys/comp_algorithm" || fail 'LZ4 unavailable'
+echo lz4 >"$sys/comp_algorithm"
+echo "${size}M" >"$sys/disksize"
+[[ $(<"$sys/disksize") == $((size*1024*1024)) ]] || fail 'capacity mismatch'
+mkswap -L SA_STAND_RAM "$dev" >/dev/null
+swapon -p 90 "$dev"
+trap - EXIT
+printf 'Active %s LZ4 %s MiB\n' "$name" "$size"
