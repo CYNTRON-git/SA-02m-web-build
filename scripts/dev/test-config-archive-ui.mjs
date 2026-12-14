@@ -31,13 +31,18 @@ function panel(...responses) {
     if (!nodes.has(id)) nodes.set(id, {hidden: false, value: '', textContent: '', disabled: false, click() {}});
     return nodes.get(id);
   }
+  const retries = [];
   const ui = {
     document: {
       cookie: 'session_token=' + randomBytes(32).toString('hex') + '; sa02m_csrf=mock', querySelector: () => null, getElementById: el,
       createElement() { return {click() { saved.push(this.download); }, remove() {}}; },
       body: {appendChild() {}}
     },
-    setTimeout(fn, delay) { timeouts.push(delay); }, clearTimeout() {},
+    setTimeout(fn, delay) {
+      timeouts.push(delay);
+      if (delay === 2000) retries.push(fn);
+    },
+    clearTimeout() {},
     URL: {createObjectURL: () => 'blob:test'}, location: {pathname: '/index.html'},
     AbortController, toast() {}, addEventListener() {},
     async fetch(url, init) {
@@ -51,7 +56,7 @@ function panel(...responses) {
   ui.window = ui;
   vm.runInNewContext(guard, ui);
   vm.runInNewContext(status, ui);
-  return {ui, el, requests, saved, timeouts, clones};
+  return {ui, el, requests, saved, timeouts, clones, retries};
 }
 
 test('factory reset accepts the old gzip download only, even on HTTP 200', async () => {
@@ -84,7 +89,7 @@ test('export sends CSRF, refreshes on JSON refusal and never clones binary paylo
   assert.equal(requests[0].headers['X-SA02M-CSRF'], 'mock');
   assert.equal(requests[1].url, 'cgi-bin/csrf_token.cgi');
   assert.equal(requests[2].headers['X-SA02M-CSRF'], csrf);
-  assert.ok(timeouts.includes(300000));
+  assert.ok(timeouts.some(ms => ms > 299000 && ms <= 300000));
   await ui.downloadWebBackup();
   assert.deepEqual(saved, ['example.sa02backup','example.sa02backup']);
   assert.deepEqual(clones, ['application/json']);
@@ -115,18 +120,22 @@ test('export rejects HTTP 200 errors, wrong format, size disagreement and trunca
 test('file preview precedes explicit approval and a single restore of the inspected id', async () => {
   const {ui, el, requests} = panel(Response.json(sample), Response.json(sample));
   const file = pick();
-  await ui.previewConfigArchive(file);
+  await ui.restoreConfigArchive();
+  assert.equal(requests.length, 0);
+  const preview = ui.previewConfigArchive(file);
+  assert.equal(el('config-archive-apply').disabled, true);
+  await ui.restoreConfigArchive();
+  assert.equal(requests.length, 1);
+  await preview;
   assert.equal(requests[0].url, 'cgi-bin/config_archive.cgi?op=preview');
   assert.equal(requests[0].method, 'POST');
   assert.equal(requests[0].body, file);
   assert.equal(requests[0].headers['Content-Type'], binary);
   assert.equal(requests[0].headers['X-SA02M-CSRF'], 'mock');
-  assert.equal(el('config-archive-paths').textContent, sample.changes[0]);
-  assert.equal(el('config-archive-apply').disabled, true);
-  await ui.restoreConfigArchive();
   assert.equal(requests.length, 1);
-  el('config-archive-agree').checked = true;
-  ui.onConfigArchiveConfirm();
+  assert.equal(el('config-archive-status').textContent, 'Архив проверен');
+  assert.equal(el('config-archive-actions').hidden, true);
+  assert.equal(el('config-archive-preview').hidden, false);
   assert.equal(el('config-archive-apply').disabled, false);
   await Promise.all([ui.restoreConfigArchive(), ui.restoreConfigArchive()]);
   assert.equal(requests.length, 2);
@@ -136,7 +145,10 @@ test('file preview precedes explicit approval and a single restore of the inspec
   assert.equal(requests[1].headers['X-SA02M-CSRF'], 'mock');
   assert.deepEqual(JSON.parse(requests[1].body), {confirm:true, preview_id:sample.preview_id});
   assert.equal(el('config-archive-preview').hidden, true);
-  assert.match(el('config-archive-status').textContent, /перезагруз/i);
+  assert.equal(el('config-archive-status').textContent, 'Настройки восстановлены. Перезагрузите контроллер');
+  assert.equal(el('config-archive-actions').hidden, false);
+  await ui.restoreConfigArchive();
+  assert.equal(requests.length, 2);
 });
 
 test('invalid selection, failed preview, changed files or cancel invalidate prior approval', async () => {
@@ -144,20 +156,17 @@ test('invalid selection, failed preview, changed files or cancel invalidate prio
     {size:1,name:'old.tar.gz'}, pick()]) {
     const {ui, el, requests} = panel(Response.json(sample), Response.json({...sample,preview_id:'bad'}));
     await ui.previewConfigArchive(pick());
-    el('config-archive-agree').checked = true;
     if (next) await ui.previewConfigArchive(next);
     else ui.cancelConfigArchive();
     assert.equal(el('config-archive-preview').hidden, true);
-    assert.equal(el('config-archive-agree').checked, false);
+    assert.equal(el('config-archive-apply').disabled, true);
     await ui.restoreConfigArchive();
     assert.equal(requests.length, next instanceof File ? 2 : 1);
   }
   const {ui, el, requests} = panel(Response.json(sample), Response.json({ok:false,error_code:'E_CHANGED'}));
   await ui.previewConfigArchive(pick());
-  el('config-archive-agree').checked = true;
   await ui.restoreConfigArchive();
   assert.equal(el('config-archive-status').className, 'web-upd-status is-err');
-  el('config-archive-agree').checked = true;
   await ui.restoreConfigArchive();
   assert.equal(requests.length, 2);
 });
@@ -167,14 +176,14 @@ test('no changes, incomplete differences or an unrelated restore result cannot a
     {...sample,changed:5}, {...sample,preview_id:[sample.preview_id]}]) {
     const {ui,el,requests} = panel(Response.json(reply));
     await ui.previewConfigArchive(pick());
-    assert.equal(el('config-archive-preview').hidden,true);
-    el('config-archive-agree').checked = true;
+    assert.equal(el('config-archive-preview').hidden, true);
+    assert.equal(el('config-archive-apply').disabled, true);
+    if (reply.changed === 0) assert.equal(el('config-archive-status').textContent, 'Настройки совпадают');
     await ui.restoreConfigArchive();
     assert.equal(requests.length,1);
   }
   const {ui,el} = panel(Response.json(sample),Response.json({...sample,preview_id:'a'.repeat(64)}));
   await ui.previewConfigArchive(pick());
-  el('config-archive-agree').checked = true;
   await ui.restoreConfigArchive();
   assert.equal(el('config-archive-status').className,'web-upd-status is-err');
 });
@@ -184,11 +193,50 @@ test('a suspended tab cannot confirm an expired preview even before its timer fi
   let now = 1000;
   ui.Date = {now: () => now};
   await ui.previewConfigArchive(pick());
-  el('config-archive-agree').checked = true;
   now += 600001;
   await ui.restoreConfigArchive();
   assert.equal(requests.length, 1);
   assert.equal(el('config-archive-preview').hidden, true);
-  assert.equal(el('config-archive-agree').checked, false);
+  assert.equal(el('config-archive-apply').disabled, true);
   assert.match(el('config-archive-status').textContent, /устарела/);
+});
+
+test('only a busy export retries once after two seconds and keeps both actions locked', async () => {
+  const busy = () => Response.json({ok:false,error_code:'E_BUSY'});
+  for (const success of [true,false]) {
+    const {ui, el, requests, retries, saved} = panel(busy(), success ? download() : busy());
+    const done = ui.downloadWebBackup();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(retries.length, 1);
+    assert.equal(el('config-archive-status').textContent, 'Повтор через 2 с…');
+    assert.equal(el('web-upd-backup-btn').disabled, true);
+    assert.equal(el('config-archive-pick').disabled, true);
+    await ui.downloadWebBackup();
+    await ui.previewConfigArchive(pick());
+    assert.equal(requests.length, 1);
+    retries.shift()();
+    await done;
+    assert.deepEqual(requests.map(r => r.url), Array(2).fill('cgi-bin/config_archive.cgi?op=export'));
+    assert.equal(retries.length, 0);
+    assert.equal(saved.length, success ? 1 : 0);
+    assert.equal(el('config-archive-status').textContent, success ? 'Архив передан браузеру' : 'Контроллер занят');
+    assert.equal(el('web-upd-backup-btn').disabled, false);
+    assert.equal(el('config-archive-pick').disabled, false);
+  }
+});
+
+test('a busy preview or restore is never replayed and consumes confirmation', async () => {
+  for (const restore of [false,true]) {
+    const busy = Response.json({ok:false,error_code:'E_BUSY'});
+    const {ui, el, requests, retries} = restore ? panel(Response.json(sample), busy) : panel(busy);
+    await ui.previewConfigArchive(pick());
+    await ui.restoreConfigArchive();
+    await ui.restoreConfigArchive();
+    assert.equal(requests.length, restore ? 2 : 1);
+    assert.equal(retries.length, 0);
+    assert.equal(el('config-archive-status').textContent, 'Контроллер занят');
+    assert.equal(el('config-archive-preview').hidden, true);
+    assert.equal(el('config-archive-apply').disabled, true);
+    assert.equal(el('config-archive-actions').hidden, false);
+  }
 });

@@ -17,6 +17,7 @@ import subprocess
 import time
 
 from . import PackageError, transaction
+from .config_events import record
 from .config_archive import ArchiveError, ConfigArchive, MAX_ARCHIVE_BYTES
 from .config_archive_policy import CHUNK, STATE_DIR, directory
 from .control import control_lock, require_memory
@@ -144,8 +145,8 @@ def _export(archive):
     path = archive.state/"download"
     path.unlink(missing_ok=True)
     try:
-        archive.export(path)
-        return path.open("rb")
+        report = archive.export(path)
+        return path.open("rb"), dict(ok=True, **report)
     finally:
         path.unlink(missing_ok=True)
 
@@ -160,13 +161,14 @@ def _binary(file, output):
 
 
 def serve(controller, args, stream, output, *, root=Path("/")):
-    file = None
+    file = op = None
     try:
         op, session, size = _arguments(args)
         archive = ConfigArchive(root)
         with maintenance(controller, archive, op == "restore"):
             if op == "export":
-                file = _export(archive)
+                file, result = _export(archive)
+                size = os.fstat(file.fileno()).st_size
             elif op == "preview":
                 result = dict(ok=True, **_upload(archive, stream, size, session))
             else:
@@ -181,6 +183,8 @@ def serve(controller, args, stream, output, *, root=Path("/")):
         result = dict(ok=False, error_code="E_SPACE" if exc.errno in (errno.ENOSPC, errno.EDQUOT) else "E_IO")
     except Exception:
         result = dict(ok=False, error_code="E_CMD")
+    if op:
+        record(controller, op, result, size)
     if file is not None:
         # No board-wide operation lock while the browser receives its copy.
         with file:

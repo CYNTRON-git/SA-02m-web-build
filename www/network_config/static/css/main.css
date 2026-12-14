@@ -2938,36 +2938,12 @@ html[data-theme="light"] .homeconnect-verify-link { color: var(--cyan-hover); }
   height: auto;
   padding: 8px 10px;
 }
-#web-upd-backup-section p { margin: 0; }
-.config-archive-note { color: var(--text-sec); }
-#web-upd-backup-section .config-archive-warning { color: var(--yellow); }
+#web-upd-backup-section .btn-group { margin: 0; }
+#web-upd-backup-section .btn-group[hidden] { display: none; }
+#config-archive-status { margin: 0; }
 #config-archive-status.is-ok { color: var(--badge-ok-fg); }
 #config-archive-status.is-err { color: var(--red); }
 #config-archive-status.is-muted { color: var(--text-sec); }
-#config-archive-preview {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-#config-archive-preview[hidden] { display: none !important; }
-#config-archive-summary { white-space: pre-line; }
-#config-archive-paths {
-  margin: 0;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  white-space: pre-wrap;
-  max-height: 10rem;
-  overflow: auto;
-  font-size: .78rem;
-}
-.config-archive-confirm {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  cursor: pointer;
-}
-.config-archive-confirm input { flex: none; margin: .2em 0 0; }
 .web-upd-section-actions.system-manage-tile-foot-row .btn {
   flex: 1 1 0;
   width: auto;

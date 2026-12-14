@@ -76,6 +76,32 @@ class TransportTests(unittest.TestCase):
         self.assertFalse(ConfigArchive(self.root).recover())
         self.assertEqual([f.name for f in self.state.iterdir()], ["key"])
 
+    def test_log_keeps_details_without_secrets(self):
+        from lib.config_events import NAME
+        msg = self.consent()
+        self.assertTrue(self.call("restore", msg)["ok"])
+        path = self.c.state/NAME
+        entries = path.read_text()
+        self.assertEqual(len(entries.splitlines()), 3)
+        self.assertIn("MQTT", entries)
+        self.assertIn("/etc/sa02m-modbus-mqtt.yaml", entries)
+        self.assertIn("требуется перезагрузка", entries)
+        self.assertNotIn("a"*64, entries)
+        self.assertNotIn(json.loads(msg)["preview_id"], entries)
+        self.assertNotIn("change", entries)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        with patch("lib.config_events.MAX_LOG", 64):
+            self.assertEqual(self.call("preview", b"bad")["ok"], False)
+        self.assertEqual((self.c.state/(NAME+".1")).read_text(), entries)
+        self.assertIn("отказ E_", path.read_text())
+
+    def test_log_failure_never_repeats_write(self):
+        msg = self.consent()
+        with patch("lib.config_events._open", side_effect=OSError), patch("sys.stderr", io.StringIO()):
+            self.assertTrue(self.call("restore", msg)["ok"])
+        self.assertEqual(self.target.read_text(), "old")
+        self.assertEqual(self.call("restore", msg)["error_code"], "E_DEVICE")
+
     def test_late_change_survives(self):
         msg = self.consent()
         self.target.write_text("new")

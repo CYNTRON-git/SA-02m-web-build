@@ -361,6 +361,8 @@ collect_junk() {
         '/var/lib/sa02m-update/transaction.json' \
         '/var/lib/sa02m-update/update.lock' \
         '/var/lib/sa02m-update/update.log' \
+        '/var/lib/sa02m-update/config-archive.log' \
+        '/var/lib/sa02m-update/config-archive.log.1' \
         '/tmp/sa02m-update*' \
         '/tmp/sa02m-deploy*' \
         '/tmp/sa02m-ota*' \

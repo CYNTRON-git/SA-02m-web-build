@@ -2436,9 +2436,7 @@ function cancelConfigArchive() {
   configArchivePreviewId = '';
   document.getElementById('config-archive-file').value = '';
   document.getElementById('config-archive-preview').hidden = true;
-  document.getElementById('config-archive-summary').textContent = '';
-  document.getElementById('config-archive-paths').textContent = '';
-  document.getElementById('config-archive-agree').checked = false;
+  document.getElementById('config-archive-actions').hidden = false;
   document.getElementById('config-archive-apply').disabled = true;
   configArchiveStatus('', '');
 }
@@ -2454,15 +2452,10 @@ function previewConfigArchive(file) {
   cancelConfigArchive();
   if (!file) return;
   if (!/\.sa02backup$/i.test(file.name) || !file.size || file.size > CONFIG_ARCHIVE_LIMIT) {
-    configArchiveStatus(uiT('Выберите непустой файл .sa02backup размером до 64 МиБ.'), 'is-err');
+    configArchiveStatus(uiT('Нужен файл .sa02backup до 64 МиБ'), 'is-err');
     return;
   }
   return runConfigArchive('preview', file);
-}
-
-function onConfigArchiveConfirm() {
-  const agreed = document.getElementById('config-archive-agree').checked;
-  document.getElementById('config-archive-apply').disabled = configArchiveBusy || !agreed || !configArchivePreviewId;
 }
 
 function expireConfigArchive() {
@@ -2472,34 +2465,34 @@ function expireConfigArchive() {
 }
 
 function restoreConfigArchive() {
-  if (configArchiveBusy || !configArchivePreviewId || !document.getElementById('config-archive-agree').checked) return;
+  if (configArchiveBusy || !configArchivePreviewId) return;
   if (Date.now() >= configArchiveDeadline) return expireConfigArchive();
   return runConfigArchive('restore', JSON.stringify({preview_id: configArchivePreviewId, confirm: true}));
 }
 
 function configArchiveError(code, operation) {
   const messages = {
-    E_ARCHIVE: 'Архив повреждён или имеет неподдерживаемый формат.',
-    E_CHANGED: 'Проверка устарела. Выберите архив ещё раз и проверьте различия.',
-    E_MEMORY: 'Мало свободной оперативной памяти. Остановите лишние службы и повторите попытку.',
-    E_BUSY: 'Контроллер занят. Повторите попытку позже.',
-    E_SPACE: 'На контроллере недостаточно места. Освободите место и повторите попытку.',
-    E_CSRF: 'Сеанс устарел. Обновите страницу.',
-    E_CMD: 'Сервис резервной копии недоступен',
-    E_REQUEST: 'Контроллер отклонил запрос. Проверьте файл и повторите попытку.',
-    E_RESTORE: 'Не удалось восстановить настройки. Проверьте состояние контроллера.',
-    E_DEVICE: 'Проверенный архив недоступен. Выберите файл ещё раз.',
-    E_AUTH: 'Архив повреждён или создан на другой плате.',
-    E_LIMIT: 'Превышен лимит размера или количества файлов.',
-    E_EMPTY: 'Нет файлов для сохранения.',
-    E_RECOVERY: 'Не удалось завершить откат. Проверьте состояние контроллера перед продолжением.',
-    E_IO: 'Не удалось прочитать или записать файлы. Проверьте состояние контроллера.'
+    E_ARCHIVE: 'Недопустимый архив',
+    E_CHANGED: 'Проверка устарела. Выберите файл заново',
+    E_MEMORY: 'Недостаточно оперативной памяти',
+    E_BUSY: 'Контроллер занят',
+    E_SPACE: 'Недостаточно места',
+    E_CSRF: 'Обновите страницу',
+    E_CMD: 'Сервис недоступен',
+    E_REQUEST: 'Запрос отклонён',
+    E_RESTORE: 'Ошибка восстановления',
+    E_DEVICE: 'Выберите файл заново',
+    E_AUTH: 'Архив повреждён или с другой платы',
+    E_LIMIT: 'Превышен лимит архива',
+    E_EMPTY: 'Нет файлов для сохранения',
+    E_RECOVERY: 'Не удалось завершить откат',
+    E_IO: 'Ошибка чтения или записи'
   };
   const aliases = {E_FORMAT: 'E_ARCHIVE', E_PATH: 'E_ARCHIVE', E_LOCK: 'E_BUSY', E_STALE: 'E_CHANGED', E_DEPENDENCY: 'E_CMD'};
   if (Object.prototype.hasOwnProperty.call(aliases, code)) code = aliases[code];
   if (Object.prototype.hasOwnProperty.call(messages, code)) return uiT(messages[code]);
-  return operation === 'restore' ? uiT('Результат восстановления неизвестен. Проверьте состояние контроллера.') :
-    uiT('Не удалось получить полный ответ контроллера.');
+  return operation === 'restore' ? uiT('Результат восстановления неизвестен') :
+    uiT('Ошибка ответа контроллера');
 }
 
 async function saveConfigArchiveResponse(r) {
@@ -2514,10 +2507,10 @@ async function saveConfigArchiveResponse(r) {
   if (blob.size !== Number(size)) throw new Error('E_SIZE');
   if (await blob.slice(0, CONFIG_ARCHIVE_MAGIC.length).text() !== CONFIG_ARCHIVE_MAGIC) throw new Error('E_ARCHIVE');
   saveConfigBlob(blob, match[1]);
-  configArchiveStatus(uiT('Архив передан браузеру. Проверьте файл в загрузках.'), 'is-ok');
+  configArchiveStatus(uiT('Архив передан браузеру'), 'is-ok');
 }
 
-function showConfigArchivePreview(j, file, started) {
+function showConfigArchivePreview(j, started) {
   if (typeof j.preview_id !== 'string' || !/^[a-f0-9]{64}$/.test(j.preview_id) ||
       typeof j.created_at !== 'string' || !j.created_at || typeof j.reboot_required !== 'boolean' ||
       !Number.isSafeInteger(j.files) || j.files < 1 || !Number.isSafeInteger(j.changed) || j.changed < 0 || j.changed > j.files ||
@@ -2525,25 +2518,46 @@ function showConfigArchivePreview(j, file, started) {
       !Array.isArray(j.changes) || j.changed !== j.changes.length ||
       !j.changes.every(item => typeof item === 'string' && item.trim())) throw new Error('E_ARCHIVE');
   if (j.changed === 0) {
-    configArchiveStatus(uiT('Файлы совпадают. Восстановление не требуется.'), 'is-ok');
+    configArchiveStatus(uiT('Настройки совпадают'), 'is-ok');
     return;
   }
-  const labels = {
-    network: uiT('Сеть'), mqtt: 'MQTT', templates: uiT('Шаблоны'), profiles: uiT('Профили'),
-    rules: uiT('Правила'), services: uiT('Службы'), home: uiT('Умный дом'), widgets: uiT('Виджеты')
-  };
-  const groups = j.groups.map(group => Object.prototype.hasOwnProperty.call(labels, group) ? labels[group] : group);
-  document.getElementById('config-archive-summary').textContent = [
-    file.name, j.created_at.replace('T', ' ').replace(/Z$/, ' UTC'), groups.join(', '),
-    uiT('Файлов в архиве') + ' — ' + j.files, uiT('Будет изменено') + ' — ' + j.changed
-  ].join('\n');
-  document.getElementById('config-archive-paths').textContent = j.changes.join('\n');
   configArchivePreviewId = j.preview_id;
   // Start at upload time. The controller independently enforces its own 600 s TTL.
   configArchiveDeadline = started + 600000;
   configArchiveExpiryTimer = setTimeout(expireConfigArchive, Math.max(0, configArchiveDeadline - Date.now()));
+  document.getElementById('config-archive-actions').hidden = true;
   document.getElementById('config-archive-preview').hidden = false;
-  configArchiveStatus(uiT('Архив проверен. Файлы пока не изменены.'), 'is-ok');
+  configArchiveStatus(uiT('Архив проверен'), 'is-ok');
+}
+
+async function requestConfigArchive(operation, body, deadline) {
+  // A firmware check can briefly own the lock. Only retry a refused export.
+  const attempts = operation === 'export' ? 2 : 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const r = await fetchWithTimeout('cgi-bin/config_archive.cgi?op=' + operation, {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: withCsrfHeaders({'Content-Type': operation === 'restore' ? 'application/json' : 'application/octet-stream'}),
+      body: body
+    }, Math.max(1, deadline - Date.now()));
+    if (operation === 'export' && sa02mIsBinaryResponse(r)) {
+      return saveConfigArchiveResponse(r);
+    }
+    if (!/^application\/json(?:\s*;|$)/i.test(r.headers.get('Content-Type') || '')) {
+      if (r.body) await r.body.cancel();
+      throw new Error('E_RESPONSE');
+    }
+    const j = await r.json();
+    if (operation === 'export' && attempt === 0 && j && j.ok === false && j.error_code === 'E_BUSY' &&
+        Date.now() + 2000 < deadline) {
+      configArchiveStatus(uiT('Повтор через 2 с…'), 'is-muted');
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      if (Date.now() >= deadline) throw new Error('E_BUSY');
+      configArchiveStatus(uiT('Создание резервной копии…'), 'is-muted');
+      continue;
+    }
+    if (!r.ok || !j || j.ok !== true || operation === 'export') throw new Error(j && j.error_code);
+    return j;
+  }
 }
 
 async function runConfigArchive(operation, body) {
@@ -2557,32 +2571,19 @@ async function runConfigArchive(operation, body) {
   configArchiveStatus(uiT(waiting[operation]), 'is-muted');
   try {
     const started = Date.now();
-    const r = await fetchWithTimeout('cgi-bin/config_archive.cgi?op=' + operation, {
-      method: 'POST', credentials: 'same-origin', cache: 'no-store',
-      headers: withCsrfHeaders({'Content-Type': operation === 'restore' ? 'application/json' : 'application/octet-stream'}),
-      body: body
-    }, 300000);
-    if (operation === 'export' && sa02mIsBinaryResponse(r)) {
-      await saveConfigArchiveResponse(r);
-      return;
-    }
-    if (!/^application\/json(?:\s*;|$)/i.test(r.headers.get('Content-Type') || '')) {
-      if (r.body) await r.body.cancel();
-      throw new Error('E_RESPONSE');
-    }
-    const j = await r.json();
-    if (!r.ok || !j || j.ok !== true || operation === 'export') throw new Error(j && j.error_code);
-    if (operation === 'preview') showConfigArchivePreview(j, body, started);
+    const j = await requestConfigArchive(operation, body, started + 300000);
+    if (operation === 'export') return;
+    if (operation === 'preview') showConfigArchivePreview(j, started);
     else {
       if (typeof j.reboot_required !== 'boolean' || j.preview_id !== JSON.parse(body).preview_id) throw new Error('E_RESPONSE');
-      configArchiveStatus(j.reboot_required ? uiT('Настройки восстановлены. Перезагрузите контроллер вручную для их применения.') :
-        uiT('Настройки восстановлены.'), 'is-ok');
+      configArchiveStatus(j.reboot_required ? uiT('Настройки восстановлены. Перезагрузите контроллер') :
+        uiT('Настройки восстановлены'), 'is-ok');
     }
   } catch (e) {
     configArchiveStatus(configArchiveError(e.message, operation), 'is-err');
   } finally {
     save.disabled = pick.disabled = configArchiveBusy = false;
-    onConfigArchiveConfirm();
+    document.getElementById('config-archive-apply').disabled = !configArchivePreviewId;
   }
 }
 
