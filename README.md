@@ -4,7 +4,7 @@
   <img src="https://img.shields.io/badge/platform-Armbian%20%7C%20Linux%20ARM-orange?style=flat-square"/>
   <img src="https://img.shields.io/badge/stack-nginx%20%2B%20fcgiwrap%20%2B%20Bash%20CGI-blue?style=flat-square"/>
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square"/>
-  <img src="https://img.shields.io/badge/version-1.0.8.7-cyan?style=flat-square"/>
+  <img src="https://img.shields.io/badge/version-1.0.8.12-cyan?style=flat-square"/>
 </p>
 
 Веб-интерфейс для **[сервера автоматизации СА-02м](https://cyntron.ru/catalog/ustroystva_avtomatizatsii/servery_avtomatizatsii/)** производства [ЦИНТРОН](https://cyntron.ru) на базе процессорного модуля [A40i-2eth](https://cyntron.ru/catalog/ustroystva_avtomatizatsii/komplektuyushchie/7705/) (Allwinner A40i, Linux).
@@ -1906,29 +1906,23 @@ tail -f /var/log/fix-eth.log
 
 ## Обновление
 
-Два штатных пути из **Управление → Обновление**:
+В разделе **Управление → Обновление** доступны два способа.
 
-1. **GitHub OTA** — нужен исходящий HTTPS к GitHub. Кнопка «Проверить / Применить»;
-   `sa02m-web-update-apply` клонирует allowlisted репозиторий и при наличии
-   `/usr/local/libexec/sa02m-update-runner` передаёт apply в shared runner
-   (иначе — legacy rsync в `/var/www/network_config`).
-2. **Офлайн-пакет `.sa02m`** (с релиза N+1) — загрузка файла с ПК в браузере,
-   без интернета на плате. Сборка на ПК: `python scripts/pack-offline-update.py`.
+1. Нажмите **Проверить**. Панель показывает источник и доступную версию.
+   Первым проверяется cyntron.ru. При недоступности канала используется
+   GitHub. Сайт поставляет подписанный пакет. У GitHub проверяется коммит,
+   цифровой подписи пакета у этого пути нет. Для запуска нажмите **Применить**.
+   Автоматическая проверка каждый час не запускает установку.
+2. Для обновления без интернета на контроллере выберите подписанный файл
+   [`.fit`](docs/contracts/sa02m-application-fit.md) для СА-02м или `.sa02m`, проверьте версию, подпись и совместимость. Подтвердите установку.
+   Сервисный архив `.tar.gz` для этого поля не подходит.
 
-Произвольный scp/WinSCP отдельных файлов по-прежнему не поддерживается как
-процедура обновления — только пути выше или деплой по `docs/deployment.md`.
-Плата **< 1.0.5.75** (не видит новых версий) или **< 1.0.5.60** без интернета —
-пути «Мост самообновления» / «Офлайн-вариант» в `docs/deployment.md` → «Полный деплой».
-
-**Время GitHub OTA:** порядка **20 минут** (зависит от канала).
-
-Автопроверка новых версий — раз в час (`sa02m-web-update-check.timer`).
-
-### Через SSH (GitHub OTA)
-
-```bash
-sudo /usr/local/sbin/sa02m-web-update-apply
-```
+Для полного пакета требуется установщик 1.0.8.3 или новее, для FIT — ещё и поддержка этого формата и открытого ключа выпуска. Если на плате
+стоит старый установщик, выполните [подготовительный переход](docs/deployment.md).
+Порядок проверок, ограничения и сборка описаны в [контракте](docs/contracts/web-update.md)
+и [инструкции публикации](docs/SA02M_UPDATE_SITE.md).
+[Драйвер Modbus/MQTT](docs/decisions/mqtt-driver.md) собирается отдельно
+и входит в общий комплект обновления.
 
 Журнал legacy: `/var/lib/sa02m-web-build/update.log`; shared runner:
 `/var/lib/sa02m-update/update.log`.

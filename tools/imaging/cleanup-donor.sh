@@ -9,6 +9,7 @@
 #   --verbose   печать каждого пути
 #   --report    du ключевых деревьев до/после (совместим с dry-run/apply)
 #   --purge-update-state  удалить deployed_* / trusted keys (ОПАСНО, default off)
+#   --purge-config-archive  explicitly destroy the donor archive key and private state
 #   --purge-docker        apt purge docker.io (default off)
 #   --purge-installers    удалить /root/*.deb|*.rpm и /root/mplc_update
 #                         (по умолчанию НЕ трогаем — нужны для CODESYS/MPLC/CodeMeter)
@@ -23,6 +24,7 @@ MODE=dry-run
 VERBOSE=0
 REPORT=0
 PURGE_UPDATE_STATE=0
+PURGE_CONFIG_ARCHIVE=0
 PURGE_DOCKER=0
 PURGE_INSTALLERS=0
 PARTIAL_FAIL=0
@@ -33,12 +35,13 @@ log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2; }
 die_usage() {
     cat >&2 <<'USAGE'
 Usage: cleanup-donor.sh [--dry-run|--apply] [--verbose] [--report]
-                        [--purge-update-state]
+                        [--purge-update-state] [--purge-config-archive]
                         [--purge-docker] [--purge-installers]
   --dry-run   list candidates only (default; fail-safe)
   --apply     delete candidates + toolchain/apt/logs phases
   --verbose   print each path
   --report    print du of key trees before/after
+  --purge-config-archive  destroy archive key and private state with --apply
   --purge-installers  also remove /root/*.deb|*.rpm and /root/mplc_update
 USAGE
     exit 1
@@ -51,6 +54,7 @@ while [ "$#" -gt 0 ]; do
         --verbose|-v) VERBOSE=1; shift ;;
         --report) REPORT=1; shift ;;
         --purge-update-state) PURGE_UPDATE_STATE=1; shift ;;
+        --purge-config-archive) PURGE_CONFIG_ARCHIVE=1; shift ;;
         --purge-docker) PURGE_DOCKER=1; shift ;;
         --purge-installers) PURGE_INSTALLERS=1; shift ;;
         -h|--help) die_usage ;;
@@ -71,6 +75,7 @@ DENY_TREES=(
     /opt/codesys
     /opt/vendor-installers
     /var/lib/sa02m-alice
+    /var/lib/sa02m-config-archive
     /var/lib/sa02m-flasher
     /var/lib/sa02m-update/state
     /var/lib/mosquitto
@@ -356,6 +361,8 @@ collect_junk() {
         '/var/lib/sa02m-update/transaction.json' \
         '/var/lib/sa02m-update/update.lock' \
         '/var/lib/sa02m-update/update.log' \
+        '/var/lib/sa02m-update/config-archive.log' \
+        '/var/lib/sa02m-update/config-archive.log.1' \
         '/tmp/sa02m-update*' \
         '/tmp/sa02m-deploy*' \
         '/tmp/sa02m-ota*' \
@@ -530,6 +537,53 @@ EOF
     systemctl enable regen-ssh-host-keys.service 2>/dev/null || true
 }
 
+# An archive key belongs to a single donor. Handle only the known private
+# files under the core's lock, before the generic cleanup can touch anything.
+cleanup_config_archive() {
+    local state=/var/lib/sa02m-config-archive
+    [[ -e "$state" || -L "$state" ]] || return 0
+    python3 -I -B - "$MODE" "$state" "$PURGE_CONFIG_ARCHIVE" <<'PYARCHIVE'
+import fcntl, os, stat, sys
+mode, state, purge = sys.argv[1:]
+if os.path.realpath(state) != state or os.path.ismount(state):
+    sys.exit("unsafe configuration archive directory")
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+parent = os.open(os.path.dirname(state), flags)
+if os.fstat(parent).st_uid or os.fstat(parent).st_mode & 0o022:
+    sys.exit("unsafe configuration archive parent")
+fd = os.open(os.path.basename(state), flags, dir_fd=parent)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("configuration archive in use")
+info = os.fstat(fd)
+if info.st_uid or stat.S_IMODE(info.st_mode) != 0o700:
+    sys.exit("unsafe configuration archive permissions")
+names = set(os.listdir(fd))
+if "pending" in names:
+    sys.exit("configuration restore pending, recover before imaging")
+if names - {"key", "key.new", "download", "preview", "ticket.json"}:
+    sys.exit("unexpected configuration archive state, inspect before imaging")
+for name in names:
+    st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid or st.st_nlink != 1 or st.st_mode & 0o077:
+        sys.exit("unsafe configuration archive entry")
+if names and purge != "1":
+    print("Preserve a private donor backup, including archive key and machine-id, before "
+          "explicitly erasing donor state with --apply --purge-config-archive.", file=sys.stderr)
+    sys.exit(1 if mode == "apply" else 0)
+if mode == "apply":
+    for name in sorted(names, key=lambda name: name == "key"):
+        os.unlink(name, dir_fd=fd)
+    os.fsync(fd)
+    os.rmdir(os.path.basename(state), dir_fd=parent)
+    os.fsync(parent)
+    print("donor configuration archive state removed", file=sys.stderr)
+else:
+    print("dry-run: donor configuration archive state would be removed", file=sys.stderr)
+PYARCHIVE
+}
+
 # --- main ---
 log "cleanup-donor.sh mode=$MODE verbose=$VERBOSE report=$REPORT"
 log "[1/4] Состояние до cleanup"
@@ -538,6 +592,7 @@ BEFORE_ROOT_USED="$(df_root_used)"
 BEFORE_ROOT_DU="$(bytes_of /root)"
 [ "$REPORT" -eq 1 ] && print_report_trees BEFORE
 
+cleanup_config_archive
 collect_junk
 list_log_hdd_candidates
 

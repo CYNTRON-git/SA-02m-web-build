@@ -1,0 +1,15 @@
+[Unit]
+Description=SA-02m HardPy stand compressed RAM swap
+After=local-fs.target systemd-modules-load.service armbian-zram-config.service
+Before=sa02m-runtime-activate.service sa02m-stand-api.service sa02m-devices-logger.service
+ConditionPathExists=/etc/sa02m-stand-zram.cid
+ConditionPathIsDirectory=/opt/hardpy_tests
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/sa02m-stand-zram
+TimeoutStartSec=20
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

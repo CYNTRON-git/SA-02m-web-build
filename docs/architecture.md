@@ -35,6 +35,12 @@
 | Единый LAN/cloud Home dispatcher, receipts, ревизии и runtime capabilities | [Home API v1](contracts/home-api-v1.md); канонические wire examples — `contracts/home-api-v1-wire.json` |
 | Знание, ещё не заслужившее канонического дома | `.ai-dev/notes/` |
 
+Драйвер Modbus/MQTT и его состав описаны в [решении о границе проекта](decisions/mqtt-driver.md).
+Обновление контроллера описано в [контракте панели](contracts/web-update.md),
+[сохранении и восстановлении конфигурации](contracts/config-archive.md),
+[формате FIT приложений](contracts/sa02m-application-fit.md),
+[плане испытаний](decisions/sa02m-update-plan.md) и [инструкции публикации](SA02M_UPDATE_SITE.md).
+
 ## Оговорка про ссылки самого протокола
 
 `.ai-dev/PROTOCOL.md` ссылается на `docs/architecture.md` в двух разных

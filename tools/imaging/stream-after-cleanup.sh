@@ -30,6 +30,10 @@ capture_mode() {
 
 check_offline_etc_backups() {
     local archive
+    if [[ -e /var/lib/sa02m-config-archive || -L /var/lib/sa02m-config-archive ]]; then
+        echo 'configuration archive state remains on donor, run cleanup first' >&2
+        return 1
+    fi
     [[ -r /root && -x /root ]] || { echo 'cannot inspect donor /root' >&2; return 1; }
     for archive in /root/etc-backup-????????-??????.tgz; do
         [[ ${archive##*/} =~ ^etc-backup-[0-9]{8}-[0-9]{6}\.tgz$ ]] || continue

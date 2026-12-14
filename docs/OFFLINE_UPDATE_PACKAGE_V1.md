@@ -62,7 +62,7 @@ SIG_MESSAGE = b"SA02M-MANIFEST-V1\0" + canonical_utf8_json
 canonical   = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 ```
 
-Ключ: `signing_key_id` (по умолчанию `release-2026-08`).
+Ключ: `signing_key_id` (по умолчанию `release-2026-12`).
 
 - Private (только build-host): `private/sa02m-update-keys/<id>.ed25519`
   или env `SA02M_UPDATE_SIGNING_KEY`.
@@ -81,8 +81,9 @@ canonical   = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_asci
 ```powershell
 # Windows: openssl из Git for Windows должен быть в PATH
 $env:PATH = "C:\Program Files\Git\usr\bin;" + $env:PATH
-py -3 scripts/gen-update-signing-key.py --key-id release-2026-08
-git add etc/sa02m-update/trusted-keys/release-2026-08.pem
+$keyId = Read-Host 'New key ID'
+py -3 scripts/gen-update-signing-key.py --key-id $keyId
+git add "etc/sa02m-update/trusted-keys/$keyId.pem"
 git commit -m "chore: add offline-update trusted public key"
 ```
 
@@ -91,7 +92,7 @@ git commit -m "chore: add offline-update trusted public key"
 ```powershell
 py -3 scripts/sync-app-version.py --check
 git status --porcelain   # must be empty
-py -3 scripts/pack-offline-update.py
+py -3 scripts/pack-offline-update.py --key-id $keyId
 # → out/SA-02m-update-<version>.sa02m
 # → out/SA-02m-update-<version>.sa02m.sha256
 ```
@@ -101,7 +102,7 @@ py -3 scripts/pack-offline-update.py
 | Flag / env | Meaning |
 |---|---|
 | `--out-dir DIR` | Output directory (default `out/`) |
-| `--key-id ID` | Manifest `signing_key_id` (default `release-2026-08`) |
+| `--key-id ID` | Manifest `signing_key_id` (default `release-2026-12`) |
 | `--signing-key PATH` | Private key PEM |
 | `SA02M_UPDATE_SIGNING_KEY` | Same as `--signing-key` |
 | `--skip-validate` | Skip import of `opt/sa02m-update/lib/validate_package.py` |

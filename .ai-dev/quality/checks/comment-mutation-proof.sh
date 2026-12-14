@@ -307,7 +307,7 @@ devices-api-upstream|etc/systemd/system/sa02m-stand-api.service.d/20-devices-soc
 homekit-trigger|usr/local/sbin/sa02m-homekit-web-trigger.sh|hk_write_disabled_status "$since"
 homekit-trigger|usr/local/sbin/sa02m-homekit-web-trigger.sh|rm -f -- "$VAR_DIR/state.json" 2>/dev/null || true
 homekit-trigger|usr/local/sbin/sa02m-homekit-web-trigger.sh|out=${out//[^[:print:]]/ }
-homekit-wheelhouse|scripts/dev/build-homekit-wheelhouse.sh|is not an armv7l or pure-Python wheel
+homekit-wheelhouse|scripts/dev/build-homekit-wheelhouse.sh|$ARCH or pure-Python wheel
 homekit-cgi|www/network_config/cgi-bin/sa02m_homekit_api.cgi|TRIG_OUT=$(timeout 11 sudo -n /usr/local/sbin/sa02m-homekit-web-trigger.sh "$VERB" 2>/dev/null) || TRIG_RC=$?
 cgi-csrf-policy|www/network_config/cgi-bin/sa02m_homekit_api.cgi|web_csrf_validate
 alice-conf-homes|opt/sa02m-update/lib/validate_package.py|"/etc/sa02m-homekit/",

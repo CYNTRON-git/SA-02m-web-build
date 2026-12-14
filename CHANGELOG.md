@@ -5,6 +5,23 @@
 
 ---
 
+## 1.0.8.12 - Совместимость с СА-02м 1ETH 1.0.8.5 R2 (декабрь 2026)
+
+- **Проверка обновлений.** При медленном ответе Git резервная проверка запрашивает у GitHub ссылку на ветку и версию по точному коммиту. Большой список изменений больше не мешает проверке. Сайт ЦИНТРОН остаётся первым источником.
+- **Обновление приложений.** Сохранены состав управляемого окружения Python и процедура смены окружения с исходной платы 1.0.8.5 R2. В пакет входят модуль `retirement.py`, проверенные зависимости PyCA 51.0.1 и проверка источника библиотек HomeKit.
+- **Обновление установщиком.** При обновлении без явной смены пароля сохраняются существующие учётные записи веб-панели.
+- **Подготовка образа.** Восстановлены проверки сетевой идентичности, журналов и файлов CODESYS в отдельной рабочей копии образа. Сохранены проверки архивов настроек версии 2.
+
+## 1.0.8.8 - Site-first updates and Modbus/MQTT driver project (December 2026)
+
+- Accept a controller-specific application FIT through both the file receiver and the site download. Verify the complete container, then feed the unchanged signed package to the existing runner.
+- Add the December release public key next to the August key. Keep private signing material outside the tree.
+
+- Check cyntron.ru first, pin a selected release across download and apply, and hand the signed package to the existing file runner. Retain a clearly labelled GitHub fallback with a commit check for unavailable channels.
+- Fix the file confirmation request, preserve pending inspection after reload, and confirm completion against the accepted transaction and installed version. Refuse a missing required version file.
+- Prepare an offline site bundle with the same signed package and a dedicated index. Record hardware evidence separately from release readiness.
+- Version, export and test the Modbus/MQTT driver independently. Verify its embedded source snapshot and installed paths before signing a controller update.
+
 ## 1.0.8.7 - Device profiles and bridge readback (December 2026)
 
 - Include 52 SA register profiles for 42 current Wiren Board products, with on-demand web details, mode and firmware selectors, exact counters and explicit invalid-value handling.

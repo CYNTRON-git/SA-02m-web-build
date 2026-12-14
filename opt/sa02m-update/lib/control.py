@@ -9,11 +9,13 @@ import re
 import subprocess
 import sys
 import traceback
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
 from . import PackageError
 from . import transaction as txnmod
+from . import site
 from .upload_receive import receive_multipart_file
 from .state_security import require_secure_state
 
@@ -31,15 +33,46 @@ def control_lock(statedir):
         yield
 
 
+REBOOT_MARKER = Path("/run/sa02m-config-reboot.json")
+REBOOT_GUARD_SECONDS = 180
+
+
+def reboot_pending(marker=REBOOT_MARKER):
+    # Root-owned tmpfs, cleared on boot. Bound the interlock if the reboot
+    # worker was admitted but failed before it could request shutdown.
+    try:
+        until = json.loads(marker.read_bytes())["until"]
+        return 0 < until - time.monotonic() <= REBOOT_GUARD_SECONDS
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+
+
+def require_memory(minimum_mib, meminfo=Path("/proc/meminfo")):
+    """Only admit a new operation. Recovery and cancellation must remain available."""
+    try:
+        for line in meminfo.read_text(encoding="ascii").splitlines():
+            found = re.fullmatch(r"MemAvailable:\s+([0-9]+)\s+kB", line)
+            if found and int(found[1]) >= minimum_mib * 1024:
+                return
+    except (OSError, ValueError):
+        pass
+    raise PackageError("E_MEMORY", f"operation needs at least {minimum_mib} MiB available RAM")
+
+
 class Controller:
     def __init__(self, statedir=Path("/var/lib/sa02m-update"),
                  inspect="/usr/local/libexec/sa02m-update-inspect",
-                 systemctl="/usr/bin/systemctl", require_secure=True):
+                 systemctl="/usr/bin/systemctl", require_secure=True, check_path=None,
+                 version_file=site.VERSION_FILE):
         self.state = Path(statedir)
         self.require_secure = require_secure
         self.package = self.state / "incoming/package.sa02m"
         self.inspect_cmd = inspect
         self.systemctl = systemctl
+        self.check_path = site.CHECK_FILE if require_secure else check_path
+        self.version_file = version_file
 
     def inspect(self):
         proc = subprocess.run([self.inspect_cmd, str(self.package)], capture_output=True,
@@ -97,7 +130,10 @@ class Controller:
             raise PackageError("E_CMD", "invalid operation")
         command = args[0]
         counts = {"upload": 3, "apply": 2, "inspect": 1, "online": 1, "cancel": 1, "factory-reset": 3}
-        if len(args) != counts[command]:
+        selection = ""
+        if command == "online" and len(args) == 2 and re.fullmatch("[a-f0-9]{64}", args[1]):
+            selection = args[1]
+        elif len(args) != counts[command]:
             raise PackageError("E_CMD", "invalid arguments")
         if command == "factory-reset" and args[1:] != ["SA02M-RESET", "true"]:
             raise PackageError("E_CANCEL", "exact confirmation and mandatory backup required")
@@ -113,6 +149,10 @@ class Controller:
                 if not caps.get("control_v1") or not caps.get("port_maintenance_v1"):
                     raise PackageError("E_BOOTSTRAP_REQUIRED", "run install.sh --refresh before updating")
         with control_lock(self.state):
+            if self.require_secure and reboot_pending():
+                raise PackageError("E_BUSY", "configuration reboot in progress")
+            if self.require_secure and os.path.lexists("/var/lib/sa02m-config-archive/pending"):
+                raise PackageError("E_RECOVERY_REQUIRED", "unfinished configuration restore")
             txn = txnmod.load_transaction(self.state)
             if txn and txn.get("operation") == "factory_reset" and txn.get("stage") == "error":
                 raise PackageError("E_RECOVERY_REQUIRED", "factory reset requires explicit root recovery")
@@ -122,8 +162,10 @@ class Controller:
                 return self.cancel(txn)
             if self.busy(txn):
                 same = ((command == "apply" and txn.get("source") == "file"
-                         and txn.get("target_version") == args[1])
-                        or (command == "online" and txn.get("source") == "github")
+                         and not txn.get("download_source") and txn.get("target_version") == args[1])
+                        or (command == "online" and (txn.get("source") == "github"
+                            or txn.get("download_source") == "site")
+                            and (not selection or txn.get("selection") == selection))
                         or (command == "factory-reset" and txn.get("operation") == "factory_reset"))
                 if same:
                     try:
@@ -140,6 +182,8 @@ class Controller:
                     return self.accepted(txn)
                 raise PackageError("E_LOCK", "update transaction in progress")
             with txnmod.held_lock(self.state):
+                if command in {"apply", "online"} and self.require_secure:
+                    require_memory(96)
                 if command == "factory-reset":
                     new = txnmod.default_transaction(operation="factory_reset", source="web", stage="confirmed", package_path="")
                     new.update(confirm_phrase_ok=True, backup_ok=True, signature_ok=True)
@@ -179,6 +223,8 @@ class Controller:
                         raise PackageError("E_COMPAT", "invalid confirm_version")
                     info = self.inspect()
                     details = info.get("inspect") or info
+                    if details.get("signature_ok") is not True:
+                        raise PackageError("E_SIG", "signed package required")
                     if details.get("version") != args[1]:
                         raise PackageError("E_COMPAT", "confirmed version differs from package")
                     new = txnmod.default_transaction(source="file", stage="validating",
@@ -187,15 +233,23 @@ class Controller:
                     (self.state / "cancel").unlink(missing_ok=True)
                     return self.start(new, "sa02m-update.service")
                 # Download and apply share the same reservation; the launcher preserves its ID.
-                new = txnmod.default_transaction(source="github", stage="validating", package_path="")
-                new["download_pending"] = True
+                if self.check_path is not None:
+                    new = site.reserve(self.check_path, site.version_at(self.version_file), selection)
+                else:
+                    # Isolated controllers without a device filesystem.
+                    new = txnmod.default_transaction(source="github", stage="validating", package_path="")
+                    new["download_pending"] = True
                 (self.state / "cancel").unlink(missing_ok=True)
                 return self.start(new, "sa02m-update-download.service")
 
 
 def main(controller=None, args=None):
+    argv = sys.argv[1:] if args is None else args
+    if argv[:1] == ["config-archive"]:
+        from .config_control import serve
+        return serve(controller or Controller(), argv[1:], sys.stdin.buffer, sys.stdout.buffer)
     try:
-        out = (controller or Controller()).execute(sys.argv[1:] if args is None else args, sys.stdin.buffer)
+        out = (controller or Controller()).execute(argv, sys.stdin.buffer)
     except PackageError as exc:
         out = {"ok": False, "error_code": exc.code, "error_message": exc.message}
     except Exception:

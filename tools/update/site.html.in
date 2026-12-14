@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" href="data:image/svg+xml;base64,$icon">
+  <title>Обновление СА-02м $version · ЦИНТРОН</title>
+  <style>
+    * { box-sizing: border-box }
+    body { color: #142545; background: #f3f6fc; margin: 0; font: 1rem/1.5 system-ui, sans-serif }
+    main { width: min(58rem, 92%); margin: auto; padding: 1.5rem 0 }
+    header, .actions { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap }
+    header { padding-bottom: 1.5rem }
+    img { display: block; width: 9.5rem }
+    a { color: #254fb7; text-underline-offset: .2em }
+    :focus-visible { outline: 3px solid #af5207; outline-offset: .2rem }
+    section { padding: clamp(1.1rem, 4vw, 2rem); background: white; border: 1px solid #dbe2ef; border-radius: 1rem }
+    h1, h2, p { margin: 0 }
+    h1 { font-size: clamp(1.65rem, 5vw, 2.5rem); letter-spacing: -.035em; line-height: 1.2 }
+    h2 { font-size: 1.25rem; margin: 0 0 .5rem }
+    p { margin-top: .55rem }
+    .actions { justify-content: start; margin: 1.35rem 0 }
+    .download { font-weight: 650; padding: .8rem 1.3rem; color: white; background: #2e58bd; border-radius: .5rem; text-decoration: none }
+    .download:hover { background: #1d449e }
+    .details { font-size: .91rem; color: #445574; overflow-wrap: anywhere }
+    code { font-size: .95em }
+    .methods { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin: 1rem 0 }
+    aside { padding: .3rem 1rem; border-left: .25rem solid #627fae }
+    @media (max-width: 44rem) { .methods { grid-template-columns: 1fr } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <a href="https://cyntron.ru/"><img alt="ЦИНТРОН" src="data:image/svg+xml;base64,$logo"></a>
+    <a href="https://wiki.cyntron.ru/server/web/update/">Инструкция по обновлению</a>
+  </header>
+  <section id="download">
+    <h1>Обновление СА-02м $version</h1>
+    <p>Пакет приложений для СА-02м и СА-02м-2 на базе A40i обновляет веб-панель и службы.
+      Установленная система Linux, ядро и загрузчик сохраняются.</p>
+    <p>Минимальная версия панели — <b>$min_version</b>, программы обновления — <b>$min_updater</b>.</p>
+    <p>$compatibility
+      Панель проверит совместимость и подпись пакета перед установкой.</p>
+    <div class="actions">
+      <a class="download" href="$file" download>Скачать пакет $extension</a>
+      <a href="$file.sha256" download>Скачать SHA-256</a>
+    </div>
+    <p class="details">$file · $bytes байт</p>
+    <p class="details">SHA-256 <code>$sha256</code></p>
+  </section>
+  <p>Перед установкой откройте «Управление» → «Обновление» и нажмите «Скачать резервную копию».</p>
+  <div class="methods">
+    <section>
+      <h2>Из файла</h2>
+      <p>Сохраните файл <b>$extension</b> на компьютер с доступом к панели. В разделе «Из файла» нажмите «Выбрать файл».
+        Проверьте версию и подпись, затем выберите «Создать резервную копию и установить».</p>
+    </section>
+    <section>
+      <h2>Из интернета</h2>
+      <p>В разделе «Из интернета» нажмите «Проверить». Если панель предлагает версию $version, нажмите «Применить».
+        Если проверка недоступна, используйте совместимый файл.</p>
+    </section>
+  </div>
+  <aside id="can"><strong>СА-02м-CAN.</strong> Совместимость этого пакета с исполнением CAN пока не подтверждена.
+    Для этой модели используйте <a href="https://wiki.cyntron.ru/devices/sa-02m-can/">документацию СА-02м-CAN</a>.</aside>
+</main>
+</body>
+</html>

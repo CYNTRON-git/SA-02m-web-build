@@ -1,5 +1,5 @@
 #!/bin/bash
-# Fetch the fixed GitHub source under the root download unit.
+# Fetch the reserved release under the root download unit.
 # A capable shared runner is mandatory; legacy boards require full refresh.
 # Output → $LOGFILE; status → $STATEDIR/update_status (running/done/error).
 set -uo pipefail
@@ -99,8 +99,8 @@ from pathlib import Path
 p=Path(sys.argv[1])
 try:
     d=json.loads(p.read_text())
-    if d.get("download_pending") and d.get("source") == "github":
-        d.update(stage="error", result="failed", error_code=os.environ.get("FAIL_CODE") or "E_DOWNLOAD",
+    if d.get("download_pending") and (d.get("source") == "github" or d.get("download_source") == "site"):
+        d.update(stage="error", download_pending=False, result="failed", error_code=os.environ.get("FAIL_CODE") or "E_DOWNLOAD",
                  error_message=os.environ.get("FAIL_MESSAGE") or "download failed; see update log", finished_at=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()))
         tmp=p.with_suffix(".tmp")
         with tmp.open("w") as f:
@@ -123,14 +123,8 @@ PYFAIL
 trap cleanup EXIT
 
 > "$LOGFILE"
-log "START: $REPO_URL ветка $BRANCH"
+log "START: internet update"
 printf 'running' > "$STATUS_FILE"
-
-if ! repo_url_allowed "$REPO_URL"; then
-    log "ERROR: REPO_URL not in allowlist: $REPO_URL"
-    printf 'error' > "$STATUS_FILE"
-    exit 1
-fi
 
 # ── Never clobber a RUNNING transaction (1.0.6.52 F5b; widened 1.0.6.62, audit 2026-09-28 M1) ─
 # A second «Применить» while a runner works used to clone again and hand a NEW
@@ -204,7 +198,8 @@ try:
     d=json.load(open(sys.argv[1]))
 except Exception:
     raise SystemExit(1)
-raise SystemExit(0 if d.get("source")=="github" and d.get("download_pending") is True else 1)
+online = d.get("source") == "github" or d.get("download_source") == "site"
+raise SystemExit(0 if online and d.get("download_pending") is True else 1)
 RESERVATION
             then
                 log "ERROR [E_RECOVERY_REQUIRED]: unfinished transaction $txn_id at $txn_stage; recover before retry"
@@ -229,6 +224,62 @@ if [ ! -x "$RUNNER" ] || ! ( "$RUNNER" capabilities | python3 -c 'import json,sy
     log "ERROR [E_BOOTSTRAP_REQUIRED]: run install.sh --refresh from a verified checkout before updating"
     FAIL_CODE=E_BOOTSTRAP_REQUIRED
     FAIL_MESSAGE="update runner missing or incapable; run install.sh --refresh"
+    printf 'error' > "$STATUS_FILE"
+    exit 1
+fi
+
+# Read the reservation only after acquiring the same lock held through exec.
+# A failed download or validation can never turn into a Git checkout.
+if ! plan=$(python3 - "$UPDATE_STATEDIR/transaction.json" <<'PLAN'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+d = json.loads(p.read_text()) if p.exists() else {}
+if d.get("download_pending"):
+    if d.get("download_source") == "site":
+        print("site")
+    elif d.get("source") == "github":
+        print("github", d.get("target_commit") or "", d.get("target_version") or "")
+    else:
+        raise SystemExit(1)
+else:
+    print("github")
+PLAN
+); then
+    printf 'error' > "$STATUS_FILE"
+    exit 1
+fi
+read -r origin checked_sha checked_version <<< "$plan"
+if [ "$origin" = site ]; then
+    log "Downloading signed package from cyntron.ru"
+    if ! result=$(python3 -I - "${SA02M_UPDATE_LIB_ROOT:-/opt/sa02m-update}" "$UPDATE_STATEDIR" "${SA02M_WEB_VERSION_FILE:-$WEB_ROOT/VERSION}" <<'DOWNLOAD'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from lib import PackageError, site
+try:
+    site.download(Path(sys.argv[2]), Path(sys.argv[3]))
+except PackageError as exc:
+    print(exc.code)
+    raise SystemExit(1)
+except (OSError, ValueError):
+    print("E_DOWNLOAD")
+    raise SystemExit(1)
+DOWNLOAD
+    ); then
+        if [[ "$result" =~ ^E_[A-Z_]+$ ]]; then FAIL_CODE="$result"; fi
+        log "ERROR [$FAIL_CODE]: site update rejected"
+        printf 'error' > "$STATUS_FILE"
+        exit 1
+    fi
+    rm -f "$LOCKFILE"
+    exec "$RUNNER" apply
+    exit 1
+fi
+if [ "$origin" != github ]; then exit 1; fi
+log "GitHub: $REPO_URL branch $BRANCH"
+if ! repo_url_allowed "$REPO_URL"; then
+    log "ERROR: REPO_URL not in allowlist: $REPO_URL"
     printf 'error' > "$STATUS_FILE"
     exit 1
 fi
@@ -264,6 +315,19 @@ if [ -z "$NEW_COMMIT" ]; then
     log "ERROR: cannot resolve cloned HEAD"
     printf 'error' > "$STATUS_FILE"
     exit 1
+fi
+
+if [ -n "$checked_sha" ]; then
+    checked_file="$CLONE_TMP/repo/www/network_config/VERSION"
+    if [ "$NEW_COMMIT" != "$checked_sha" ] || [ -z "$checked_version" ] ||
+       ! tr -d '\r' < "$checked_file" | grep -Fxq -- "$checked_version"; then
+        FAIL_CODE=E_CHECK_STALE
+        FAIL_MESSAGE="GitHub release changed; check again"
+        log "ERROR: $FAIL_MESSAGE"
+        printf 'error' > "$STATUS_FILE"
+        exit 1
+    fi
+    if [ -z "$COMMIT_PIN" ]; then COMMIT_PIN="$checked_sha"; fi
 fi
 
 if [ -n "$COMMIT_PIN" ]; then
@@ -387,6 +451,7 @@ if path.is_file():
     if old.get("download_pending") and old.get("source") == "github":
         txn["id"] = old["id"]
         txn["started_at"] = old["started_at"]
+        txn["selection"] = old.get("selection")
 fd, tmp = tempfile.mkstemp(prefix=".txn-", dir=statedir)
 try:
     with os.fdopen(fd, "w", encoding="utf-8") as out:

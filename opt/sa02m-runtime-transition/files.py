@@ -155,7 +155,7 @@ def source_id(root=Path('/')):
              MANAGER / 'bridge.json', MANAGER / 'integrity.py', MANAGER / 'probe.py',
              MANAGER / 'native_guard.py',
              *(Path('/opt/sa02m-runtime-transition') / name for name in
-               ('files.py', 'units.py', 'image_epoch.py', 'runtime_transition.py'))]
+               ('files.py', 'units.py', 'image_epoch.py', 'retirement.py', 'runtime_transition.py'))]
     digest = hashlib.sha256()
     for path in paths:
         digest.update(str(path).encode() + b'\0' + hashlib.sha256(read(root / path.relative_to('/'), 1048576)).digest())

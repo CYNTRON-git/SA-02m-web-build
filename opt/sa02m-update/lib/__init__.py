@@ -17,6 +17,7 @@ ERROR_CODES = frozenset(
         "E_HASH",
         "E_COMPAT",
         "E_SPACE",
+        "E_MEMORY",
         "E_CMD",
         "E_TAR_TRAV",
         "E_TAR_SYMLINK",
@@ -34,6 +35,7 @@ ERROR_CODES = frozenset(
         "E_RECOVERY_REQUIRED",
         "E_BUSY",
         "E_DOWNLOAD",
+        "E_CHECK_STALE",
     }
 )
 

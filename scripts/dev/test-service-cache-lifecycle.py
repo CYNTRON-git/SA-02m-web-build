@@ -148,6 +148,27 @@ class CacheLifecycle(unittest.TestCase):
         self.assertTrue(self.cache.exists())
         self.assertFalse((self.result / 'operations' / lease).exists())
 
+    def test_pause_waits_only_for_valid_operations(self):
+        child, lease = self.operation(units='nodered.service')
+        path = self.result / 'operations' / lease
+        paused = self.run_shell('svc_cache_state pause')
+        self.assertEqual(paused.returncode, 76, paused.stderr)
+        self.assertFalse(self.epoch.exists())
+        self.assertTrue(path.exists())
+        self.assertNotEqual(self.run_shell('svc_cache_begin mosquitto.service').returncode, 0)
+        self.kill_operation(child)
+        self.jobs.write_text('activating')
+        self.assertEqual(self.run_shell('svc_cache_state pause').returncode, 76)
+        self.jobs.write_text('unreadable')
+        self.assertEqual(self.run_shell('svc_cache_state pause').returncode, 1)
+        self.jobs.write_text('active')
+        self.assertEqual(self.run_shell('svc_cache_state pause').returncode, 0)
+        self.assertFalse(path.exists())
+        self.assertFalse(self.epoch.exists())
+        path.symlink_to(self.gen)
+        self.assertEqual(self.run_shell('svc_cache_state pause').returncode, 1)
+        self.assertFalse(self.epoch.exists())
+
     def test_sigkill_parent_keeps_live_child_lease(self):
         child, lease = self.operation(body=f'sleep 30 & echo $! > {self.root}/child; wait')
         os.kill(child.pid, signal.SIGKILL)

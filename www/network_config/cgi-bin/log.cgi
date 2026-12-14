@@ -2,7 +2,7 @@
 # shellcheck disable=SC1091
 . "$(dirname "$0")/lib_web_auth.sh"
 echo "Content-type: text/plain; charset=UTF-8"
-echo "Cache-Control: no-cache"
+echo "Cache-Control: no-store"
 echo ""
 
 check_auth() {
@@ -16,8 +16,19 @@ if ! check_auth; then
 fi
 
 LOG_FILE="/var/log/sa02m_install.log"
-if [ -f "$LOG_FILE" ]; then
+showed=0
+if [ -s "$LOG_FILE" ] && [ -r "$LOG_FILE" ]; then
     tail -n 60 "$LOG_FILE"
-else
+    showed=1
+fi
+
+# Separate root-owned log. Older versions may have no archive events.
+ARCHIVE_LOG=/var/lib/sa02m-update/config-archive.log
+if [ -s "$ARCHIVE_LOG" ] && [ -r "$ARCHIVE_LOG" ]; then
+    printf '\nРезервные копии настроек\n'
+    showed=1
+    tail -n 24 "$ARCHIVE_LOG"
+fi
+if [ "$showed" = 0 ]; then
     echo "Журнал пуст или недоступен"
 fi

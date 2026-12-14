@@ -2928,6 +2928,22 @@ html[data-theme="light"] .homeconnect-verify-link { color: var(--cyan-hover); }
   border-radius: var(--radius-sm);
   box-sizing: border-box;
 }
+#web-upd-backup-section {
+  font-size: .82rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+#web-upd-backup-section .btn {
+  white-space: normal;
+  height: auto;
+  padding: 8px 10px;
+}
+#web-upd-backup-section .btn-group { margin: 0; }
+#web-upd-backup-section .btn-group[hidden] { display: none; }
+#config-archive-status { margin: 0; }
+#config-archive-status.is-ok { color: var(--badge-ok-fg); }
+#config-archive-status.is-err { color: var(--red); }
+#config-archive-status.is-muted { color: var(--text-sec); }
 .web-upd-section-actions.system-manage-tile-foot-row .btn {
   flex: 1 1 0;
   width: auto;
@@ -2937,6 +2953,18 @@ html[data-theme="light"] .homeconnect-verify-link { color: var(--cyan-hover); }
    stays visible and disabled when current ≥ available; keep hidden working
    if a caller still sets the attribute. */
 #web-upd-apply-btn[hidden] { display: none !important; }
+#web-upd-file-cancel-btn[hidden] { display: none !important; }
+#web-upd-pkg-commit {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#web-upd-file-apply-btn {
+  white-space: normal;
+  height: auto;
+  padding: 6px 10px;
+}
 #web-upd-apply-btn:disabled { pointer-events: none; cursor: not-allowed; }
 .web-upd-progress {
   display: flex;
