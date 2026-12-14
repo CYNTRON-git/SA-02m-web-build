@@ -129,6 +129,7 @@ web_factory_reset.cgi|sudo -n /usr/local/libexec/sa02m-update-control factory-re
 web_update_apply.cgi|web_update_control apply "$CONFIRM"
 web_update_cancel.cgi|web_update_control cancel
 web_update_check.cgi|sudo -n /usr/local/sbin/sa02m-web-update-check --manual
+config_archive.cgi|sudo -n /usr/local/libexec/sa02m-update-control config-archive
 web_update_upload.cgi|web_update_control upload "${CONTENT_TYPE:-}" "${CONTENT_LENGTH:-}"
 sa02m_agent_api.cgi|timeout 15 sudo -n /usr/local/sbin/sa02m-agent-api-ctl.sh enable
 sa02m_audio_api.cgi|TRIG_OUT=$(timeout 11 sudo -n /usr/local/sbin/sa02m-audio-web-trigger.sh "$VERB" 2>/dev/null) || TRIG_RC=$?

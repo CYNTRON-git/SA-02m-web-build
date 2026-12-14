@@ -92,3 +92,6 @@ tools/sa02m-device.env
 # it visible until its keep-or-retire is decided (audit LOW-5 residual).
 tools/imaging/_*.py
 !tools/imaging/_run_reset_cloud.py
+
+# Private board configuration exports
+*.sa02backup

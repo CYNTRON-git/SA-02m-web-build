@@ -1765,6 +1765,7 @@ function webUpdApplyRefusal(j) {
   if (!j || j.ok !== false) return null;
   const code = String(j.error_code || '');
   const recovery = {
+    E_MEMORY: 'Мало свободной оперативной памяти. Остановите лишние службы и повторите попытку.',
     E_BOOTSTRAP_REQUIRED: 'Перед обновлением выполните install.sh --refresh из проверенной версии',
     E_RECOVERY_REQUIRED: 'Сначала восстановите незавершённое обновление',
     E_BUSY: 'Порт занят другой операцией — дождитесь её завершения'
@@ -2366,52 +2367,223 @@ function cancelOfflineUpdate() {
     });
 }
 
-function downloadWebBackup(forFactoryReset) {
-  var btn = document.getElementById(forFactoryReset ? 'factory-reset-backup-btn' : 'web-upd-backup-btn');
-  if (btn) btn.disabled = true;
-  fetchWithTimeout('cgi-bin/web_backup.cgi', {
-    credentials: 'same-origin',
-    cache: 'no-store'
-  }, 120000)
-    .then(function (r) {
-      if (!r.ok) {
-        return r.text().then(function (t) {
-          var msg = t;
-          try {
-            var j = JSON.parse(t);
-            msg = j.error_message || j.error || t;
-          } catch (e) { /* keep text */ }
-          throw new Error(msg || ('HTTP ' + r.status));
-        });
-      }
-      var disp = r.headers.get('Content-Disposition') || '';
-      var m = /filename\*?=(?:UTF-8''|")?([^\";]+)/i.exec(disp);
-      var name = m ? decodeURIComponent(m[1].replace(/"/g, '')) : ('sa02m-backup-' + Date.now() + '.tar.gz');
-      return r.blob().then(function (blob) { return { blob: blob, name: name }; });
-    })
-    .then(function (x) {
-      var url = URL.createObjectURL(x.blob);
-      var a = document.createElement('a');
-      a.href = url;
-      a.download = x.name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
-      toast('Резервная копия скачана', 'success');
-      if (forFactoryReset) {
-        _factoryResetBackupDone = true;
-        var ok = document.getElementById('factory-reset-backup-ok');
-        if (ok) ok.hidden = false;
-        onFactoryResetConfirmInput();
-      }
-    })
-    .catch(function (e) {
-      var msg = (e && e.message) ? e.message : 'Ошибка резервной копии';
-      if (/404|Not Found/i.test(msg)) msg = 'Сервис резервной копии недоступен';
-      toast(msg, 'error');
-    })
-    .finally(function () { if (btn) btn.disabled = false; });
+const CONFIG_ARCHIVE_LIMIT = 64 * 1024 * 1024;
+const CONFIG_ARCHIVE_MAGIC = 'SA02M-CONFIG\x00\x02';
+let configArchiveBusy = false;
+let configArchivePreviewId = '';
+let configArchiveDeadline = 0;
+let configArchiveExpiryTimer = null;
+let factoryBackupGeneration = 0;
+
+function saveConfigBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+}
+
+// The factory reset workflow still requires the legacy, gzip-only backup.
+async function downloadWebBackup(forFactoryReset) {
+  if (!forFactoryReset) return runConfigArchive('export');
+  const btn = document.getElementById('factory-reset-backup-btn');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  const generation = ++factoryBackupGeneration;
+  const ok = document.getElementById('factory-reset-backup-ok');
+  ok.hidden = true;
+  _factoryResetBackupDone = false;
+  onFactoryResetConfirmInput();
+  try {
+    const r = await fetchWithTimeout('cgi-bin/web_backup.cgi', {
+      credentials: 'same-origin', cache: 'no-store'
+    }, 120000);
+    if (!r.ok || !/^application\/gzip(?:\s*;|$)/i.test(r.headers.get('Content-Type') || '')) {
+      if (/application\/json/i.test(r.headers.get('Content-Type') || '')) await r.json();
+      throw new Error('E_ARCHIVE');
+    }
+    const blob = await r.blob();
+    const magic = new Uint8Array(await blob.slice(0, 3).arrayBuffer());
+    if (blob.size < 18 || magic[0] !== 31 || magic[1] !== 139 || magic[2] !== 8) throw new Error('E_ARCHIVE');
+    if (generation !== factoryBackupGeneration) return;
+    const name = /filename="?([a-z0-9._-]+\.tar\.gz)"?/i.exec(r.headers.get('Content-Disposition') || '');
+    saveConfigBlob(blob, name ? name[1] : 'sa02m-backup-' + Date.now() + '.tar.gz');
+    toast('Резервная копия скачана', 'success');
+    _factoryResetBackupDone = true;
+    ok.hidden = false;
+    onFactoryResetConfirmInput();
+  } catch (e) {
+    toast('Сервис резервной копии недоступен', 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function configArchiveStatus(message, style) {
+  const el = document.getElementById('config-archive-status');
+  el.textContent = message;
+  el.className = 'web-upd-status ' + style;
+  el.hidden = !message;
+}
+
+function cancelConfigArchive() {
+  clearTimeout(configArchiveExpiryTimer);
+  configArchiveExpiryTimer = null;
+  configArchiveDeadline = 0;
+  configArchivePreviewId = '';
+  document.getElementById('config-archive-file').value = '';
+  document.getElementById('config-archive-preview').hidden = true;
+  document.getElementById('config-archive-summary').textContent = '';
+  document.getElementById('config-archive-paths').textContent = '';
+  document.getElementById('config-archive-agree').checked = false;
+  document.getElementById('config-archive-apply').disabled = true;
+  configArchiveStatus('', '');
+}
+
+function pickConfigArchive() {
+  if (configArchiveBusy) return;
+  cancelConfigArchive();
+  document.getElementById('config-archive-file').click();
+}
+
+function previewConfigArchive(file) {
+  if (configArchiveBusy) return;
+  cancelConfigArchive();
+  if (!file) return;
+  if (!/\.sa02backup$/i.test(file.name) || !file.size || file.size > CONFIG_ARCHIVE_LIMIT) {
+    configArchiveStatus(uiT('Выберите непустой файл .sa02backup размером до 64 МиБ.'), 'is-err');
+    return;
+  }
+  return runConfigArchive('preview', file);
+}
+
+function onConfigArchiveConfirm() {
+  const agreed = document.getElementById('config-archive-agree').checked;
+  document.getElementById('config-archive-apply').disabled = configArchiveBusy || !agreed || !configArchivePreviewId;
+}
+
+function expireConfigArchive() {
+  if (!configArchivePreviewId) return;
+  cancelConfigArchive();
+  configArchiveStatus(configArchiveError('E_STALE'), 'is-err');
+}
+
+function restoreConfigArchive() {
+  if (configArchiveBusy || !configArchivePreviewId || !document.getElementById('config-archive-agree').checked) return;
+  if (Date.now() >= configArchiveDeadline) return expireConfigArchive();
+  return runConfigArchive('restore', JSON.stringify({preview_id: configArchivePreviewId, confirm: true}));
+}
+
+function configArchiveError(code, operation) {
+  const messages = {
+    E_ARCHIVE: 'Архив повреждён или имеет неподдерживаемый формат.',
+    E_CHANGED: 'Проверка устарела. Выберите архив ещё раз и проверьте различия.',
+    E_MEMORY: 'Мало свободной оперативной памяти. Остановите лишние службы и повторите попытку.',
+    E_BUSY: 'Контроллер занят. Повторите попытку позже.',
+    E_SPACE: 'На контроллере недостаточно места. Освободите место и повторите попытку.',
+    E_CSRF: 'Сеанс устарел. Обновите страницу.',
+    E_CMD: 'Сервис резервной копии недоступен',
+    E_REQUEST: 'Контроллер отклонил запрос. Проверьте файл и повторите попытку.',
+    E_RESTORE: 'Не удалось восстановить настройки. Проверьте состояние контроллера.',
+    E_DEVICE: 'Проверенный архив недоступен. Выберите файл ещё раз.',
+    E_AUTH: 'Архив повреждён или создан на другой плате.',
+    E_LIMIT: 'Превышен лимит размера или количества файлов.',
+    E_EMPTY: 'Нет файлов для сохранения.',
+    E_RECOVERY: 'Не удалось завершить откат. Проверьте состояние контроллера перед продолжением.',
+    E_IO: 'Не удалось прочитать или записать файлы. Проверьте состояние контроллера.'
+  };
+  const aliases = {E_FORMAT: 'E_ARCHIVE', E_PATH: 'E_ARCHIVE', E_LOCK: 'E_BUSY', E_STALE: 'E_CHANGED', E_DEPENDENCY: 'E_CMD'};
+  if (Object.prototype.hasOwnProperty.call(aliases, code)) code = aliases[code];
+  if (Object.prototype.hasOwnProperty.call(messages, code)) return uiT(messages[code]);
+  return operation === 'restore' ? uiT('Результат восстановления неизвестен. Проверьте состояние контроллера.') :
+    uiT('Не удалось получить полный ответ контроллера.');
+}
+
+async function saveConfigArchiveResponse(r) {
+  const size = r.headers.get('X-SA02M-Size');
+  const length = r.headers.get('Content-Length');
+  const match = /(?:^|;)\s*filename="?([a-z0-9._-]+\.sa02backup)"?(?:;|$)/i.exec(r.headers.get('Content-Disposition') || '');
+  if (!r.ok || !match || !/^[1-9]\d*$/.test(size) || Number(size) > CONFIG_ARCHIVE_LIMIT || (length !== null && length !== size)) {
+    if (r.body) await r.body.cancel();
+    throw new Error('E_SIZE');
+  }
+  const blob = await r.blob();
+  if (blob.size !== Number(size)) throw new Error('E_SIZE');
+  if (await blob.slice(0, CONFIG_ARCHIVE_MAGIC.length).text() !== CONFIG_ARCHIVE_MAGIC) throw new Error('E_ARCHIVE');
+  saveConfigBlob(blob, match[1]);
+  configArchiveStatus(uiT('Архив передан браузеру. Проверьте файл в загрузках.'), 'is-ok');
+}
+
+function showConfigArchivePreview(j, file, started) {
+  if (typeof j.preview_id !== 'string' || !/^[a-f0-9]{64}$/.test(j.preview_id) ||
+      typeof j.created_at !== 'string' || !j.created_at || typeof j.reboot_required !== 'boolean' ||
+      !Number.isSafeInteger(j.files) || j.files < 1 || !Number.isSafeInteger(j.changed) || j.changed < 0 || j.changed > j.files ||
+      !Array.isArray(j.groups) || !j.groups.every(item => typeof item === 'string') ||
+      !Array.isArray(j.changes) || j.changed !== j.changes.length ||
+      !j.changes.every(item => typeof item === 'string' && item.trim())) throw new Error('E_ARCHIVE');
+  if (j.changed === 0) {
+    configArchiveStatus(uiT('Файлы совпадают. Восстановление не требуется.'), 'is-ok');
+    return;
+  }
+  const labels = {
+    network: uiT('Сеть'), mqtt: 'MQTT', templates: uiT('Шаблоны'), profiles: uiT('Профили'),
+    rules: uiT('Правила'), services: uiT('Службы'), home: uiT('Умный дом'), widgets: uiT('Виджеты')
+  };
+  const groups = j.groups.map(group => Object.prototype.hasOwnProperty.call(labels, group) ? labels[group] : group);
+  document.getElementById('config-archive-summary').textContent = [
+    file.name, j.created_at.replace('T', ' ').replace(/Z$/, ' UTC'), groups.join(', '),
+    uiT('Файлов в архиве') + ' — ' + j.files, uiT('Будет изменено') + ' — ' + j.changed
+  ].join('\n');
+  document.getElementById('config-archive-paths').textContent = j.changes.join('\n');
+  configArchivePreviewId = j.preview_id;
+  // Start at upload time. The controller independently enforces its own 600 s TTL.
+  configArchiveDeadline = started + 600000;
+  configArchiveExpiryTimer = setTimeout(expireConfigArchive, Math.max(0, configArchiveDeadline - Date.now()));
+  document.getElementById('config-archive-preview').hidden = false;
+  configArchiveStatus(uiT('Архив проверен. Файлы пока не изменены.'), 'is-ok');
+}
+
+async function runConfigArchive(operation, body) {
+  if (configArchiveBusy) return;
+  configArchiveBusy = true;
+  cancelConfigArchive();
+  const save = document.getElementById('web-upd-backup-btn');
+  const pick = document.getElementById('config-archive-pick');
+  save.disabled = pick.disabled = true;
+  const waiting = {export: 'Создание резервной копии…', preview: 'Проверка архива…', restore: 'Восстановление настроек…'};
+  configArchiveStatus(uiT(waiting[operation]), 'is-muted');
+  try {
+    const started = Date.now();
+    const r = await fetchWithTimeout('cgi-bin/config_archive.cgi?op=' + operation, {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: withCsrfHeaders({'Content-Type': operation === 'restore' ? 'application/json' : 'application/octet-stream'}),
+      body: body
+    }, 300000);
+    if (operation === 'export' && sa02mIsBinaryResponse(r)) {
+      await saveConfigArchiveResponse(r);
+      return;
+    }
+    if (!/^application\/json(?:\s*;|$)/i.test(r.headers.get('Content-Type') || '')) {
+      if (r.body) await r.body.cancel();
+      throw new Error('E_RESPONSE');
+    }
+    const j = await r.json();
+    if (!r.ok || !j || j.ok !== true || operation === 'export') throw new Error(j && j.error_code);
+    if (operation === 'preview') showConfigArchivePreview(j, body, started);
+    else {
+      if (typeof j.reboot_required !== 'boolean' || j.preview_id !== JSON.parse(body).preview_id) throw new Error('E_RESPONSE');
+      configArchiveStatus(j.reboot_required ? uiT('Настройки восстановлены. Перезагрузите контроллер вручную для их применения.') :
+        uiT('Настройки восстановлены.'), 'is-ok');
+    }
+  } catch (e) {
+    configArchiveStatus(configArchiveError(e.message, operation), 'is-err');
+  } finally {
+    save.disabled = pick.disabled = configArchiveBusy = false;
+    onConfigArchiveConfirm();
+  }
 }
 
 function webUpdShouldPostApply() {
@@ -2989,6 +3161,7 @@ function openFactoryResetModal() {
 }
 
 function closeFactoryResetModal() {
+  factoryBackupGeneration++;
   var modal = document.getElementById('factory-reset-modal');
   if (modal) modal.hidden = true;
 }

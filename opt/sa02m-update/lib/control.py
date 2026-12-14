@@ -32,6 +32,18 @@ def control_lock(statedir):
         yield
 
 
+def require_memory(minimum_mib, meminfo=Path("/proc/meminfo")):
+    """Only admit a new operation. Recovery and cancellation must remain available."""
+    try:
+        for line in meminfo.read_text(encoding="ascii").splitlines():
+            found = re.fullmatch(r"MemAvailable:\s+([0-9]+)\s+kB", line)
+            if found and int(found[1]) >= minimum_mib * 1024:
+                return
+    except (OSError, ValueError):
+        pass
+    raise PackageError("E_MEMORY", f"operation needs at least {minimum_mib} MiB available RAM")
+
+
 class Controller:
     def __init__(self, statedir=Path("/var/lib/sa02m-update"),
                  inspect="/usr/local/libexec/sa02m-update-inspect",
@@ -120,6 +132,8 @@ class Controller:
                 if not caps.get("control_v1") or not caps.get("port_maintenance_v1"):
                     raise PackageError("E_BOOTSTRAP_REQUIRED", "run install.sh --refresh before updating")
         with control_lock(self.state):
+            if self.require_secure and os.path.lexists("/var/lib/sa02m-config-archive/pending"):
+                raise PackageError("E_RECOVERY_REQUIRED", "unfinished configuration restore")
             txn = txnmod.load_transaction(self.state)
             if txn and txn.get("operation") == "factory_reset" and txn.get("stage") == "error":
                 raise PackageError("E_RECOVERY_REQUIRED", "factory reset requires explicit root recovery")
@@ -149,6 +163,8 @@ class Controller:
                     return self.accepted(txn)
                 raise PackageError("E_LOCK", "update transaction in progress")
             with txnmod.held_lock(self.state):
+                if command in {"apply", "online"} and self.require_secure:
+                    require_memory(96)
                 if command == "factory-reset":
                     new = txnmod.default_transaction(operation="factory_reset", source="web", stage="confirmed", package_path="")
                     new.update(confirm_phrase_ok=True, backup_ok=True, signature_ok=True)
@@ -209,8 +225,12 @@ class Controller:
 
 
 def main(controller=None, args=None):
+    argv = sys.argv[1:] if args is None else args
+    if argv[:1] == ["config-archive"]:
+        from .config_control import serve
+        return serve(controller or Controller(), argv[1:], sys.stdin.buffer, sys.stdout.buffer)
     try:
-        out = (controller or Controller()).execute(sys.argv[1:] if args is None else args, sys.stdin.buffer)
+        out = (controller or Controller()).execute(argv, sys.stdin.buffer)
     except PackageError as exc:
         out = {"ok": False, "error_code": exc.code, "error_message": exc.message}
     except Exception:

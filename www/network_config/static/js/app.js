@@ -6,7 +6,7 @@
 'use strict';
 
 /** Версия веб-интерфейса — см. www/network_config/VERSION или scripts/sync-app-version.py */
-const APP_VERSION = '1.0.8.8';
+const APP_VERSION = '1.0.8.9';
 
 function uiT(s) {
   return window.sa02mI18n ? window.sa02mI18n.t(String(s)) : String(s);
@@ -159,6 +159,13 @@ function sa02mNoteCsrfTransitStrip(originDashboard) {
   }
 }
 
+// An archive download can be tens of MiB. Never tee it into a JSON reader,
+// including after token refresh. CGI errors still arrive as JSON.
+function sa02mIsBinaryResponse(res) {
+  return !!(res.headers && typeof res.headers.get === 'function' &&
+    /^application\/octet-stream(?:\s*;|$)/i.test(res.headers.get('Content-Type') || ''));
+}
+
 /* The E_CSRF decision. `res` is the refused response, `body` its parsed JSON,
    `args` the original fetch arguments, `ctx` = { fetch: the raw fetch,
    logout: clear the cookie + login.html }. Resolves the response the caller
@@ -185,7 +192,7 @@ function sa02mHandleCsrfRejection(res, body, args, ctx) {
     // Exactly one re-issue, through the RAW fetch: the retry's own E_CSRF is
     // judged here and never handed back to the wrapper (no second refresh).
     return ctx.fetch(a0, init2).then(function (res2) {
-      if (!res2 || !res2.ok) return res2;
+      if (!res2 || !res2.ok || sa02mIsBinaryResponse(res2)) return res2;
       return res2.clone().json().then(function (j2) {
         if (j2 && j2.error_code === 'E_CSRF') {
           if (j2.reason === 'no_header') sa02mNoteCsrfTransitStrip(ctx.originDashboard);   // token in hand, still stripped
@@ -321,6 +328,7 @@ function sa02mInstallFetchGuard() {
       // polling skips the extra parse. The wrapper resolves to the FINAL
       // response — the retry's, when sa02mHandleCsrfRejection ran one.
       if (res && res.ok && !_sa02mRedirecting && method !== 'GET' && method !== 'HEAD') {
+        if (sa02mIsBinaryResponse(res)) return res;
         return res.clone().json().then(function (j) {
           if (j && j.error_code === 'E_CSRF' && !_sa02mRedirecting) {
             return sa02mHandleCsrfRejection(res, j, args, Object.assign({}, ctx, {originDashboard: originDashboard})).then(sa02mGuardJsonResponse);

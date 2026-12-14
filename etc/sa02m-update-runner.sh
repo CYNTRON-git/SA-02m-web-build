@@ -3105,6 +3105,14 @@ cmd_recover() {
     migrate_legacy_state
     acquire_lock
 
+    # This is independent of the firmware journal, including on a fresh board.
+    if [ "$STATEDIR" = /var/lib/sa02m-update ] && [ -d /var/lib/sa02m-config-archive ]; then
+        /usr/bin/python3 -I -c 'import sys; sys.path.insert(0,"/opt/sa02m-update"); from lib.config_archive import ConfigArchive; ConfigArchive().recover()' || {
+            log "recover: configuration rollback failed"
+            exit 1
+        }
+    fi
+
     if ! txn_exists; then
         log "recover: no transaction — no-op"
         exit 0

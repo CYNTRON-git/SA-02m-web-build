@@ -47,7 +47,8 @@ SCAN="$CGI_DIR/mqtt_scan.cgi"
 CHECK="$CGI_DIR/web_update_check.cgi"
 TOKEN="$CGI_DIR/csrf_token.cgi"
 LIB="$CGI_DIR/lib_web_auth.sh"
-for f in "$SCAN" "$CHECK" "$TOKEN" "$LIB"; do
+ARCHIVE="$CGI_DIR/config_archive.cgi"
+for f in "$SCAN" "$CHECK" "$TOKEN" "$LIB" "$ARCHIVE"; do
   [ -f "$f" ] || { echo "FAIL  not found: $f"; exit 1; }
 done
 
@@ -239,6 +240,20 @@ if has "$(body_tail "$body")" '"error":"method_not_allowed"' && ! has "$(body_ta
   ok "14 token POST → method_not_allowed, no token"
 else
   bad "14 token POST → got: $(body_tail "$body")"
+fi
+
+# Configuration exports also require confirmation of session and CSRF.
+body=$(run_cgi "$ARCHIVE" GET 'op=export' '')
+expect_refused "15 archive GET" "$body" '"error_code":"E_REQUEST"'
+body=$(run_cgi "$ARCHIVE" POST 'op=export' '' "$TOK" '')
+expect_refused "16 archive POST without token" "$body" '"error_code":"E_CSRF"'
+body=$(run_cgi "$ARCHIVE" POST 'op=restore' '{}' "$NOSESSION")
+expect_refused "17 restore without session" "$body" '"error":"unauthorized"'
+body=$(run_cgi "$ARCHIVE" POST 'op=export' '')
+if sudo_called && grep -qE 'sa02m-update-control config-archive export [a-f0-9]{64} 0$' "$T/sudo.calls"; then
+  ok "18 archive session and token accepted"
+else
+  bad "18 archive export did not reach controller"
 fi
 
 echo

@@ -37,6 +37,7 @@
 
 Драйвер Modbus/MQTT и его состав описаны в [решении о границе проекта](decisions/mqtt-driver.md).
 Обновление контроллера описано в [контракте панели](contracts/web-update.md),
+[сохранении и восстановлении конфигурации](contracts/config-archive.md),
 [формате FIT приложений](contracts/sa02m-application-fit.md),
 [плане испытаний](decisions/sa02m-update-plan.md) и [инструкции публикации](SA02M_UPDATE_SITE.md).
 
