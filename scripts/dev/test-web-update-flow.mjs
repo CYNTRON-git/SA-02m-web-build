@@ -361,3 +361,57 @@ test('a file runner must exit before its recorded success is reported', async ()
   await settle();
   assert.match(status(), /Обновление установлено/);
 });
+
+test('SA135 file percentages stay within installation until the release is confirmed', async () => {
+  const applying = (progress_pct, files_done, files_total = 1111) =>
+    ({ ...accepted, stage: 'applying', progress_pct, files_done, files_total });
+  const trace = [
+    [{ ...accepted, stage: 'backing_up', progress_pct: 25 }, 25],
+    [applying(35, 0, 0), 35],
+    [applying(0, 0), 35],
+    [applying(8, 92), 39],
+    [applying(20, 229), 45],
+    [applying(null, 1110), 83],
+    [applying(100, 1111), 84],
+    [{ ...accepted, stage: 'verifying', progress_pct: 85 }, 85],
+    [{ ...accepted, stage: 'committing', progress_pct: 95 }, 95],
+    [{ ...done, runner_alive: true, progress_pct: 100 }, 95],
+    [done, 100]
+  ];
+  const { ui, timers, notices, status } = installation(trace.map(([reply]) => reply));
+  const field = ui.document.getElementById;
+  ui.applyWebUpdate();
+  for (const [index, [reply, pct]] of trace.entries()) {
+    if (index) timers.shift().callback();
+    await settle();
+    assert.equal(field('web-upd-progress').hidden, false, reply.stage);
+    assert.equal(field('web-upd-progress-fill').style.width, pct + '%', JSON.stringify(reply));
+    assert.equal(field('web-upd-progress-label').textContent, pct + '%');
+    if (reply.stage === 'applying' && reply.files_total) {
+      assert.ok(status().includes('(' + reply.files_done + '/1111)'));
+    }
+    assert.equal(notices.includes('Обновление применено успешно'), reply === done);
+  }
+});
+
+test('the pre-copy step stays at 35 percent until file counts are available', () => {
+  const { ui, el } = panel();
+  ui._webUpdApplyTxnUI({ ...accepted, stage: 'applying', progress_pct: 40, files_done: 0, files_total: 0 });
+  assert.equal(el('web-upd-progress-label').textContent, '35%');
+});
+
+test('missing progress, rollback and stale replies never reuse a completed file counter', () => {
+  const { ui, el } = panel();
+  const counts = {files_done: 1111, files_total: 1111};
+  for (const reply of [
+    { ...accepted, stage: 'applying', progress_pct: null },
+    { ...accepted, stage: 'verifying', ...counts },
+    { ...accepted, stage: 'rolling_back', progress_pct: 100, ...counts },
+    { ...accepted, stage: 'applying', progress_pct: 100, stale: true, ...counts }
+  ]) {
+    ui._webUpdApplyTxnUI({ ...accepted, stage: 'applying', progress_pct: 100, ...counts });
+    ui._webUpdApplyTxnUI(reply);
+    assert.equal(el('web-upd-progress').hidden, true, JSON.stringify(reply));
+    assert.equal(el('web-upd-progress-label').textContent, '');
+  }
+});

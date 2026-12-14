@@ -2512,19 +2512,22 @@ function _webUpdApplyTxnUI(j) {
   if (stage === 'done' || _webUpdLegacyStatus(j) === 'done') kind = 'is-ok';
   else if (stage === 'error' || _webUpdLegacyStatus(j) === 'error' || j.stale === true) kind = 'is-err';
   if (txt) _webUpdSetStatus(txt, kind);
-  var pct = j.progress_pct;
-  if (pct == null && j.files_total > 0) {
-    pct = Math.round((Number(j.files_done) / Number(j.files_total)) * 100);
+  // During copying the runner reports the percentage of files, not of the update.
+  // A new poll or reloaded tab can reconstruct the same value from this reply alone.
+  let pct = null;
+  if (_webUpdIsBusy(j) && !_webUpdIsTerminal(j) && stage !== 'rolling_back') {
+    if (Number.isFinite(j.progress_pct)) pct = Math.max(0, Math.min(99, Math.round(j.progress_pct)));
+    if (stage === 'applying') {
+      const done = j.files_done;
+      const total = j.files_total;
+      if (Number.isSafeInteger(done) && Number.isSafeInteger(total) && total > 0 && done >= 0 && done <= total) {
+        pct = 35 + Math.floor(49 * done / total);
+      } else if (pct != null) {
+        pct = 35;
+      }
+    }
   }
-  // Stage text lives in #web-upd-status only — do not repeat it under the bar.
-  if (j.stale === true) {
-    _webUpdSetProgress(null, '');   // a frozen 85 % bar is the symptom, not information
-  } else if (_webUpdIsBusy(j) || pct != null) {
-    var progLab = (pct != null && Number.isFinite(Number(pct)))
-      ? (Math.max(0, Math.min(100, Math.round(Number(pct)))) + '%')
-      : '';
-    _webUpdSetProgress(pct, progLab);
-  }
+  _webUpdSetProgress(pct, pct == null ? '' : pct + '%');
   var cancelBtn = document.getElementById('web-upd-file-cancel-btn');
   if (cancelBtn) {
     var cancellable = stage === 'uploaded' || stage === 'validating' || stage === 'backing_up';
