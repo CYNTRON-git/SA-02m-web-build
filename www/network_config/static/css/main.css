@@ -2940,10 +2940,58 @@ html[data-theme="light"] .homeconnect-verify-link { color: var(--cyan-hover); }
 }
 #web-upd-backup-section .btn-group { margin: 0; }
 #web-upd-backup-section .btn-group[hidden] { display: none; }
-#config-archive-status { margin: 0; }
-#config-archive-status.is-ok { color: var(--badge-ok-fg); }
-#config-archive-status.is-err { color: var(--red); }
-#config-archive-status.is-muted { color: var(--text-sec); }
+/* The message and percentage share a line. Its bottom edge shows activity. */
+.operation-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.operation-line:has(.web-upd-status[hidden]) { display: none; }
+.operation-line .web-upd-status { margin: 0; }
+.operation-line .web-upd-status.is-muted { color: var(--text-sec); }
+.operation-line .web-upd-status.is-ok { color: var(--badge-ok-fg); }
+.operation-line .web-upd-status.is-err { color: var(--hw-io-off-fg); }
+.operation-line .web-upd-status.is-warn { color: var(--text); }
+#web-upd-progress-label {
+  margin-left: 8px;
+  font-size: .8rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+#web-upd-progress-label:empty { display: none; }
+.operation-progress {
+  --progress-color: var(--chip-cyan-fg);
+  grid-column: 1 / -1;
+  height: 4px;
+  margin-top: 5px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--meter-track);
+}
+.operation-progress > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--progress-color);
+}
+.operation-progress:not([aria-valuenow]) > span {
+  width: 33.3333%;
+  animation: operation-sweep 1.25s ease-in-out infinite alternate;
+}
+@keyframes operation-sweep {
+  from { transform: translateX(0); }
+  to { transform: translateX(200%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .operation-progress:not([aria-valuenow]) > span {
+    animation: none;
+    width: 100%;
+    background: repeating-linear-gradient(115deg, var(--progress-color) 0 6px, transparent 6px 10px);
+  }
+}
 .web-upd-section-actions.system-manage-tile-foot-row .btn {
   flex: 1 1 0;
   width: auto;

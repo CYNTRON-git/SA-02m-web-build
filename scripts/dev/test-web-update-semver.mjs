@@ -308,7 +308,11 @@ function extractVar(name) {
 function makeTxnEls() {
   const els = makeEls();
   els['web-upd-status'] = { hidden: true, textContent: '', className: '' };
-  els['web-upd-progress'] = { hidden: true };
+  els['web-upd-progress'] = {
+    hidden: true,
+    setAttribute(key, value) { this[key] = String(value); },
+    removeAttribute(key) { delete this[key]; }
+  };
   els['web-upd-progress-fill'] = { style: {} };
   els['web-upd-progress-label'] = { textContent: '' };
   return els;
@@ -420,6 +424,7 @@ function makeApplyCtx(els, script) {
   const spies = { startPolling: 0, finish: [], txnUI: 0, refused: [] };
   const ctx = {
     _webUpdTxnActive: false,
+    _webUpdCheckGeneration: 0,
     _webUpdLastCheck: { deployed_version: '1.0.6.29', remote_version: '1.0.6.53', update_available: true },
     _webUpdOnlineCanApply: true,
     _webUpdPollTimer: null,
@@ -453,6 +458,7 @@ function makeApplyCtx(els, script) {
     'webUpdShouldPostApply',
     'webUpdApplyRefusal',
     '_webUpdSetStatus',
+    '_webUpdSetProgress',
     '_webUpdShowLog',
     '_webUpdLegacyStatus',
     '_webUpdIsBusy',

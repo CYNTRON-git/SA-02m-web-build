@@ -21,7 +21,11 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 function panel() {
   const nodes = new Map();
   function el(id) {
-    if (!nodes.has(id)) nodes.set(id, { style: {}, classList: { add() {}, remove() {} }, setAttribute() {} });
+    if (!nodes.has(id)) nodes.set(id, {
+      hidden: id === 'web-upd-progress', style: {}, classList: { add() {}, remove() {} },
+      setAttribute(key, value) { this[key] = String(value); },
+      removeAttribute(key) { delete this[key]; }
+    });
     return nodes.get(id);
   }
   const requests = [];
@@ -177,6 +181,37 @@ test('a late cached response cannot overwrite a failed manual check', async () =
   assert.equal(el('web-upd-status').textContent, 'Проверка не удалась.');
 });
 
+test('an older check cannot replace an installation refusal or re-enable Apply', async () => {
+  // A manual check disables online Apply, but an inspected file can still be confirmed.
+  for (const [file, manual] of [[true, true], [true, false], [false, false]]) {
+    const {ui, el} = panel();
+    ui.applyWebUpdateCheckUI({...check, source: 'site'});
+    if (file) ui.applyOfflineInspectUI(valid, {ok: true});
+    let answer;
+    ui.fetchWithTimeout = (url, init) => {
+      if (url.startsWith('cgi-bin/web_update_check.cgi')) {
+        return new Promise(resolve => { answer = resolve; });
+      }
+      assert.equal(url, 'cgi-bin/web_update_apply.cgi');
+      assert.equal(init.method, 'POST');
+      return Promise.resolve({ok: false, status: 409, json: async () => ({ok: false, error_code: 'E_MEMORY'})});
+    };
+    if (manual) ui.checkWebUpdatesManual();
+    else ui.loadWebUpdateStatus();
+    if (file) ui.applyOfflineUpdate();
+    else ui.applyWebUpdate();
+    await settle();
+    const refusal = el('web-upd-status').textContent;
+    assert.match(refusal, /оперативной памяти/);
+    answer({json: async () => ({...check, source: 'site'})});
+    await settle();
+    assert.equal(el('web-upd-status').textContent, refusal);
+    assert.equal(el('web-upd-progress').hidden, true);
+    assert.equal(el('web-upd-apply-btn').disabled, true);
+    assert.equal(el('web-upd-check-btn').disabled, false);
+  }
+});
+
 test('a confirmed cancellation clears the file and ends polling without reporting failure', async () => {
   const { ui, el } = panel();
   ui.applyOfflineInspectUI(valid, {ok: true});
@@ -213,8 +248,207 @@ function installation(replies, store = new Map(), start = accepted) {
     return { ok: true, status: post ? 202 : 200, json: async () => packet };
   };
   ui.applyWebUpdateCheckUI({ ...check, source: 'site' });
-  return {ui, notices, timers, status: () => el('web-upd-status').textContent};
+  return {ui, el, notices, timers, status: () => el('web-upd-status').textContent};
 }
+
+function expectProgress(el, percent = null) {
+  const bar = el('web-upd-progress');
+  assert.equal(bar.hidden, false);
+  assert.equal(bar['aria-valuenow'], percent === null ? undefined : String(percent));
+  const label = percent === null ? '' : percent + '%';
+  assert.equal(el('web-upd-progress-fill').style.width, label);
+  assert.equal(el('web-upd-progress-label').textContent, label);
+  const status = el('web-upd-status');
+  assert.equal(status.hidden, false);
+  assert.ok(status.textContent);
+  assert.doesNotMatch(status.textContent, /%/);
+}
+
+function uploadPanel() {
+  const {ui, el, requests} = panel();
+  let xhr;
+  ui.FormData = FormData;
+  ui.XMLHttpRequest = class {
+    upload = {};
+    open() {}
+    send() { xhr = this; }
+  };
+  ui.sa02mXhrWithCsrfRetry = (send, done) => send('', done);
+  ui.setOfflineUpdateEnabled(true);
+  return {ui, el, requests, start() {
+    ui.uploadOfflineUpdateFile(new File(['test'], 'update.fit'));
+    return xhr;
+  }};
+}
+
+test('a manual check shows progress only while the check is pending', async () => {
+  for (const [result, message] of [
+    [{...check, source: 'site'}, 'Доступно обновление'],
+    [{error: 'unauthorized'}, 'Сессия истекла'],
+    [null, 'Проверка не удалась.']
+  ]) {
+    const {ui, el} = panel();
+    ui.fetchWithTimeout = async () => {
+      if (!result) throw new Error('offline');
+      return {json: async () => result};
+    };
+    ui.checkWebUpdatesManual();
+    expectProgress(el);
+    await settle();
+    assert.equal(el('web-upd-progress').hidden, true);
+    assert.equal(el('web-upd-check-btn').disabled, false);
+    assert.equal(el('web-upd-status').textContent, message);
+  }
+});
+
+test('a late cached or manual check cannot take over the upload line or re-enable online installation', async () => {
+  for (const [manual, aborted] of [[true, false], [false, false], [false, true]]) {
+    const {ui, el, start} = uploadPanel();
+    let answer;
+    ui.fetchWithTimeout = () => new Promise(resolve => { answer = resolve; });
+    if (manual) ui.checkWebUpdatesManual();
+    else ui.loadWebUpdateStatus();
+    const xhr = start();
+    if (aborted) xhr.onabort();
+    answer({json: async () => ({...check, source: 'site'})});
+    await settle();
+    if (!aborted) {
+      expectProgress(el);
+      assert.equal(el('web-upd-status').textContent, 'Загрузка файла…');
+      assert.equal(el('web-upd-check-btn').disabled, true);
+      assert.equal(el('web-upd-apply-btn').disabled, true);
+      xhr.onabort();
+    }
+    assert.equal(el('web-upd-status').textContent, 'Обновление отменено');
+    assert.equal(el('web-upd-progress').hidden, true);
+    assert.equal(el('web-upd-check-btn').disabled, false);
+  }
+});
+
+test('a late inspection from tab entry cannot replace or disable a newly uploaded FIT', async () => {
+  for (const outcome of ['old package', 'missing package', 'network error']) {
+    const {ui, el, requests, start} = uploadPanel();
+    let answer, fail;
+    const recordRequest = ui.fetchWithTimeout;
+    ui.fetchWithTimeout = url => {
+      if (url.endsWith('web_update_apply.cgi')) return Promise.resolve(Response.json({stage: 'idle'}));
+      assert.equal(url, 'cgi-bin/web_update_upload.cgi');
+      return new Promise((resolve, reject) => { answer = resolve; fail = reject; });
+    };
+    ui.probeOfflineUpdateCapability();
+    const xhr = start();
+    xhr.upload.onload();
+    xhr.status = 200;
+    xhr.responseText = JSON.stringify({ok: true, inspect: valid});
+    xhr.onload();
+    assert.equal(el('web-upd-pkg-ver').textContent, valid.version);
+    if (outcome === 'network error') fail(new Error('offline'));
+    else answer(Response.json(outcome === 'missing package' ? {ok: false} :
+      {ok: true, inspect: {...valid, version: '1.0.8.9'}}));
+    await settle();
+    assert.equal(el('web-upd-progress').hidden, true);
+    assert.equal(el('web-upd-pkg-ver').textContent, valid.version);
+    assert.equal(el('web-upd-file-pick-btn').disabled, false);
+    assert.equal(el('web-upd-file-apply-btn').disabled, false);
+    ui.fetchWithTimeout = recordRequest;
+    ui.applyOfflineUpdate();
+    assert.equal(JSON.parse(requests[0].body).confirm_version, valid.version);
+  }
+});
+
+test('FIT upload shows the transferred fraction only until package inspection', () => {
+  for (const outcome of ['verified', 'rejected', 'timeout', 'error', 'abort']) {
+    const {el, start} = uploadPanel();
+    const xhr = start();
+    expectProgress(el);
+    xhr.upload.onprogress({lengthComputable: true, loaded: 1, total: 4});
+    expectProgress(el, 25);
+    if (['error', 'timeout', 'abort'].includes(outcome)) {
+      xhr['on' + outcome]();
+    } else {
+      xhr.upload.onprogress({lengthComputable: true, loaded: 4, total: 4});
+      xhr.upload.onload();
+      expectProgress(el);
+      assert.equal(el('web-upd-status').textContent, 'Проверка пакета…');
+      xhr.status = 200;
+      xhr.responseText = JSON.stringify({ok: true, inspect: {...valid, signature_ok: outcome === 'verified'}});
+      xhr.onload();
+    }
+    assert.equal(el('web-upd-progress').hidden, true);
+    assert.equal(el('web-upd-file-apply-btn').disabled, outcome !== 'verified');
+    assert.equal(el('web-upd-status').hidden, false);
+  }
+});
+
+test('online and file progress follow the current measurement and disappear at verified completion', async () => {
+  for (const file of [true, false]) {
+    const {ui, el, timers, status} = installation([
+      {...accepted, progress_pct: 0},
+      {...accepted, stage: 'applying', progress_pct: 42, files_done: 1, files_total: 4},
+      {...accepted, stage: 'applying', files_done: 3, files_total: 4},
+      {...accepted, stage: 'verifying'},
+      {...done, runner_alive: true},
+      done
+    ]);
+    if (file) {
+      ui.applyOfflineInspectUI(valid, {ok: true});
+      ui.applyOfflineUpdate();
+    } else ui.applyWebUpdate();
+    expectProgress(el);
+    await settle();
+    expectProgress(el, 0);
+    for (const percent of [42, 75, null, null]) {
+      timers.shift().callback();
+      await settle();
+      expectProgress(el, percent);
+      if (percent !== null) assert.equal(status(), 'Установка…');
+    }
+    timers.shift().callback();
+    await settle();
+    assert.equal(el('web-upd-progress').hidden, true);
+    assert.match(status(), /Обновление установлено/);
+  }
+});
+
+test('a refusal, cancellation, rollback, failure or unrelated receipt always hides the bar', async () => {
+  const refused = {ok: false, error_code: 'E_NO_UPDATE'};
+  for (const [result, label] of [
+    [refused, /Обновлений нет/],
+    [{...accepted, stage: 'cancelled', status: 'idle'}, /отменено/],
+    [{...accepted, stage: 'rolled_back', status: 'error'}, /откат/],
+    [{...accepted, stage: 'error', status: 'error'}, /Ошибка обновления/],
+    [{...accepted, stale: true, progress_pct: 85}, /прервано/],
+    [{...done, transaction_id: 'previous'}, /не подтверждена/]
+  ]) {
+    const {ui, el, status} = installation([result], new Map(), result === refused ? refused : accepted);
+    ui.applyWebUpdate();
+    expectProgress(el);
+    await settle();
+    assert.equal(el('web-upd-progress').hidden, true);
+    assert.match(status(), label);
+  }
+});
+
+test('a lost connection clears the last percentage while the same install resumes across reload', async () => {
+  const store = new Map();
+  const first = installation([{...accepted, progress_pct: 62}, null], store);
+  first.ui.applyWebUpdate();
+  await settle();
+  expectProgress(first.el, 62);
+  first.timers.shift().callback();
+  await settle();
+  assert.match(first.status(), /Повторное подключение/);
+  expectProgress(first.el);
+  const resumed = installation([{...accepted, progress_pct: 85}, done], store);
+  resumed.ui.probeOfflineUpdateCapability();
+  expectProgress(resumed.el);
+  await settle();
+  expectProgress(resumed.el, 85);
+  resumed.timers.shift().callback();
+  await settle();
+  assert.equal(resumed.el('web-upd-progress').hidden, true);
+  assert.match(resumed.status(), /Обновление установлено/);
+});
 
 test('only the accepted transaction and verified installation may finish successfully', async () => {
   for (const file of [true, false]) {
