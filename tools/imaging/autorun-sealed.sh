@@ -1,17 +1,21 @@
 #!/bin/sh
 # FEL mdev starts this file as /mnt/autorun.sh in the recovery initramfs.
 set -eu
+# BusyBox ash supports pipefail. A failed eMMC read must fail the hash pipeline.
+# shellcheck disable=SC3040
 set -o pipefail
 media=/mnt
 target=/dev/mmcblk2
 sys=/sys/class/block/mmcblk2
 lock=/tmp/sa02m-sealed-flash
 image=$media/sdcard.img
+write_started=0
 mounted=
 die() { echo "FEL ERROR: $*" >&2; exit 1; }
 cleanup() {
     [ -z "$mounted" ] || umount "$mounted" || return 1
-    rmdir "$lock/view" "$lock"
+    # An interrupted write or failed readback needs a fresh recovery boot.
+    [ "$write_started" = 1 ] || rmdir "$lock/view" "$lock"
 }
 digest() {
     value=$(sha256sum < "$1") || return 1
@@ -36,6 +40,57 @@ topology() {
     [ -b "$target" ] && [ ! -L "$target" ] && [ "$(cat "$sys/device/type")" = MMC ] &&
         [ "$(cat "$sys/removable")" = 0 ]
 }
+# S10mdev can start us before rcS reaches S50ums, which exports the eMMC.
+# A later hot-plug sees the PID 1 console only after sysinit has returned.
+startup_snapshot() {
+    starting=0
+    console_ready=0
+    for cmdline in /proc/[0-9]*/cmdline; do
+        task=${cmdline%/cmdline}
+        console=0
+        {
+            # Stock FEL runs BusyBox ash. Its read -d accepts NUL separators.
+            # shellcheck disable=SC3045
+            while IFS= read -r -d '' arg; do
+                case "$arg" in
+                    /etc/init.d/rcS|/etc/init.d/S50ums) starting=1 ;;
+                    /sbin/getty|getty|/bin/login|login|-sh|-ash) console=1 ;;
+                esac
+            done
+            :
+        } 2>/dev/null < "$cmdline" || { [ ! -d "$task" ] && continue; return 1; }
+        if [ "$console" = 1 ] && [ -r "$task/status" ]; then
+            parent=$(awk '/^PPid:/ {print $2}' "$task/status") || continue
+            if [ "$parent" = 1 ]; then
+                case "$(readlink "$task/fd/0" 2>/dev/null)" in
+                    /dev/console|/dev/ttyS0) console_ready=1 ;;
+                esac
+            fi
+        fi
+    done
+}
+wait_startup() {
+    # shellcheck disable=SC3045
+    printf 'probe\0' | (IFS= read -r -d '' arg && [ "$arg" = probe ]) ||
+        die 'recovery shell cannot read startup arguments'
+    seen=0
+    n=0
+    while :; do
+        startup_snapshot || die 'cannot inspect recovery startup'
+        if [ "$starting" = 1 ]; then
+            seen=1
+        elif [ "$seen" = 1 ] || [ "$console_ready" = 1 ]; then
+            return 0
+        elif [ ! -e /etc/init.d/rcS ] && [ ! -L /etc/init.d/rcS ] &&
+             [ ! -e /etc/init.d/S50ums ] && [ ! -L /etc/init.d/S50ums ]; then
+            # A minimal RAM init can launch the USB handler directly.
+            return 0
+        fi
+        [ "$n" -lt 60 ] || die 'recovery startup timeout'
+        sleep 1
+        n=$((n+1))
+    done
+}
 mkdir "$lock" || die 'flash already running'
 mkdir "$lock/view" || die 'cannot create verifier mount point'
 trap 'cleanup' EXIT
@@ -52,11 +107,14 @@ sectors=$(cat "$sys/size") || die 'eMMC capacity unavailable'
 whole_number "$sectors" && [ "$((bytes % 512))" -eq 0 ] && [ "$((bytes / 512))" -le "$sectors" ] || die 'image does not fit eMMC'
 [ "$(digest "$image")" = "$raw" ] || die 'source checksum mismatch'
 [ -f "$media/boot.scr" ] && [ "$(digest "$media/boot.scr")" = "$boot" ] || die 'source boot script mismatch'
+wait_startup
 if [ -d /sys/module/g_mass_storage ]; then
     rmmod g_mass_storage && [ ! -d /sys/module/g_mass_storage ] || die 'USB mass storage is still exporting eMMC'
 fi
 topology || die 'target became busy'
 echo "FEL writing $bytes verified bytes to $target"
+[ ! -d /sys/module/g_mass_storage ] || die 'USB mass storage export returned'
+write_started=1
 dd if="$image" of="$target" bs=4M iflag=count_bytes count="$bytes" conv=notrunc,fsync || die 'write failed'
 sync || die 'sync failed'
 # Direct I/O bypasses the Linux block cache. count_bytes includes the
@@ -83,7 +141,8 @@ for file in "$state" "$active"; do [ -f "$file" ] && [ ! -L "$file" ] || die 'mi
 [ "$(digest "$state")" = "$seal" ] && [ "$(digest "$active")" = "$selector" ] || die 'installed runtime seal or selector mismatch'
 umount "$view" || die 'ext4 unmount failed'
 mounted=
-cleanup || die 'verification cleanup failed'
+# Keep the exclusive RAM directory through reboot, even when the reboot
+# request fails or returns before reset. A repeated mdev event must not write.
 trap - EXIT HUP INT TERM
 echo 'FEL verified complete eMMC range, FAT boot script and sealed ext4. Rebooting.'
 reboot -f
