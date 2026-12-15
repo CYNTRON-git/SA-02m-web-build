@@ -1684,7 +1684,10 @@ PY
         done <"$excluded"
         log "apply: install profile excluded $xn item(s) (/etc/sa02m_install_profile.conf)"
     fi
-    txn_patch "files_total=$total" "files_done=0" "progress_pct=0"
+    # cmd_apply reports 40 before the copy and 85 at the start of verification.
+    # Keep the file count separate from the progress of the whole transaction.
+    local copy_start=40 copy_end=85
+    txn_patch "files_total=$total" "files_done=0" "progress_pct=$copy_start"
     done=0
     # Progress cadence: a txn_patch is a JSON rewrite + two fsyncs + one python3
     # start, so it runs at most every $every seconds (never per item) — the
@@ -1798,9 +1801,9 @@ PY
         fi
         done=$((done + 1))
         if [ "$done" -lt "$total" ] && [ $((SECONDS - last_patch)) -ge "$every" ]; then
-            pct=$((done * 100 / total))
+            pct=$((copy_start + (copy_end - copy_start) * done / total))
             txn_patch "files_done=$done" "progress_pct=$pct"
-            log "apply: files $done/$total (${pct}%)"
+            log "apply: files $done/$total ($((done * 100 / total))%)"
             last_patch=$SECONDS
         fi
     done <"$items"
@@ -1812,7 +1815,7 @@ PY
         APPLY_FAIL_REASON="deploy list: read $done of $total items"
         return 1
     fi
-    txn_patch "files_done=$done" "progress_pct=100"
+    txn_patch "files_done=$done" "progress_pct=$copy_end"
     log "apply: files $done/$total (100%)"
     return 0
 }
