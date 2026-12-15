@@ -78,6 +78,66 @@ class Maintenance(socketserver.StreamRequestHandler):
 
 
 class CommandEvidence(unittest.TestCase):
+    def test_same_receipt_with_new_consumer_requires_preparation(self):
+        import runtime_transition as activation
+
+        boot_id = '00000000-0000-0000-0000-000000000001'
+        source = 'a' * 64
+        selected = dict(schema=1, release_id='b'*64, manifest_sha256='c'*64,
+                        groups=['gateway','home','mqtt','opcua','snmp'])
+        receipt = dict(schema=1, phase='complete', reason='verified', boot_id=boot_id,
+                       source=source, runtime=selected)
+        records = {activation.ACTIVE: selected, activation.STATUS: receipt,
+                   activation.EPOCH: dict(schema=1, phase='owned', boot_id=boot_id, source=source)}
+        late = 'sa02m-homekit-families.service'
+        services = {unit: {'ActiveState': 'inactive'} for unit in (INACTIVE_UNIT, late)}
+
+        # Stop at the transaction boundary. Only the PID1 fixture may switch a runtime.
+        class PrepareRequested(Exception):
+            pass
+
+        def runtime(action, release=None):
+            if action == 'prepare':
+                raise PrepareRequested
+            self.assertEqual((action, release), ('verify', selected['release_id']))
+            return selected
+
+        def effective_start(action, prop, flag, unit):
+            self.assertEqual((action, prop, flag), ('show', '--property=ExecStart', '--value'))
+            command = units.contents(unit).decode().split('ExecStart=')[-1].strip()
+            return f'path={SELECT} ; argv[]={command} ;'
+
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.object(units, 'SYSTEM', Path(tmp)),
+              patch.object(units, 'MANAGER', ROOT/'opt/sa02m-python-manager'),
+              patch.object(units, 'read', Path.read_bytes),
+              patch.object(units, 'entry_sources', return_value=(Path(__file__),)),
+              patch.object(units, 'manager', side_effect=effective_start),
+              patch.object(activation, 'optional', side_effect=records.get),
+              patch.object(activation, 'runtime', side_effect=runtime),
+              patch.object(activation, 'discover', return_value=(services, {})),
+              patch.object(activation, 'cache') as cache):
+            original = units.dropin(INACTIVE_UNIT)
+            put(original, units.contents(INACTIVE_UNIT).decode())
+            missing = units.dropin(late)
+            with self.assertRaises(PrepareRequested):
+                activation.activate(source, boot_id)
+            cache.assert_not_called()
+            self.assertFalse(missing.exists())
+            self.assertEqual(original.read_bytes(), units.contents(INACTIVE_UNIT))
+
+            put(missing, units.contents(late).decode())
+            self.assertEqual(activation.activate(source, boot_id), receipt)
+            cache.assert_called_once_with('--open-epoch')
+            cache.reset_mock()
+            missing.unlink()
+            put(original, '# operator override\n')
+            with self.assertRaisesRegex(ValueError, 'unrecognized_runtime_dropin'):
+                activation.activate(source, boot_id)
+            cache.assert_not_called()
+            self.assertEqual(original.read_text(), '# operator override\n')
+            self.assertFalse(missing.exists())
+
     def test_bounded_child_output_and_deadline(self):
         prefix = [sys.executable, '-I', '-B', '-c']
         result = bounded_command([*prefix,'import sys;sys.stdout.write("x"*65536);sys.exit(4)'], 4)
@@ -294,6 +354,12 @@ class RuntimeTransition(unittest.TestCase):
         self.assertEqual(cli('systemctl','show','--value','-p','MainPID',ACTIVE_UNIT).stdout.strip(),pid)
 
     def test_first_and_repeated_activation_and_rollback(self):
+        # A refresh can install an entry point before a FIT adds its unit.
+        late = OPTIONAL_UNITS[-1]
+        late_unit = UNIT/late
+        unit_text = late_unit.read_text()
+        late_unit.unlink()
+        self.assertEqual(cli('systemctl','daemon-reload').returncode, 0)
         self.assertEqual(json.loads(cli(str(ACTIVATE),'status').stdout)['phase'],'pending')
         blocked = Path('/var/lib/sa02m-update/update.lock')
         with blocked.open('a') as lock:
@@ -335,6 +401,18 @@ class RuntimeTransition(unittest.TestCase):
         for episode in range(2):
             with self.subTest(episode=episode):
                 self.revalidate_with_registered_job(first, pid)
+        self.assertFalse(units.dropin(late).exists())
+        put(late_unit, unit_text)
+        self.assertEqual(cli('systemctl','daemon-reload').returncode, 0)
+        self.assertEqual(self.activate(0,'verified'), first)
+        self.assertEqual(units.dropin(late).read_bytes(), units.contents(late))
+        self.assertEqual(cli('systemctl','is-active',late).stdout.strip(),'inactive')
+        self.assertEqual(cli('systemctl','is-enabled',late).stdout.strip(),'disabled')
+        self.assertFalse((STATE/'transaction.json').exists())
+        pid = cli('systemctl','show','--value','-p','MainPID',ACTIVE_UNIT).stdout.strip()
+        self.assertGreater(int(pid), 0)
+        self.assertEqual(self.activate(0,'verified'), first)
+        self.assertEqual(cli('systemctl','show','--value','-p','MainPID',ACTIVE_UNIT).stdout.strip(),pid)
         old = json.loads(ACTIVE.read_bytes())
         self.set_payload('b','payload_missing')
         self.activate(75,'payload_missing')

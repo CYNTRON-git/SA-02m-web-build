@@ -268,12 +268,17 @@ def activate(identity, current_boot):
         if runtime('verify', previous['runtime']['release_id']) != previous['runtime']:
             raise ValueError('unstable_published_runtime')
         services, _ = discover()
-        verify_dropins(services)
-        verify_processes(services, previous['runtime']['release_id'])
-        cache('--open-epoch')
-        if previous['phase'] == 'complete':
-            return previous
-        return status('complete', 'verified', identity, runtime=previous['runtime'])
+        # FIT can add a unit whose entry point was already on disk. The
+        # source digest alone cannot prove that the new consumer is bound.
+        # Reject changed bindings and use the journalled path for missing ones.
+        bound = before_images(services)
+        verify_dropins([unit for unit, present in bound.items() if present])
+        if all(bound.values()):
+            verify_processes(services, previous['runtime']['release_id'])
+            cache('--open-epoch')
+            if previous['phase'] == 'complete':
+                return previous
+            return status('complete', 'verified', identity, runtime=previous['runtime'])
     candidate = runtime('prepare')
     if runtime('verify', candidate['release_id']) != candidate:
         raise ValueError('unstable_staged_runtime')

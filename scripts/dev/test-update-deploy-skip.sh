@@ -419,6 +419,15 @@ else
     bad "progress cadence is not time-based (sequence: ${fd_seq}want: 0 1 2 3 4 ) — the bar freezes ~40 s between moves on a 505-item tree"
 fi
 
+# Transfer is only the 40..85 segment of the whole update. The runner has
+# already reported 40 before this loop and health checks still follow it.
+progress_seq=$(grep '^progress_pct=' "$TXNVARS_F" | cut -d= -f2 | tr '\n' ' ')
+if [ "$progress_seq" = "40 51 62 73 85 " ]; then
+    ok "deployment advances overall progress from 40 to 85, including skipped files"
+else
+    bad "deployment reset the overall bar or claimed completion before health checks ($progress_seq)"
+fi
+
 # 4b. RUNNER STAMP RIDES THE JOURNAL (1.0.6.40, item 6). When the manifest
 #     deploys the runner binary, stamp_runner_version_after_deploy writes the
 #     manifest version to $RUNNER_VERSION_FILE THROUGH a journal record, so the

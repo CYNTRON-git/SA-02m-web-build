@@ -230,9 +230,10 @@ function installUploadWorld(world, xhrScript) {
   Object.assign(ctx, {
     XMLHttpRequest: FakeXHR, FormData: FakeFormData,
     // offline package upload
-    _webUpdOfflineReady: true, _webUpdTxnActive: false,
+    _webUpdOfflineReady: true, _webUpdTxnActive: false, _webUpdOnlineCanApply: false,
+    _webUpdCheckGeneration: 0, _webUpdInspectGeneration: 0,
     _webUpdSetStatus: (t, k) => world.upd.status.push({ t, k }),
-    _webUpdSetProgress: (p, l) => world.upd.progress.push({ p, l }),
+    _webUpdSetProgress: (active, pct) => world.upd.progress.push({ active, pct }),
     setOfflineUpdateEnabled: (r) => world.upd.enabled.push(!!r),
     applyOfflineInspectUI: (i) => world.upd.inspect.push(i),
     // MPLC project deploy
@@ -409,6 +410,8 @@ const lastStatus = (arr) => (arr.length ? arr[arr.length - 1].t : null);
   eq('10a the SAME FormData instance is re-sent (the body is not rebuilt)', w.xhrs[1] && w.xhrs[0].body === w.xhrs[1].body && w.xhrs[0].body.parts[0].name, 'pkg.sa02m');
   eq('10a each XHR object is sent once', w.xhrs.map((x) => x.sends).join(','), '1,1');
   eq('10a progress is wired on the retry too', w.xhrs[1] && typeof w.xhrs[1].upload.onprogress, 'function');
+  eq('10a both attempts report activity and the final response ends it',
+     w.upd.progress.map(step => step.active).join(','), 'true,true,false');
   eq('10a the caller sees the retry\'s answer once (inspect applied once)', w.upd.inspect.length === 1 && w.toasts.filter((t) => t === 'Пакет загружен').length, 1);
   eq('10a no logout, no transit toast', w.replaced.length + w.toasts.filter((t) => t.indexOf('X-SA02M-CSRF') >= 0).length, 0);
 }

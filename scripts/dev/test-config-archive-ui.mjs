@@ -28,7 +28,11 @@ function download(headers = {}, content = 'SA02M-CONFIG\x00\x02sample') {
 function panel(...responses) {
   const nodes = new Map(), requests = [], saved = [], timeouts = [], clones = [];
   function el(id) {
-    if (!nodes.has(id)) nodes.set(id, {hidden: false, value: '', textContent: '', disabled: false, click() {}, setAttribute(key, value) { this[key] = value; }});
+    if (!nodes.has(id)) nodes.set(id, {
+      hidden: id === 'config-archive-progress', value: '', textContent: '', disabled: false, click() {},
+      setAttribute(key, value) { this[key] = String(value); },
+      removeAttribute(key) { delete this[key]; }
+    });
     return nodes.get(id);
   }
   const retries = [];
@@ -58,6 +62,53 @@ function panel(...responses) {
   vm.runInNewContext(status, ui);
   return {ui, el, requests, saved, timeouts, clones, retries};
 }
+
+function expectArchiveProgress(el, busy) {
+  const bar = el('config-archive-progress');
+  assert.equal(bar.hidden, !busy);
+  assert.equal(bar['aria-valuenow'], undefined);
+  if (busy) {
+    const status = el('config-archive-status');
+    assert.equal(status.hidden, false);
+    assert.ok(status.textContent);
+    assert.doesNotMatch(status.textContent, /%/);
+  }
+}
+
+test('archive progress covers each request, including the wait for a restore response, but not confirmation', async () => {
+  for (const result of [{...sample, reboot_accepted:true}, {ok:false,error_code:'E_CHANGED'}]) {
+    let reply;
+    const pending = new Promise(resolve => { reply = resolve; });
+    const {ui, el, requests} = panel(Response.json(sample), pending);
+    const preview = ui.previewConfigArchive(pick());
+    expectArchiveProgress(el, true);
+    await preview;
+    expectArchiveProgress(el, false);
+    assert.equal(el('config-archive-preview').hidden, false);
+    const restore = ui.restoreConfigArchive();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 2);
+    expectArchiveProgress(el, true);
+    reply(Response.json(result));
+    await restore;
+    expectArchiveProgress(el, false);
+    assert.equal(el('config-archive-status').hidden, false);
+    assert.equal(el('config-archive-status').className, 'web-upd-status ' + (result.ok ? 'is-ok' : 'is-err'));
+  }
+});
+
+test('failed previews and cancelled confirmations leave no archive progress behind', async () => {
+  for (const result of [sample, {ok:false,error_code:'E_ARCHIVE'}]) {
+    const {ui, el, requests} = panel(Response.json(result));
+    const preview = ui.previewConfigArchive(pick());
+    expectArchiveProgress(el, true);
+    await preview;
+    if (result.ok) ui.cancelConfigArchive();
+    expectArchiveProgress(el, false);
+    assert.equal(el('config-archive-status').hidden, result.ok);
+    assert.equal(requests.length, 1);
+  }
+});
 
 test('factory reset accepts the old gzip download only, even on HTTP 200', async () => {
   const {ui, el, saved, requests} = panel(
@@ -225,6 +276,7 @@ test('only a busy export retries once after two seconds and keeps both actions l
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(retries.length, 1);
     assert.equal(el('config-archive-status').textContent, 'Повтор через 2 с…');
+    expectArchiveProgress(el, true);
     assert.equal(el('web-upd-backup-btn').disabled, true);
     assert.equal(el('config-archive-pick').disabled, true);
     await ui.downloadWebBackup();
@@ -236,6 +288,7 @@ test('only a busy export retries once after two seconds and keeps both actions l
     assert.equal(retries.length, 0);
     assert.equal(saved.length, success ? 1 : 0);
     assert.equal(el('config-archive-status').textContent, success ? 'Архив передан браузеру' : 'Контроллер занят');
+    expectArchiveProgress(el, false);
     assert.equal(el('web-upd-backup-btn').disabled, false);
     assert.equal(el('config-archive-pick').disabled, false);
   }

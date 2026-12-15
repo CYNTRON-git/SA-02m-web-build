@@ -198,8 +198,11 @@ manifest_path() { printf '%s/staging/%s/manifest.json' "$STATEDIR" "$1"; }
                     self.assertNotIn(str(target), [entry['dst'] for entry in entries], 'preserved mask must not enter rollback journal')
                 else:
                     self.assertEqual(target.read_bytes(), unit_bytes)
-                self.assertIn('files_total=2 files_done=0', (root/'patches').read_text())
-                self.assertIn('files_done=2 progress_pct=100', (root/'patches').read_text())
+                # A complete file list still needs live service verification.
+                patches = (root/'patches').read_text()
+                self.assertIn('files_total=2 files_done=0 progress_pct=40', patches)
+                self.assertIn('files_done=2 progress_pct=85', patches)
+                self.assertNotIn('progress_pct=100', patches)
 
 
 if __name__ == '__main__':
