@@ -2,11 +2,14 @@
 # comment-mutation-proof-exempt: runs the actual sealed receiver with private, file-backed eMMC and proves written boundaries, command exits, hashes and boot decisions.
 """Linux regression for the sealed BusyBox-compatible FEL receiver."""
 import hashlib
+import json
+import runpy
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'tools/imaging/autorun-sealed.sh'
@@ -14,6 +17,60 @@ SOURCE = ROOT / 'tools/imaging/autorun-sealed.sh'
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+class AssemblerRelease(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.assembler = runpy.run_path(str(ROOT / 'tools/imaging/assemble-sealed-fel.py'))
+
+    def test_versioned_boot_reference_and_media_identity(self):
+        load = self.assembler['release_media']
+        for version, label in [('1.0.8.3', 'SA02M1083'), ('1.0.8.13', 'SA02M10813')]:
+            reference = ROOT / f'tools/imaging/sa02m-1eth-{version}-boot.json'
+            disk, volume, expected = load('sa02m-1eth', version, reference)
+            self.assertEqual(disk, f'SA-02m-1eth-{version}-USB.img')
+            self.assertEqual(volume, label)
+            self.assertEqual(expected, json.loads(reference.read_bytes()))
+        with self.assertRaises(ValueError):
+            load('sa02m-1eth', '1.0.8.5', reference)
+        with self.assertRaises(ValueError):
+            load('sa02m-2eth', '1.0.8.13', reference)
+
+    def test_wrong_or_incomplete_boot_reference_is_rejected(self):
+        load = self.assembler['release_media']
+        original = json.loads((ROOT / 'tools/imaging/sa02m-1eth-1.0.8.13-boot.json').read_bytes())
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = Path(tmp) / 'reference.json'
+            for bad in ({**original, 'zImage.rt': '0'*64},
+                        {k: v for k, v in original.items() if k != 'zImage.smp'},
+                        {**original, 'arbitrary': '0'*64}):
+                with self.subTest(keys=sorted(bad)):
+                    ref.write_text(json.dumps(bad))
+                    with self.assertRaises(ValueError):
+                        load('sa02m-1eth', '1.0.8.13', ref)
+
+    def test_packaged_version_comes_from_ext4(self):
+        verify = self.assembler['verify_payload_version']
+        with patch.dict(verify.__globals__, run=lambda _: b'# release version\n1.0.8.13\n'):
+            verify(Path('candidate.raw'), 123, '1.0.8.13')
+            with self.assertRaises(ValueError):
+                verify(Path('candidate.raw'), 123, '1.0.8.3')
+        with patch.dict(verify.__globals__, run=lambda _: b''):
+            with self.assertRaises(ValueError):
+                verify(Path('candidate.raw'), 123, '1.0.8.13')
+
+
+    def test_both_device_profiles_must_match(self):
+        verify = self.assembler['verify_profile']
+        good = [b'SA02M_HW_VARIANT=sa02m-1eth\n', b'SA02M_SERIAL_PROFILE=sa02m-1eth\n']
+        with patch.dict(verify.__globals__, run=lambda cmd: good[0 if "hw_variant" in cmd[2] else 1]):
+            verify(Path("candidate.img"), 123)
+        for response in ([b'',good[1]], [good[0].replace(b'1eth', b'2eth'),good[1]],
+                         [good[0],good[1].replace(b'1eth', b'2eth')], [good[0],good[1]*2]):
+            with self.subTest(response=response), patch.dict(verify.__globals__, run=lambda cmd: response[0 if "hw_variant" in cmd[2] else 1]):
+                with self.assertRaises(ValueError):
+                    verify(Path("candidate.img"), 123)
 
 
 class SealedReceiver(unittest.TestCase):
@@ -43,6 +100,10 @@ class SealedReceiver(unittest.TestCase):
                        digest(b'boot'), digest(b'seal'), digest(b'active')]
         self.table = self.root / 'mountinfo'
         self.table.write_text('1 1 0:2 / / rw - rootfs rootfs rw\n2 1 8:1 / /mnt rw - exfat /dev/sda1 rw\n')
+        self.init = self.root / 'init.d'
+        self.init.mkdir()
+        self.proc = self.root / 'proc'
+        self.task(1, b'/init\0')
         self.program = self.root / 'receiver.sh'
         code = SOURCE.read_text()
         for old,new in [('media=/mnt','media='+str(self.media)),
@@ -51,6 +112,9 @@ class SealedReceiver(unittest.TestCase):
                         ('lock=/tmp/sa02m-sealed-flash','lock='+str(self.root/'lock')),
                         ('/proc/self/mountinfo',str(self.table)),('/proc/swaps',str(self.root/'swaps')),
                         ('/sys/module/g_mass_storage',str(self.root/'gadget')),
+                        ('/proc/[0-9]*/cmdline',str(self.proc)+'/[0-9]*/cmdline'),
+                        ('-e /etc/init.d/', '-e '+str(self.init)+'/'),
+                        ('-L /etc/init.d/', '-L '+str(self.init)+'/'),
                         ('[ -b "$target" ]','[ -f "$target" ]'),
                         ('-b "${target}$suffix"','-f "${target}$suffix"')]:
             self.assertIn(old,code)
@@ -69,7 +133,32 @@ esac
 """)
         self.stub('umount','rm -rf "$1/boot.scr" "$1/var"')
         self.stub('partprobe','[ "$FAULT" != reload ]')
-        self.stub('reboot','touch "$FIXTURE/reboot"')
+        self.stub('reboot','test -d "$FIXTURE/lock"; touch "$FIXTURE/reboot"')
+        self.stub('sleep', r"""
+if [ "$FAULT" = startup ]; then
+    if [ -f "$FIXTURE/proc/2/cmdline" ]; then
+        rm "$FIXTURE/proc/2/cmdline"
+        mkdir "$FIXTURE/proc/3"
+        printf '/bin/sh\0/etc/init.d/S50ums\0start\0' > "$FIXTURE/proc/3/cmdline"
+        mkdir "$FIXTURE/gadget"
+    else
+        rm "$FIXTURE/proc/3/cmdline"
+        touch "$FIXTURE/finished"
+    fi
+fi
+""")
+        self.stub('rmmod', """
+[ "$1" = g_mass_storage ] && [ "$FAULT" != busy ] || exit 1
+if [ "$FAULT" = startup ]; then test -f "$FIXTURE/finished"; fi
+rmdir "$FIXTURE/gadget"
+touch "$FIXTURE/removed"
+""")
+        self.stub('awk', r"""
+if [ "$FAULT" = reexport ] && [ -f "$FIXTURE/removed" ]; then
+    mkdir -p "$FIXTURE/gadget"
+fi
+exec /usr/bin/awk "$@"
+""")
         self.stub('dd', """
 case "$1" in
   if="$FIXTURE/media/sdcard.img")
@@ -79,6 +168,15 @@ case "$1" in
   *) exec /usr/bin/dd "$@";;
 esac
 """)
+
+    def task(self,pid,cmd,parent=None):
+        task = self.proc / str(pid)
+        task.mkdir(parents=True)
+        (task/'cmdline').write_bytes(cmd)
+        if parent is not None:
+            (task/'status').write_text(f'PPid:\t{parent}\n')
+            (task/'fd').mkdir()
+            (task/'fd/0').symlink_to('/dev/ttyS0')
 
     def stub(self,name,body):
         path = self.bin / name
@@ -99,6 +197,58 @@ esac
     def test_exact_write_with_append_after_hash(self):
         self.run_receiver('append')
         self.assertEqual(self.target.read_bytes(),self.data+self.tail)
+
+    def test_presupplied_usb_waits_for_late_export(self):
+        (self.init/'rcS').touch()
+        (self.init/'S50ums').touch()
+        self.task(2, b'/bin/sh\0/etc/init.d/rcS\0')
+        self.run_receiver('startup')
+        self.assertTrue((self.root/'finished').is_file())
+        self.assertTrue((self.root/'removed').is_file())
+        self.assertEqual(self.target.read_bytes(), self.data+self.tail)
+
+    def test_hotplug_after_startup(self):
+        (self.init/'S50ums').touch()
+        self.task(2,b'/sbin/getty\0-L\0ttyS0\0',1)
+        (self.root/'gadget').mkdir()
+        self.run_receiver()
+        self.assertTrue((self.root/'removed').is_file())
+
+    def test_unconfirmed_startup_blocks_write(self):
+        (self.init/'S50ums').touch()
+        self.task(2,b'getty\0',7)
+        before = self.target.read_bytes()
+        self.run_receiver(reason='recovery startup timeout')
+        self.assertEqual(self.target.read_bytes(),before)
+
+    def test_active_script_without_init_files_blocks_write(self):
+        self.task(2,b'/bin/sh\0/etc/init.d/S50ums\0')
+        before = self.target.read_bytes()
+        self.run_receiver(reason='recovery startup timeout')
+        self.assertEqual(self.target.read_bytes(),before)
+
+    def test_gadget_refusal_and_late_return_block_write(self):
+        (self.root/'gadget').mkdir()
+        before = self.target.read_bytes()
+        self.run_receiver('busy','still exporting')
+        self.assertEqual(self.target.read_bytes(),before)
+        self.run_receiver('reexport','export returned')
+        self.assertEqual(self.target.read_bytes(),before)
+
+    def test_repeated_mdev_event_cannot_write_before_reset(self):
+        self.run_receiver()
+        self.assertTrue((self.root/'lock').is_dir())
+        (self.root/'reboot').unlink()
+        self.target.write_bytes(b'z'*len(self.data)+self.tail)
+        self.run_receiver(reason='flash already running')
+        self.assertEqual(self.target.read_bytes(),b'z'*len(self.data)+self.tail)
+
+    def test_repeated_event_after_readback_failure_keeps_target_untouched(self):
+        self.run_receiver('corrupt', 'readback checksum mismatch')
+        self.assertTrue((self.root/'lock').is_dir())
+        failed = self.target.read_bytes()
+        self.run_receiver(reason='flash already running')
+        self.assertEqual(self.target.read_bytes(), failed)
 
     def test_source_corruption_blocks_write(self):
         before=self.target.read_bytes()

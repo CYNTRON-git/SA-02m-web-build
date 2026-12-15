@@ -78,7 +78,37 @@ def mounted(image, directory, read_only):
         run(["hdiutil","detach",directory])
 
 
-def assemble(image, destination, boot_reference=None):
+def release_media(profile, version, boot_reference):
+    if profile != "sa02m-1eth" or version not in ("1.0.8.3", "1.0.8.13"):
+        raise ValueError("Unsupported release or serial profile")
+    pinned = json.loads((ROOT / f"{profile}-{version}-boot.json").read_bytes())
+    expected = json.loads(boot_reference.read_bytes())
+    if (expected != pinned or set(pinned) != {"zImage", "zImage.smp", "zImage.rt", "sun8i-a40i-sk.dtb"}
+        or any(not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value)
+               for value in pinned.values())):
+        raise ValueError("Boot reference differs from the reviewed release profile")
+    return f"SA-02m-1eth-{version}-USB.img", "SA02M" + version.replace(".", ""), pinned
+
+
+def verify_payload_version(raw, offset, version):
+    content = run(["debugfs", "-R", "cat /var/www/network_config/VERSION", f"{raw}?offset={offset}"])
+    versions = [row.strip() for row in content.decode("utf-8").splitlines()
+                if row.strip() and not row.lstrip().startswith("#")]
+    if versions != [version]:
+        raise ValueError("Version in the eMMC filesystem differs from its capture manifest")
+
+
+def verify_profile(raw, offset):
+    disk = f"{raw}?offset={offset}"
+    for conf, field in (("hw_variant", "SA02M_HW_VARIANT"), ("serial_profile", "SA02M_SERIAL_PROFILE")):
+        data = run(["debugfs", "-R", f"cat /etc/sa02m_{conf}.conf", disk])
+        settings = [line.strip() for line in data.decode().splitlines()
+                    if line.strip().startswith(field + "=")]
+        if settings != [field + "=sa02m-1eth"]:
+            raise ValueError("Hardware or serial profile differs from the 1ETH release")
+
+
+def assemble(image, destination, boot_reference, *, scratch=None):
     sidecar = Path(str(image) + ".sha256")
     basename = image.name
     if not basename.endswith(".img.xz"):
@@ -87,9 +117,9 @@ def assemble(image, destination, boot_reference=None):
     doc = json.loads(manifest.read_bytes())
     expected = re.fullmatch(r"([A-Fa-f0-9]{64}) [ *]([^\r\n]+)\n?",sidecar.read_text())
     if (not expected or Path(expected[2]).name != basename or doc.get("image_name") != basename
-        or expected[1].lower() != doc.get("image_sha256") or doc.get("runtime_capture") != "managed"
-        or doc.get("release_version") != "1.0.8.3" or doc.get("serial_profile") != "sa02m-1eth"):
+        or expected[1].lower() != doc.get("image_sha256") or doc.get("runtime_capture") != "managed"):
         raise ValueError("Capture identity, checksum record or profile mismatch")
+    disk_name, volume_name, expected_boot = release_media(doc.get("serial_profile"), doc.get("release_version"), boot_reference)
     seal = doc.get("runtime_image_seal", {})
     if (set(seal) != {"schema","source","release_id","manifest_sha256","selector_sha256"}
         or type(seal["schema"]) is not int or seal["schema"] != 1
@@ -103,9 +133,10 @@ def assemble(image, destination, boot_reference=None):
     # macOS rejects nested mounts on external noowners volumes. The private,
     # empty system-volume directory is only a mount point; image bytes stay on SSD.
     with (tempfile.TemporaryDirectory(dir=destination.parent, prefix=".usb-work-") as name,
+          tempfile.TemporaryDirectory(dir=scratch or name, prefix=".fel-payload-") as payload_dir,
           tempfile.TemporaryDirectory(dir="/private/tmp", prefix="sa02m-usb-mount-") as mount_name):
         work = Path(name)
-        raw = work/"sdcard.img"
+        raw = Path(payload_dir)/"sdcard.img"
         with raw.open("xb") as handle:
             subprocess.run(["xz","--decompress","--stdout","--",image],stdout=handle,check=True)
         table = read_mbr(raw)
@@ -113,21 +144,20 @@ def assemble(image, destination, boot_reference=None):
         if (p1[0] not in (11,12) or p2[0] != 131 or p1[1] < 1 or p1[2] < 1
             or p2[1] < p1[1]+p1[2] or p2[2] < 1 or (p2[1]+p2[2])*512 > raw.stat().st_size):
             raise ValueError("Expected an eMMC disk with FAT p1 and Linux p2 inside the captured file")
+        verify_payload_version(raw, p2[1]*512, doc["release_version"])
+        if doc["release_version"] == "1.0.8.13":
+            verify_profile(raw, p2[1] * 512)
         seal_sha, active_selector = verify_ext4_seal(raw, p2[1] * 512, seal)
         boot = work/"boot.scr"
         run(["mcopy","-i",f"{raw}@@{p1[1]*512}","::boot.scr",boot])
         validate_boot(boot)
         boot_hashes = {}
-        if boot_reference is not None:
-            expected_boot = json.loads(boot_reference.read_bytes())
-            if set(expected_boot) != {"zImage","zImage.smp","zImage.rt","sun8i-a40i-sk.dtb"}:
-                raise ValueError("Incomplete hardware boot reference")
-            for name, expected_sha in expected_boot.items():
-                artifact = work/name
-                run(["mcopy","-i",f"{raw}@@{p1[1]*512}","::"+name,artifact])
-                boot_hashes[name] = digest(artifact)
-                if boot_hashes[name] != expected_sha:
-                    raise ValueError(f"eMMC FAT artifact differs from reviewed .136 snapshot: {name}")
+        for name, expected_sha in expected_boot.items():
+            artifact = work/name
+            run(["mcopy","-i",f"{raw}@@{p1[1]*512}","::"+name,artifact])
+            boot_hashes[name] = digest(artifact)
+            if boot_hashes[name] != expected_sha:
+                raise ValueError(f"eMMC FAT artifact differs from reviewed .136 snapshot: {name}")
         items = {"sdcard.img":raw, "boot.scr":boot, "autorun.sh":ROOT/"autorun-sealed.sh"}
         hashes = {n:digest(p) for n,p in items.items()}
         if hashes["sdcard.img"] != doc.get("uncompressed_sha256"):
@@ -144,11 +174,11 @@ def assemble(image, destination, boot_reference=None):
         items["SHA256SUMS"] = work/"SHA256SUMS"
         expected_readback = {**hashes,"SHA256SUMS":digest(items["SHA256SUMS"])}
         result = work/"verified";result.mkdir()
-        disk = result/"SA-02m-1eth-1.0.8.3-USB.img"
+        disk = result/disk_name
         dmg = work/"disk.dmg"
         # Use the disk-image service only on a newly created regular file.
         size_mib = max(128, (raw.stat().st_size + MIB - 1)//MIB + 64)
-        run(["hdiutil","create","-size",f"{size_mib}m","-fs","ExFAT","-volname","SA02M1083","-layout","MBRSPUD","-type","UDIF","-o",dmg])
+        run(["hdiutil","create","-size",f"{size_mib}m","-fs","ExFAT","-volname",volume_name,"-layout","MBRSPUD","-type","UDIF","-o",dmg])
         mnt = Path(mount_name)
         with mounted(dmg,mnt,False):
             for n,p in items.items():
@@ -187,6 +217,8 @@ if __name__ == "__main__":
     parser.add_argument("image",type=Path)
     parser.add_argument("destination",type=Path)
     parser.add_argument("--boot-reference",type=Path,required=True)
+    parser.add_argument("--scratch", type=Path, help="Existing private directory for the temporary eMMC file")
     args=parser.parse_args()
     os.umask(0o077)
-    assemble(args.image.resolve(strict=True),args.destination.resolve(),args.boot_reference)
+    assemble(args.image.resolve(strict=True), args.destination.resolve(), args.boot_reference,
+             scratch=args.scratch.resolve(strict=True) if args.scratch else None)
