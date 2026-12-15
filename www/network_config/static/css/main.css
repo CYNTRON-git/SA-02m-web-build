@@ -2963,7 +2963,6 @@ html[data-theme="light"] .homeconnect-verify-link { color: var(--cyan-hover); }
 }
 #web-upd-progress-label:empty { display: none; }
 .operation-progress {
-  --progress-color: var(--chip-cyan-fg);
   grid-column: 1 / -1;
   height: 4px;
   margin-top: 5px;
@@ -2975,7 +2974,7 @@ html[data-theme="light"] .homeconnect-verify-link { color: var(--cyan-hover); }
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--progress-color);
+  background: var(--chip-cyan-fg);
 }
 .operation-progress:not([aria-valuenow]) > span {
   width: 33.3333%;
@@ -2989,7 +2988,7 @@ html[data-theme="light"] .homeconnect-verify-link { color: var(--cyan-hover); }
   .operation-progress:not([aria-valuenow]) > span {
     animation: none;
     width: 100%;
-    background: repeating-linear-gradient(115deg, var(--progress-color) 0 6px, transparent 6px 10px);
+    background: repeating-linear-gradient(115deg, var(--chip-cyan-fg) 0 6px, transparent 6px 10px);
   }
 }
 .web-upd-section-actions.system-manage-tile-foot-row .btn {
