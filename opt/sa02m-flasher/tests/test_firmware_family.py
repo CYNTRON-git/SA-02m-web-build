@@ -164,9 +164,10 @@ class TestFindForSignatureFiltersFamily(unittest.TestCase):
         self.assertIn("MR-02m", devices)
         self.assertNotIn("RTU-Sensor", devices)
 
-    def test_unknown_signature_returns_all(self) -> None:
-        # WB / unrecognised → no family filter (legacy behaviour).
-        all_files = {e.file for e in self.repo.list_entries()}
+    def test_unknown_signature_excludes_manifest_mr_app(self) -> None:
+        # Keep the legacy inventory for other entries, never offer MR APP to an unknown target.
+        all_files = {e.file for e in self.repo.list_entries()
+                     if not (e.device == "MR-02m" and e.kind == "app")}
         wb_files = {e.file for e in self.repo.find_for_signature("MR2M-01")}
         self.assertEqual(wb_files, all_files)
 

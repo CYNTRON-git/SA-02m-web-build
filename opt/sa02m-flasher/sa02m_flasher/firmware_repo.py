@@ -13,8 +13,8 @@
              "beta":   [ ... ]
            }
          }
-     Один образ прошивки на все варианты MR-02м: поле ``signatures`` опционально (метаданные);
-     подбор «какая прошивка новее» — по ``version``, а не по сигнатуре модуля.
+     Один образ прошивки на все варианты MR-02м: отсутствие или [] в ``signatures`` означает всё семейство;
+     непустой список ограничивает допустимые модели приложения MR.
   2. Ручная загрузка через UI (POST /firmware/upload) — файл парсится (signature/версия берутся
      из info-блока .fw или имени MR-02m_<ver>.{fw,bin,elf}).
 
@@ -47,6 +47,7 @@ from .module_profiles import (
     is_meter_driver_alias,
     manifest_device_family,
     manifest_device_for_signature,
+    strip_bootloader_signature_suffix,
 )
 
 log = logging.getLogger(__name__)
@@ -155,6 +156,32 @@ class FirmwareEntry:
         d = asdict(self)
         d["local_path"] = str(self.local_path) if self.local_path else None
         return d
+
+
+def _mr_variant(sig: str) -> str:
+    """Match a complete MR model token, never a substring such as 6DO in 6DO8DI."""
+    label = strip_bootloader_signature_suffix(sig).upper()
+    label = re.sub(r"^(?:MR|MP)[-_]?02M[ _-]+", "", label)
+    return {"6AO6AI": "6AI6AO", "AO6AI6": "6AI6AO", "AI6AO2": "6AI2AO",
+            "DO6DI8": "6DO8DI", "DO4DI6": "4DO6DI", "TO4DI6": "4TO6DI",
+            "10DI": "10DICON", "DO16": "16DO"}.get(label, label)
+
+
+def _mr_application_models(entry: FirmwareEntry) -> Set[str]:
+    """A family name or a bootloader marker cannot identify a specific board."""
+    models = {_mr_variant(s) for s in entry.signatures if manifest_device_for_signature(s) == "MR-02m"}
+    return {model for model in models if not re.fullmatch(r"(?:MR|MP)[-_]?02M|BL", model)}
+
+
+def allows_mr_application(entry: FirmwareEntry, signature: str) -> bool:
+    """Constrain manifest MR applications only; do not reinterpret BL or local headers."""
+    if entry.source != "manifest" or entry.kind != "app" or manifest_device_family(entry.device) != "MR-02m":
+        return True
+    if manifest_device_for_signature(signature) != "MR-02m":
+        return False
+    if not entry.signatures:
+        return True
+    return _mr_variant(signature) in _mr_application_models(entry)
 
 
 def _catalog_family_error(entry: FirmwareEntry) -> str:
@@ -507,6 +534,13 @@ class FirmwareRepo:
                     device_name = str(raw.get("device") or "MR-02m")
                     if not raw.get("device") and signatures and all(is_meter_driver_alias(str(s)) for s in signatures):
                         device_name = ""
+                    if kind == "app" and manifest_device_family(device_name) == "MR-02m":
+                        # Only an absent list or a literal [] may mean family-wide.
+                        declared = raw.get("signatures", [])
+                        if not isinstance(declared, list) or any(
+                            not isinstance(item, str) or not item.strip() for item in declared
+                        ):
+                            continue
                     entry = FirmwareEntry(
                         file=file_name,
                         version=str(raw.get("version") or "?"),
@@ -645,6 +679,26 @@ class FirmwareRepo:
             return ""
         return v
 
+    def _latest_mr_app_versions(self) -> Set[str]:
+        """Keep each model's newest stable APP and the fallback for unlisted models."""
+        with self._lock:
+            apps = [e for e in self._entries.values()
+                    if e.channel == "stable" and e.source == "manifest" and e.kind == "app"
+                    and not e.flash_error and manifest_device_family(e.device) == "MR-02m"]
+        keep: Set[str] = set()
+        covered: Set[str] = set()
+        for entry in sorted(apps, key=lambda e: version_tuple(e.version) or (), reverse=True):
+            if not version_tuple(entry.version):
+                continue
+            if not entry.signatures:
+                keep.add(entry.version.strip())
+                break
+            models = _mr_application_models(entry)
+            if models - covered:
+                keep.add(entry.version.strip())
+                covered.update(models)
+        return keep
+
     def _resolve_keep_versions(
         self,
         keep_current: Optional[Dict[str, str]],
@@ -652,7 +706,7 @@ class FirmwareRepo:
         """
         Версии, которые должны остаться в локальном кеше: latest stable + текущие с линии.
         """
-        keep: Dict[str, Set[str]] = {"app": set(), "bootloader": set()}
+        keep: Dict[str, Set[str]] = {"app": self._latest_mr_app_versions(), "bootloader": set()}
         # Keep the latest app + bootloader PER family (plus the global max for an
         # unrecognised family) so a DTV/CE-02m-3 image is not purged just because
         # its version is below MR-02m's global maximum.
@@ -904,6 +958,10 @@ class FirmwareRepo:
         if device and firmware_identity_missing(device):
             return ""
         family = manifest_device_family(device) if device else None
+        # A family summary is informational. A concrete target must never inherit
+        # a higher scoped APP version from a different variant in the family.
+        if device and kind == "app" and not re.fullmatch(r"(?:MR|MP)[-_]?02M", device.strip(), re.I):
+            candidates = [e for e in candidates if allows_mr_application(e, device)]
         if family is not None:
             candidates = [
                 e for e in candidates if manifest_device_family(e.device) == family
@@ -957,18 +1015,16 @@ class FirmwareRepo:
         """
         Записи прошивки, подходящие семейству отсканированного устройства.
 
-        Внутри семейства один образ обслуживает все варианты (одна прошивка на
-        все варианты MR-02м); между семействами ключом служит поле ``device``
-        манифеста, поэтому DTV/CE-02m-3 не получают образ MR-02m и наоборот.
-        Нераспознанная сигнатура (семейство неизвестно) → все записи (прежнее
-        поведение). Записи, чьё поле ``device`` не относится ни к одному
+        Список моделей у приложения MR проверяется до общего фильтра семейства.
+        Нераспознанная сигнатура не получает приложения MR из манифеста. Записи, чьё поле ``device`` не относится ни к одному
         известному семейству (``manifest_device_family`` → None), НЕ скрываются
         при выбранном устройстве — защита от чрезмерной фильтрации (загруженные
         файлы обычно классифицируются по сигнатуре и сюда не попадают).
         """
         if firmware_identity_missing(signature):
             return []
-        all_entries = [entry for entry in self.list_entries() if not entry.flash_error]
+        all_entries = [entry for entry in self.list_entries()
+                       if not entry.flash_error and allows_mr_application(entry, signature)]
         family = manifest_device_for_signature(signature)
         if family is None:
             return all_entries

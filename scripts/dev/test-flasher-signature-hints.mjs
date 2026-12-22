@@ -92,14 +92,15 @@ const parts = [
   extractFn(src, 'tokenLooksLikeDtv'),
   extractFn(src, 'tokenLooksLikeCe'),
   extractFn(src, 'manifestDeviceForSignature'),
-  ...['targetNeedsFirmwareIdentification', 'selectedDevicesForFlash', 'selectedDeviceFamily',
+  ...['mrApplicationAllows', 'firmwareProductKindFromEntry', 'isWbfwFirmwareFile',
+    'parseVersionTuple', 'compareVersionTuple', 'targetNeedsFirmwareIdentification', 'selectedDevicesForFlash', 'selectedDeviceFamily',
     'firmwareEntriesForFamily', 'isFirmwareEntryDownloaded', 'pickFirmwareToAutoSelect',
-    'latestVersionForDevice', 'validateMultiFlashSelection'].map(n => extractFn(src, n)),
-  'return { state, resolveDeviceFlashRoute, capsFromSignature, manifestDeviceForSignature, latestVersionForDevice, firmwareEntriesForFamily, pickFirmwareToAutoSelect, validateMultiFlashSelection };',
+    'latestVersionForDevice', 'stableEntryForVersion', 'validateMultiFlashSelection'].map(n => extractFn(src, n)),
+  'return { state, resolveDeviceFlashRoute, capsFromSignature, manifestDeviceForSignature, latestVersionForDevice, stableEntryForVersion, firmwareEntriesForFamily, pickFirmwareToAutoSelect, validateMultiFlashSelection };',
 ];
 
 const { state, resolveDeviceFlashRoute, capsFromSignature, manifestDeviceForSignature,
-  latestVersionForDevice, firmwareEntriesForFamily, pickFirmwareToAutoSelect, validateMultiFlashSelection } =
+  latestVersionForDevice, stableEntryForVersion, firmwareEntriesForFamily, pickFirmwareToAutoSelect, validateMultiFlashSelection } =
   new Function(parts.join('\n'))();
 
 let failures = 0;
@@ -185,6 +186,53 @@ for (const sig of ['6AI2AO', 'AI6AO2', 'MR-02m 6AI2AO_bl', 'MP-02m AI6AO2_bl']) 
   check(manifestDeviceForSignature(sig) === 'MR-02m', `${sig}: MR firmware family`);
 }
 
+const shared = { kind: 'app', device: 'MR-02m', source: 'manifest', channel: 'stable',
+  file: 'MR-02m_1.0.13.6.fw', version: '1.0.13.6', signatures: [], downloaded: true };
+const scoped = { ...shared, file: 'MR-02m_1.0.13.9.fw', channel: 'testing',
+  version: '1.0.13.9', signatures: ['6AI2AO', '14DI'] };
+state.firmware = [shared, { ...scoped, channel: 'stable' }];
+state.devices = [];
+state.selectedDeviceIndices = new Set();
+check(pickFirmwareToAutoSelect([scoped]) === null, 'no target means no automatic scoped selection');
+const allModels = '6DO8DI 16DO 12AO 6DO 14DI 6AI6AO 12AI 4DO6DI 10DIcon 6DO5DI2AO 6AI2AO 4TO6DI'.split(' ');
+for (const model of allModels) {
+  const single = { ...scoped, signatures: [model] };
+  for (const sig of allModels) {
+    state.devices = [{ signature: sig }];
+    state.selectedDeviceIndices = new Set([0]);
+    check((pickFirmwareToAutoSelect([single]) === single) === (sig === model), sig + ': singleton ' + model);
+  }
+}
+for (const sig of ['6DO8DI','16DO','12AO','6DO','14DI','6AI6AO','12AI','4DO6DI','10DIcon',
+  '6DO5DI2AO','6AI2AO','4TO6DI','AI6AO2','MR-02m-14DI_BL','LED','UNKNOWN','14DIX','WB-MR6']) {
+  state.devices = [{ signature: sig }];
+  state.selectedDeviceIndices = new Set([0]);
+  const qualified = ['14DI','6AI2AO','AI6AO2','MR-02m-14DI_BL'].includes(sig);
+  check((pickFirmwareToAutoSelect([scoped]) === scoped) === qualified, sig + ': scoped auto-selection');
+  const expected = qualified ? scoped.version : allModels.includes(sig) ? shared.version : '';
+  check(latestVersionForDevice(sig, 'app') === expected, sig + ': scoped stable hint');
+  check(!!stableEntryForVersion('app', scoped.version, 'MR-02m', sig) === qualified,
+    sig + ': download status checks the exact model');
+}
+for (const device of ['14DI', 'MR-02m 14DI', 'MP-02m-14DI_BL']) {
+  const entry = { ...scoped, device, signatures: ['14DI'], channel: 'stable' };
+  state.firmware = [shared, entry];
+  state.devices = [{ signature: '12AI' }];
+  check(pickFirmwareToAutoSelect([entry]) === null, device + ': reject other variant');
+  check(latestVersionForDevice('12AI', 'app') === shared.version, device + ': keep universal hint');
+  check(!stableEntryForVersion('app', entry.version, 'MR-02m', '12AI'), device + ': no borrowed download');
+  state.devices = [{ signature: '14DI' }];
+  check(pickFirmwareToAutoSelect([entry]) === entry, device + ': allow matching variant');
+}
+state.firmware = [shared, { ...scoped, channel: 'stable' }];
+const otherCopy = { ...scoped, channel: 'stable', signatures: ['12AI'], downloaded: false };
+state.firmware.push(otherCopy);
+check(stableEntryForVersion('app', scoped.version, 'MR-02m', '12AI') === otherCopy,
+  'two rows for the same version cannot borrow download state across models');
+state.devices = [{signature:'14DI'}, {signature:'12AI'}];
+state.selectedDeviceIndices = new Set([0,1]);
+check(pickFirmwareToAutoSelect([scoped]) === null, 'mixed batch requires a match on every board');
+check(pickFirmwareToAutoSelect([shared]) === shared, 'empty allowlist still covers all MR boards');
 if (failures) {
   console.error('js-unit-flasher-signatures: ' + failures + ' assertion(s) failed');
   process.exit(1);

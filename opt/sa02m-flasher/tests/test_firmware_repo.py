@@ -158,7 +158,7 @@ class TestFirmwareRepoRefreshAndDownload(unittest.TestCase):
 
 
 class TestFirmwareRepoFindForSignature(unittest.TestCase):
-    def test_find_returns_all_manifest_entries(self) -> None:
+    def test_find_distinguishes_di16_and_do16(self) -> None:
         manifest = {
             "schema": 1,
             "updated": "2026-04-21",
@@ -192,7 +192,66 @@ class TestFirmwareRepoFindForSignature(unittest.TestCase):
             (cache / ".index.json").write_text(json.dumps(manifest), encoding="utf-8")
             repo = FirmwareRepo(cache, "http://x/index.json", "http://x/")
             found = repo.find_for_signature("MR-02m-DI16")
-            self.assertEqual({e.file for e in found}, {"a.fw", "b.fw"})
+            self.assertEqual({e.file for e in found}, {"a.fw"})
+
+
+    def test_cache_keeps_latest_scoped_and_universal_mr_apps(self) -> None:
+        def app(suffix, signatures):
+            version = f"1.0.13.{suffix}"
+            return {"file": f"MR-02m_{version}.fw", "version": version, "kind": "app",
+                    "device": "MR-02m", "signatures": signatures, "size": 148124}
+
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td)
+            repo = FirmwareRepo(cache, "https://example.invalid", "https://example.invalid")
+            stable = [app(5, []), app(6, []), app(7, ["AI6AO2"]), app(8, ["6AI2AO"]), app(9, ["14DI"])]
+            repo._apply_manifest({"schema": 1, "channels": {"stable": stable, "testing": [app(10, [])]}})
+            for entry in stable:
+                (cache / entry["file"]).write_bytes(b"cache fixture")
+            keep = repo._resolve_keep_versions(None)
+            self.assertEqual(repo.latest_stable_version("12AI"), "1.0.13.6")
+            self.assertEqual(keep["app"], {"1.0.13.6", "1.0.13.8", "1.0.13.9"})
+            repo._purge_cache_except_versions(keep)
+            self.assertEqual({p.name for p in cache.glob("*.fw")},
+                             {f"MR-02m_{v}.fw" for v in keep["app"]})
+            stable.append(app(10, []))
+            repo._apply_manifest({"schema": 1, "channels": {"stable": stable}})
+            self.assertEqual(repo._resolve_keep_versions(None)["app"], {"1.0.13.10"})
+
+    def test_scoped_app_selection_and_final_route(self):
+        from sa02m_flasher.runner import _resolve_flash_route_for_device
+        variants = "6DO8DI 16DO 12AO 6DO 14DI 6AI6AO 12AI 4DO6DI 10DIcon 6DO5DI2AO 6AI2AO 4TO6DI".split()
+        allowed = ["6AI2AO", "14DI"]
+        with tempfile.TemporaryDirectory() as td:
+            repo = FirmwareRepo(Path(td), "https://example.invalid", "https://example.invalid")
+            def app(ver, sigs):
+                return {"file": "MR-02m_" + ver + ".fw", "device": "MR-02m", "version": ver,
+                        "kind": "app", "signatures": sigs, "size": 148124}
+            repo._apply_manifest({"schema": 1, "channels": {
+                "stable": [app("1.0.13.6", [])], "testing": [app("1.0.13.9", allowed)]}})
+            scoped = repo.get("testing", "MR-02m_1.0.13.9.fw")
+            universal = repo.get("stable", "MR-02m_1.0.13.6.fw")
+            for sig in variants + ["LED", "UNKNOWN", "NONE", "WB-MR6", "PI-02m", "14DIX", "MR-02m-14DI_BL", "AI6AO2"]:
+                with self.subTest(signature=sig):
+                    found = repo.find_for_signature(sig)
+                    expect = sig in allowed + ["MR-02m-14DI_BL", "AI6AO2"]
+                    self.assertEqual(scoped in found, expect)
+                    self.assertEqual(universal in found, sig in variants or expect)
+                    _, err = _resolve_flash_route_for_device({"signature": sig}, scoped)
+                    self.assertEqual(not err, expect)
+            for model in variants:
+                repo._apply_manifest({"schema": 1, "channels": {
+                    "stable": [app("1.0.13.6", []), app("1.0.13.9", [model])]}})
+                for sig in variants:
+                    with self.subTest(model=model, signature=sig):
+                        self.assertEqual(repo.latest_stable_version(sig),
+                                         "1.0.13.9" if sig == model else "1.0.13.6")
+                        self.assertEqual(len(repo.find_for_signature(sig)), 2 if sig == model else 1)
+            for bad in ([None], [""], [False], "14DI", {}, [14]):
+                with self.subTest(invalid=bad):
+                    repo._apply_manifest({"schema": 1, "channels": {"testing": [app("1.0.13.9", bad)]}})
+                    self.assertEqual(repo.find_for_signature("12AI"), [])
+                    self.assertEqual(repo.find_for_signature("14DI"), [])
 
 
 class TestFirmwareRepoValidation(unittest.TestCase):
