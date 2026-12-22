@@ -25,7 +25,7 @@ from . import modbus_rtu
 from . import module_profiles as mp
 from . import scanner as scn
 from .config import FlasherConfig
-from .firmware_repo import FirmwareEntry, FirmwareRepo, load_for_flash
+from .firmware_repo import FirmwareEntry, FirmwareRepo, allows_mr_application, load_for_flash
 from .jobs import Job, failed_targets_text
 from .module_profiles import (
     PROFILE_MP_MR,
@@ -1570,6 +1570,8 @@ def _resolve_flash_route_for_device(
         return False, "Семейство образа не определено в каталоге."
     if target_family and image_family and target_family != image_family:
         return False, f"Семейство образа {image_family} не соответствует устройству {target_family}."
+    if not allows_mr_application(entry, dev_sig):
+        return False, "Модель устройства отсутствует в списке совместимости прошивки."
     route = device_flash_route(dev_sig)
     return route == "wb", None
 

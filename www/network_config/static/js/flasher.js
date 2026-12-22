@@ -744,7 +744,9 @@
   function pickFirmwareToAutoSelect(newEntries) {
     if (!newEntries.length) return null;
     const family = selectedDeviceFamily();
-    const downloaded = firmwareEntriesForFamily(newEntries, family).filter(isFirmwareEntryDownloaded);
+    const hasTarget = selectedDevicesForFlash().length > 0;
+    const downloaded = firmwareEntriesForFamily(newEntries, family).filter(e =>
+      isFirmwareEntryDownloaded(e) && (hasTarget || mrApplicationAllows(e, 'MR-02m')));
     if (!downloaded.length) return null;
     const latestApp = family ? (state.latestByDevice[family] || {}).app : state.latestStableVersion;
     if (latestApp) {
@@ -931,12 +933,13 @@
     return !!entry.downloaded;
   }
 
-  function stableEntryForVersion(kind, version, family) {
+  function stableEntryForVersion(kind, version, family, signature) {
     const ver = String(version || '').trim();
     if (!ver) return null;
     return state.firmware.find(e =>
       !e.flash_error && e.channel === 'stable' && e.kind === kind && String(e.version || '').trim() === ver &&
-      (!family || firmwareProductKindFromEntry(e) === FAMILY_TO_PRODUCT[family])
+      (!family || firmwareProductKindFromEntry(e) === FAMILY_TO_PRODUCT[family]) &&
+      mrApplicationAllows(e, signature)
     ) || null;
   }
 
@@ -1142,6 +1145,8 @@
      (нераспознанные/загруженные вручную образы не скрываем). */
   function firmwareEntriesForFamily(entries, family) {
     if (family === null) return [];
+    const targets = selectedDevicesForFlash();
+    entries = entries.filter(e => targets.every(d => mrApplicationAllows(e, d.signature)));
     if (family) entries = entries.filter(e => !e.flash_error);
     entries = entries.filter(e => e.device || !(e.signatures || []).some(s =>
       normalizeProductToken(stripBootloaderSignatureSuffix(s)) === 'ENMETER'));
@@ -1439,21 +1444,52 @@
     return '';
   }
 
-  /* Последняя версия прошивки семейства устройства (app|bootloader). '' — нет
-     образа для семейства. Неизвестное семейство → глобальный максимум. */
+  // Keep the MR APP rules aligned with firmware_repo.allows_mr_application.
+  function mrApplicationAllows(entry, signature) {
+    if (!entry || entry.source !== 'manifest' || entry.kind !== 'app') return true;
+    const variant = sig => stripBootloaderSignatureSuffix(sig).toUpperCase().replace(/^(?:MR|MP)[-_]?02M[ _-]+/, '');
+    const isFamily = name => /^(?:MR|MP)[-_]?02M$/.test(name);
+    const isModel = name => name !== 'CE02M3' && (Object.prototype.hasOwnProperty.call(SIGNATURE_IO_HINTS, name) ||
+      ['DI16', 'DO16', 'TENZO2'].includes(name));
+    const device = variant(entry.device);
+    if (!isFamily(device) && !isModel(device) && device !== 'BL') return true;
+    const model = variant(signature);
+    const aliases = { '6AO6AI':'6AI6AO', AO6AI6:'6AI6AO', AI6AO2:'6AI2AO', DO6DI8:'6DO8DI',
+      DO4DI6:'4DO6DI', TO4DI6:'4TO6DI', '10DI':'10DICON', DO16:'16DO' };
+    const canonical = name => aliases[name] || name;
+    const allowed = entry.signatures === undefined ? [] : entry.signatures;
+    if (!Array.isArray(allowed) || allowed.some(s => typeof s !== 'string' || !s.trim())) return false;
+    if (isFamily(model)) return allowed.length === 0;
+    if (!isModel(model)) return false;
+    return !allowed.length || allowed.some(s => canonical(variant(s)) === canonical(model));
+  }
+
+  /* Для МР выбираем только совместимые стабильные приложения. */
   function latestVersionForDevice(signature, kind) {
     if (firmwareIdentityMissing(signature)) return '';
     const key = kind === 'bootloader' ? 'bootloader' : 'app';
     const fam = manifestDeviceForSignature(signature);
     const map = state.latestByDevice || {};
+    if (fam === 'MR-02m' && key === 'app' && Array.isArray(state.firmware)) {
+      let best = null, version = '';
+      for (const e of state.firmware) {
+        if (e.source !== 'manifest' || e.channel !== 'stable' || e.kind !== 'app' || e.flash_error ||
+            firmwareProductKindFromEntry(e) !== 'mr' || !mrApplicationAllows(e, signature)) continue;
+        const value = parseVersionTuple(e.version);
+        if (value && (!best || compareVersionTuple(value, best) > 0)) { best = value; version = e.version; }
+      }
+      return version;
+    }
     if (fam) {
       return String((map[fam] && map[fam][key]) || '').trim();
     }
-    return key === 'bootloader' ? state.latestBootloaderVersion : state.latestStableVersion;
+    // An unknown target cannot inherit a different model's global application version.
+    return key === 'bootloader' ? state.latestBootloaderVersion : '';
   }
 
   function validateFirmwareSelectionForDevice(signature, entry) {
     if (entry && entry.flash_error) return entry.flash_error;
+    if (!mrApplicationAllows(entry, signature)) return 'Модель устройства отсутствует в списке совместимости прошивки.';
     const routeErr = validateFirmwareForDevice(signature, entry && entry.file);
     if (routeErr) return routeErr;
     const devKind = deviceProductKindForFlash(signature);
@@ -1694,7 +1730,7 @@
     const dv = parseVersionTuple(d.app_version);
     if (!lv || !dv) return '';
     if (compareVersionTuple(lv, dv) <= 0) return '';
-    const entry = stableEntryForVersion('app', latest, fam);
+    const entry = stableEntryForVersion('app', latest, fam, d.signature);
     const cached = entry && isFirmwareEntryDownloaded(entry);
     const suffix = cached ? '' : ' (не скачан — «Скачать»)';
     return `<div class="flasher-sub flasher-fw-update-hint">есть ${escapeHtml(latest)}${escapeHtml(suffix)}</div>`;
