@@ -268,8 +268,8 @@ class LogicRuntime:
     def home_mode(self) -> str:
         return self._e.home_mode()
 
-    def set_home_mode(self, mode: str) -> None:
-        self._e.set_home_mode(mode)
+    def set_home_mode(self, mode: str, *, before_presence: Optional[Callable[[], None]] = None) -> None:
+        self._e.set_home_mode(mode, logic_sid=self.sid, before_presence=before_presence)
 
     def notify(self, text: str) -> None:
         self._e._notify(text)
@@ -623,12 +623,14 @@ class Engine:
         mode = str(self.doc.get("vars", {}).get("home_mode") or "home")
         return mode if mode in HOME_MODES else "home"
 
-    def set_home_mode(self, mode: str) -> None:
+    def set_home_mode(self, mode: str, *, logic_sid: Optional[str] = None,
+                      before_presence: Optional[Callable[[], None]] = None) -> None:
         if mode not in HOME_MODES:
             return
         old = self.home_mode()
         if mode == old:
             return
+        had_mode = "home_mode" in self.doc["vars"]
         self.doc["vars"]["home_mode"] = mode
         # The one engine-side document save: scenarios.json stays strict JSON
         # whatever a sandbox run left in Vars (code_runner scrubs the same
@@ -637,7 +639,27 @@ class Engine:
         reason = scrub_vars(self.doc["vars"])
         if reason:
             LOG.warning("vars scrubbed before save: %s", reason)
-        save(self.doc, self.path)
+        try:
+            save(self.doc, self.path)
+        except (OSError, TypeError, ValueError):
+            # A retry must still toggle from the last persisted direction.
+            if had_mode:
+                self.doc["vars"]["home_mode"] = old
+            else:
+                self.doc["vars"].pop("home_mode", None)
+            raise
+        # Button logic bypasses _finish. Record the committed mode before
+        # dispatching presence rules, which can themselves change the mode.
+        if logic_sid is not None and mode in ("away", "home"):
+            rule = self._scenario(logic_sid)
+            if (rule and not self._inactive(rule) and rule.get("type") == "logic"
+                    and rule.get("template") == "away_home"):
+                self._journal(rule, {"ts": self._now(), "id": logic_sid,
+                                     "name": rule.get("name") or logic_sid,
+                                     "ok": True, "error": "", "source": "home_mode",
+                                     "template_id": "away_home", "home_mode": mode})
+        if before_presence is not None:
+            before_presence()
         # leave: home/night → away/holiday; arrive: away/holiday → home.
         # night is «home, asleep» — entering it is not an arrival event.
         event = ""
