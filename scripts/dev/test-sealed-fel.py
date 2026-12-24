@@ -24,6 +24,15 @@ class AssemblerRelease(unittest.TestCase):
     def setUpClass(cls):
         cls.assembler = runpy.run_path(str(ROOT / 'tools/imaging/assemble-sealed-fel.py'))
 
+    def test_receiver_binds_a_single_exact_receipt(self):
+        render = self.assembler['render_receiver']
+        source = SOURCE.read_bytes()
+        pin = digest(b'sealed')
+        self.assertIn(b'receipt_pin=' + pin.encode() + b'\n', render(source, pin))
+        for template, value in ((source+source, pin), (b'', pin), (source, pin+'\n'), (source, 'x'*64)):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                render(template, value)
+
     def test_versioned_boot_reference_and_media_identity(self):
         load = self.assembler['release_media']
         for version, label in [('1.0.8.3', 'SA02M1083'), ('1.0.8.13', 'SA02M10813')]:
@@ -196,6 +205,9 @@ exec /usr/bin/awk "$@"
 if [ "$FAULT" = startup ] && [ "$(readlink /proc/self/fd/0)" = "$FIXTURE/media/sdcard.img" ]; then
     test -e "$FIXTURE/removed"
 fi
+if [ "$FAULT" = swapped ] && [ "$(readlink /proc/self/fd/0)" = "$FIXTURE/media/sdcard.img" ]; then
+    sed -i 's/^2 1 8:1/9 1 8:1/' "$FIXTURE/mountinfo"
+fi
 exec /usr/bin/sha256sum "$@"
 """)
         self.stub('dd', """
@@ -207,11 +219,16 @@ case "$1" in
     exec /usr/bin/dd "$@";;
   conv=fsync)
     if [ "$FAULT" = deny-status ]; then exit 1; fi
+    if [ "$FAULT" = late-log-failure ] && [ -e "$FIXTURE/written" ]; then exit 1; fi
     exec /usr/bin/dd "$@";;
   if="$FIXTURE/media/sdcard.img")
     if [ "$FAULT" = append ]; then printf append >> "$FIXTURE/media/sdcard.img"; fi
     /usr/bin/dd "$@" || exit $?
+    touch "$FIXTURE/written"
     if [ "$FAULT" = corrupt ]; then printf X | /usr/bin/dd of="$FIXTURE/target" bs=1 conv=notrunc status=none; fi;;
+  if="$FIXTURE/target")
+    touch "$FIXTURE/readback"
+    exec /usr/bin/dd "$@";;
   *) exec /usr/bin/dd "$@";;
 esac
 """)
@@ -382,6 +399,34 @@ esac
         failed = self.target.read_bytes()
         self.run_receiver(reason='flash already running')
         self.assertEqual(self.target.read_bytes(), failed)
+
+    def test_replaced_mount_with_same_device_name(self):
+        before = self.target.read_bytes()
+        self.run_receiver('swapped', 'target became busy')
+        self.assertEqual(self.target.read_bytes(), before)
+
+    def test_receipt_is_bound_before_write(self):
+        render = runpy.run_path(str(ROOT/'tools/imaging/assemble-sealed-fel.py'))['render_receiver']
+        pin = digest((' '.join(self.fields)+'\n').encode())
+        self.program.write_bytes(render(self.program.read_bytes(), pin))
+        self.fields[4] = digest(b'other')
+        before = self.target.read_bytes()
+        self.run_receiver(reason='sealed receipt checksum mismatch')
+        self.assertEqual(self.target.read_bytes(), before)
+
+    def test_symlink_boot_script_blocked(self):
+        before = self.target.read_bytes()
+        boot = self.media/'boot.scr'
+        boot.rename(self.root/'outside')
+        boot.symlink_to(self.root/'outside')
+        self.run_receiver(reason='source boot script mismatch')
+        self.assertEqual(self.target.read_bytes(), before)
+
+    def test_log_loss_during_readback_keeps_checks_and_lock(self):
+        self.run_receiver('late-log-failure', 'readback complete but progress logging failed')
+        self.assertTrue((self.root/'readback').is_file())
+        self.assertTrue((self.root/'lock').is_dir())
+        self.assertEqual(self.target.read_bytes(), self.data+self.tail)
 
     def test_source_corruption_blocks_write(self):
         before=self.target.read_bytes()

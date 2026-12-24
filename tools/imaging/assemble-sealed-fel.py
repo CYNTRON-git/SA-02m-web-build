@@ -27,6 +27,14 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def render_receiver(template, receipt_sha):
+    """Bind the automatic writer to this build, including the selector and boot file."""
+    slot = b"\nreceipt_pin=\n"
+    if template.count(slot) != 1 or not re.fullmatch("[0-9a-f]{64}", receipt_sha):
+        raise ValueError("Invalid receiver template or receipt hash")
+    return template.replace(slot, b"\nreceipt_pin=" + receipt_sha.encode("ascii") + b"\n")
+
+
 def validate_boot(path):
     data = path.read_bytes()
     magic, header_crc, _, length, _, _, data_crc = struct.unpack(">7I", data[:28])
@@ -158,7 +166,7 @@ def assemble(image, destination, boot_reference, *, scratch=None):
             boot_hashes[name] = digest(artifact)
             if boot_hashes[name] != expected_sha:
                 raise ValueError(f"eMMC FAT artifact differs from reviewed .136 snapshot: {name}")
-        items = {"sdcard.img":raw, "boot.scr":boot, "autorun.sh":ROOT/"autorun-sealed.sh"}
+        items = {"sdcard.img":raw, "boot.scr":boot}
         hashes = {n:digest(p) for n,p in items.items()}
         if hashes["sdcard.img"] != doc.get("uncompressed_sha256"):
             raise ValueError("Uncompressed disk does not match final free-block receipt")
@@ -168,6 +176,10 @@ def assemble(image, destination, boot_reference, *, scratch=None):
         sealed_receipt.write_text(" ".join(("SA02M-SEALED-FEL-1", str(raw.stat().st_size),
             hashes["sdcard.img"], hashes["boot.scr"], seal_sha,
             seal["selector_sha256"])) + "\n")
+        launcher = work/"autorun.sh"
+        launcher.write_bytes(render_receiver((ROOT/"autorun-sealed.sh").read_bytes(), digest(sealed_receipt)))
+        items["autorun.sh"] = launcher
+        hashes["autorun.sh"] = digest(launcher)
         items["SEALED-FEL"] = sealed_receipt
         hashes["SEALED-FEL"] = digest(sealed_receipt)
         (work/"SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n,h in hashes.items()))

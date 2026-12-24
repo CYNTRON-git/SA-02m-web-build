@@ -9,11 +9,16 @@ target=/dev/mmcblk2
 sys=/sys/class/block/mmcblk2
 lock=/tmp/sa02m-sealed-flash
 image=$media/sdcard.img
+# The assembler fills this from the exact SEALED-FEL file in each kit.
+receipt_pin=
+log_failed=0
 write_started=0
 mounted=
 log=
 log_line() {
     [ -n "$log" ] || return 0
+    # Never append to a replacement volume, even if /dev/sda1 was reused.
+    [ -f "$log" ] && [ ! -L "$log" ] && [ "$(awk '$5=="/mnt"{print $1 ":" $3}' /proc/self/mountinfo)" = "${usb_identity%:*}" ] || return 1
     # Open for each record. An open writable log would prevent remount,ro.
     printf '%s\n' "$*" | dd conv=fsync status=none >>"$log"
 }
@@ -27,7 +32,12 @@ die() {
     exit 1
 }
 stage() {
-    log_line "$*" || die 'cannot persist USB status'
+    if ! log_line "$*"; then
+        [ "$write_started" = 1 ] || die 'cannot persist USB status'
+        # An unavailable journal must not suppress direct readback and FAT/ext4 checks.
+        log_failed=1
+        echo 'FEL WARNING: USB log unavailable' >&2
+    fi
     echo "$*"
 }
 start_log() {
@@ -66,12 +76,12 @@ whole_number() {
 # an installed OS, a mounted eMMC or an active swap before opening the target.
 usb_mount() {
     awk -v mode="$1" '$5=="/" && $3~/^0:/ {for(i=7;i<=NF;i++) if($i=="-" && $(i+1)~/^(rootfs|ramfs|tmpfs)$/) root++}
-         $5=="/mnt" {sources++; for(i=7;i<=NF;i++) if($i=="-" && $(i+1)=="exfat" && $(i+2)~/^\/dev\/sd[a-z][1-9][0-9]*$/ && $3!~/^0:/ && $6~("^"mode"(,|$)")) {usb++; node=$(i+2)}}
+         $5=="/mnt" {sources++; for(i=7;i<=NF;i++) if($i=="-" && $(i+1)=="exfat" && $(i+2)~/^\/dev\/sd[a-z][1-9][0-9]*$/ && $3!~/^0:/ && $6~("^"mode"(,|$)")) {usb++; node=$1 ":" $3 ":" $(i+2)}}
          $3!~/^0:/ && $5!="/mnt" {bad=1}
          END {if (!(root==1 && sources==1 && usb==1 && !bad)) exit 1; print node}' /proc/self/mountinfo || return 1
 }
 topology() {
-    [ "$(usb_mount rw)" = "$usb_node" ] || return 1
+    [ "$(usb_mount rw)" = "$usb_identity" ] || return 1
     [ ! -e /proc/swaps ] || awk 'NR>1 {exit 1}' /proc/swaps || return 1
     [ -b "$target" ] && [ ! -L "$target" ] && [ "$(cat "$sys/device/type")" = MMC ] &&
         [ "$(cat "$sys/removable")" = 0 ]
@@ -151,17 +161,24 @@ mkdir "$lock" || die 'flash already running'
 mkdir "$lock/view" || die 'cannot create verifier mount point'
 trap 'cleanup' EXIT
 trap 'die interrupted' HUP INT TERM
-usb_node=$(usb_mount rw) || die 'unexpected recovery root or USB mount'
+usb_identity=$(usb_mount rw) || die 'unexpected recovery root or USB mount'
+usb_node=${usb_identity##*:}
 # rcS can finish during the first USB fsync. Keep evidence only from a
 # complete snapshot. Always take another one after the log is available.
 seen=0
 if startup_snapshot; then seen=$starting; fi
 start_log
+for cmd in awk cat dd mkdir mount partprobe readlink reboot rmdir rmmod sha256sum sleep stat sync umount wc; do
+    command -v "$cmd" >/dev/null || die "missing recovery command: $cmd"
+done
 wait_startup
 wait_emmc
 topology || die 'unexpected recovery root, mounted disk, swap or eMMC identity'
 receipt=$media/SEALED-FEL
 [ -f "$receipt" ] && [ ! -L "$receipt" ] && [ -f "$image" ] && [ ! -L "$image" ] || die 'missing sealed payload'
+if [ -n "$receipt_pin" ]; then
+    hex "$receipt_pin" && [ "$(digest "$receipt")" = "$receipt_pin" ] || die 'sealed receipt checksum mismatch'
+fi
 IFS=' ' read -r format bytes raw boot seal selector extra < "$receipt" || die 'invalid receipt'
 if [ "$format" != SA02M-SEALED-FEL-1 ] || [ -n "$extra" ] || ! whole_number "$bytes" ||
    ! hex "$raw" || ! hex "$boot" || ! hex "$seal" || ! hex "$selector"; then
@@ -171,7 +188,7 @@ fi
 [ "$(stat -c '%s' "$image")" = "$bytes" ] || die 'source size mismatch'
 sectors=$(cat "$sys/size") || die 'eMMC capacity unavailable'
 whole_number "$sectors" && [ "$((bytes % 512))" -eq 0 ] && [ "$((bytes / 512))" -le "$sectors" ] || die 'image does not fit eMMC'
-[ -f "$media/boot.scr" ] && [ "$(digest "$media/boot.scr")" = "$boot" ] || die 'source boot script mismatch'
+[ -f "$media/boot.scr" ] && [ ! -L "$media/boot.scr" ] && [ "$(digest "$media/boot.scr")" = "$boot" ] || die 'source boot script mismatch'
 stage 'RELEASE: disconnecting eMMC from USB mass storage'
 release_export
 topology || die 'target became busy'
@@ -181,6 +198,7 @@ stage "CHECK: sdcard.img $bytes bytes"
 topology || die 'target became busy'
 [ "$(cat "$sys/size")" = "$sectors" ] || die 'eMMC capacity changed'
 stage "WRITE: FEL writing $bytes verified bytes to $target"
+topology || die 'target became busy'
 [ ! -d /sys/module/g_mass_storage ] || die 'USB mass storage export returned'
 write_started=1
 dd if="$image" of="$target" bs=4M iflag=count_bytes count="$bytes" conv=notrunc,fsync || die 'write failed'
@@ -211,17 +229,19 @@ for file in "$state" "$active"; do [ -f "$file" ] && [ ! -L "$file" ] || die 'mi
 [ "$(digest "$state")" = "$seal" ] && [ "$(digest "$active")" = "$selector" ] || die 'installed runtime seal or selector mismatch'
 umount "$view" || die 'ext4 unmount failed'
 mounted=
+[ "$log_failed" = 0 ] || die 'readback complete but progress logging failed'
 stage "VERIFIED: $bytes $raw"
 stage 'REBOOT: remounting USB read-only before reset'
+[ "$log_failed" = 0 ] || die 'cannot persist final verification'
 sync || die 'final sync failed'
 cd /
 if ! mount -o remount,ro "$usb_node" "$media"; then
     sync || die 'final sync failed'
     sleep 1
-    [ "$(usb_mount rw)" = "$usb_node" ] || die 'USB mount changed before retry'
+    [ "$(usb_mount rw)" = "$usb_identity" ] || die 'USB mount changed before retry'
     mount -o remount,ro "$usb_node" "$media" || die 'cannot remount USB read-only'
 fi
-[ "$(usb_mount ro)" = "$usb_node" ] || die 'cannot confirm read-only USB'
+[ "$(usb_mount ro)" = "$usb_identity" ] || die 'cannot confirm read-only USB'
 log=
 # Keep the exclusive RAM directory through reboot, even when the reboot
 # request fails or returns before reset. A repeated mdev event must not write.
