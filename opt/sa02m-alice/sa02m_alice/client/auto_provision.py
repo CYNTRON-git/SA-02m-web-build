@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 import os
 import re
 import time
@@ -86,6 +87,7 @@ _DTV_FLOAT = (
     ),
 )
 _DTV_MOTION = ("presence",)
+_DTV_DISTANCE = ("detect_distance", "moving_distance")
 
 _CE_PHASES = (
     ("a", "А"),
@@ -321,6 +323,9 @@ def dtv_properties(mqtt_id: str, present: Optional[Iterable[str]] = None) -> Lis
     for control in _DTV_MOTION:
         if _has(names, control):
             props.append(_motion_prop(mqtt_id, control))
+            distance = _distance_prop(mqtt_id, present)
+            if distance is not None:
+                props.append(distance)
             break
     return props
 
@@ -426,27 +431,45 @@ def _mtd_distance_prop(mid: str) -> Dict[str, Any]:
     return prop
 
 
-def _mtd_distance_target(doc: Dict[str, Any], mid: str) -> Optional[Dict[str, Any]]:
+def _distance_prop(mid: str, present: Optional[Iterable[str]]) -> Optional[Dict[str, Any]]:
+    if is_mtd_id(mid) and _has_mtd_distance(mid, present):
+        return _mtd_distance_prop(mid)
+    if is_dtv_id(mid) and present is not None:
+        topics = set(present)
+        for control in _DTV_DISTANCE:
+            if control in topics or "/devices/%s/controls/%s" % (mid, control) in topics:
+                # The DTV LD2412 publishes centimetres. The cloud reads metres.
+                prop = _float_prop(mid, control, "target_distance", "unit.length.meter", 0.01)
+                prop["cloud_only"] = True
+                return prop
+    return None
+
+
+def _distance_target(doc: Dict[str, Any], mid: str) -> Optional[Dict[str, Any]]:
     """Identify one existing presence binding without replacing operator settings."""
-    if not is_mtd_id(mid):
+    if not (is_mtd_id(mid) or is_dtv_id(mid)):
         return None
     matches = [dev for dev in doc.get("devices") or []
                if mid in mapped_mqtt_ids({"devices": [dev]})]
     if len(matches) != 1:
         return None
     dev = matches[0]
-    if (dev.get("type") != "devices.types.sensor.motion"
-            or mapped_mqtt_ids({"devices": [dev]}) != {mid}):
+    types = {"devices.types.sensor.motion"}
+    if is_dtv_id(mid):
+        types.update(("devices.types.sensor.climate", "devices.types.sensor"))
+    if dev.get("type") not in types or mapped_mqtt_ids({"devices": [dev]}) != {mid}:
         return None
     props = dev.get("properties") or []
     base = "/devices/%s/controls/" % mid
     items = props + (dev.get("capabilities") or [])
-    if any(item.get("parameters", {}).get("instance") == "target_distance"
-           or item.get("mqtt") == base + "target_distance" for item in items):
+    controls = ("target_distance",) + (_DTV_DISTANCE if is_dtv_id(mid) else ())
+    if any((item.get("parameters") or {}).get("instance") in controls
+           or item.get("mqtt") in {base + key for key in controls} for item in items):
         return None
-    if any(item.get("type") == "devices.properties.event"
-           and item.get("parameters", {}).get("instance") == "motion"
-           and item.get("mqtt") == base + _MTD_MOTION for item in props):
+    presence = [item for item in props
+                if (item.get("parameters") or {}).get("instance") in ("motion", "presence")]
+    if (len(presence) == 1 and presence[0].get("type") == "devices.properties.event"
+            and presence[0].get("mqtt") == base + ("presence" if is_dtv_id(mid) else _MTD_MOTION)):
         return dev
     return None
 
@@ -465,7 +488,7 @@ def provision(
     unless `mqtt_id` is in `yaml_ids` (then the full candidate set is
     used). A set/list filters to controls that exist on that slave.
     Returns (doc, changed) — `doc` is mutated; the list is empty on a no-op.
-    An existing unambiguous MTD binding may gain its cloud distance property.
+    An existing unambiguous MTD or DTV presence binding may gain its cloud distance property.
     """
     if not mqtt_id:
         return doc, []
@@ -473,10 +496,10 @@ def provision(
     if not may_provision(mqtt_id, present_topics, meta_name=meta_name, yaml_ids=yids):
         return doc, []
     if already_mapped(doc, mqtt_id):
-        target = _mtd_distance_target(doc, mqtt_id)
-        if target is None or not _has_mtd_distance(mqtt_id, present_topics):
+        target = _distance_target(doc, mqtt_id)
+        prop = _distance_prop(mqtt_id, present_topics)
+        if target is None or prop is None:
             return doc, []
-        prop = _mtd_distance_prop(mqtt_id)
         candidate = copy.deepcopy(target)
         candidate["properties"].append(prop)
         out, err = models.validate_device(candidate)
@@ -565,6 +588,7 @@ class AutoProvisioner:
         self._path = path or C.DEVICES_CONF
         self._pending: Dict[str, Dict[str, Any]] = {}
         self._done: Set[str] = set()
+        self._awaiting_distance: Set[str] = set()
         self._mapped_cache: Optional[Tuple[Tuple[int, int], Set[str]]] = None
 
     def _document_stamp(self) -> Optional[Tuple[int, int]]:
@@ -587,7 +611,7 @@ class AutoProvisioner:
         ):
             return mid in self._mapped_cache[1]
         doc = self._load()
-        ids = {mid for mid in mapped_mqtt_ids(doc) if _mtd_distance_target(doc, mid) is None}
+        ids = {mid for mid in mapped_mqtt_ids(doc) if _distance_target(doc, mid) is None}
         self._mapped_cache = (stamp, ids) if stamp is not None else None
         return mid in ids
 
@@ -625,9 +649,17 @@ class AutoProvisioner:
         if not m:
             return None
         mid = m.group(1)
+        if is_dtv_id(mid) and m.group(2) in _DTV_DISTANCE:
+            try:
+                cm = float(payload)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if not math.isfinite(cm) or cm < 0:
+                return None
         # A retained distance may arrive after the initial settle window.
-        if (mid not in self._pending and mid not in self._done
-                and is_mtd_id(mid) and m.group(2) == "target_distance"
+        if (mid not in self._pending and (mid in self._awaiting_distance or mid not in self._done)
+                and ((is_mtd_id(mid) and m.group(2) == "target_distance")
+                     or (is_dtv_id(mid) and m.group(2) in _DTV_DISTANCE))
                 and not self._is_mapped(mid)):
             self._pending[mid] = {"controls": set(), "first": self._clock(),
                                   "last": self._clock(), "name": ""}
@@ -686,6 +718,10 @@ class AutoProvisioner:
                 self._save(doc)
             for mid in ready:
                 self._pending.pop(mid, None)
-                if _mtd_distance_target(doc, mid) is None:
+                if _distance_target(doc, mid) is None:
+                    self._awaiting_distance.discard(mid)
+                    self._done.add(mid)
+                elif is_dtv_id(mid):
+                    self._awaiting_distance.add(mid)
                     self._done.add(mid)
         return changed

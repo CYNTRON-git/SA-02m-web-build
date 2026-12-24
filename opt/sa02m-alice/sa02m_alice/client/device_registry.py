@@ -545,6 +545,8 @@ class DeviceRegistry:
                     caps.append(block)
                 props = []
                 for item in self._items(dev, "properties"):
+                    if not cloud and item.get("cloud_only") is True:
+                        continue
                     block = {
                         "type": item.get("type"),
                         "retrievable": bool(item.get("retrievable", True)),
@@ -552,6 +554,16 @@ class DeviceRegistry:
                     }
                     if item.get("parameters"):
                         block["parameters"] = item["parameters"]
+                    if cloud:
+                        topic = str(item.get("mqtt") or "")
+                        mid = _mqtt_device_id(topic) or ""
+                        instance = (item.get("parameters") or {}).get("instance")
+                        if (instance == "co2_level" and topic.endswith(
+                                ("/controls/eco2_bme680", "/controls/eco2_zmod"))):
+                            block["estimated"] = True
+                        if (instance in ("open", "contact") and inventory.HC_DEVICE_ID_RE.fullmatch(mid)
+                                and topic == "/devices/%s/controls/door_open" % mid):
+                            block["appliance_door"] = True
                     props.append(block)
                 stored_type = dev.get("type") or "devices.types.other"
                 # Cloud keeps the catalog id. Yandex discovery only documents
