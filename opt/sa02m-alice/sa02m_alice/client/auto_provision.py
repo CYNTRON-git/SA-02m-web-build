@@ -447,29 +447,41 @@ def _distance_prop(mid: str, present: Optional[Iterable[str]]) -> Optional[Dict[
 
 def _distance_target(doc: Dict[str, Any], mid: str) -> Optional[Dict[str, Any]]:
     """Identify one existing presence binding without replacing operator settings."""
-    if not (is_mtd_id(mid) or is_dtv_id(mid)):
+    dtv = is_dtv_id(mid)
+    if not (is_mtd_id(mid) or dtv):
         return None
-    matches = [dev for dev in doc.get("devices") or []
-               if mid in mapped_mqtt_ids({"devices": [dev]})]
+    base = "/devices/%s/controls/" % mid
+    controls = ("target_distance",) + (_DTV_DISTANCE if dtv else ())
+    distance_topics = {base + key for key in controls}
+    motion_topic = base + ("presence" if dtv else _MTD_MOTION)
+    matches = []
+    for dev in doc.get("devices") or []:
+        if mid not in mapped_mqtt_ids({"devices": [dev]}):
+            continue
+        props = dev.get("properties") or []
+        items = props + (dev.get("capabilities") or [])
+        if any((item.get("parameters") or {}).get("instance") in controls
+               or item.get("mqtt") in distance_topics for item in items):
+            return None
+        # One DTV may also provide a separate thermometer or buzzer. Only
+        # a second presence binding makes the motion card ambiguous.
+        presence = [item for item in (items if dtv else props)
+                    if (item.get("parameters") or {}).get("instance") in ("motion", "presence")
+                    or (dtv and item.get("mqtt") == motion_topic)]
+        if presence or not dtv:
+            matches.append((dev, presence))
     if len(matches) != 1:
         return None
-    dev = matches[0]
+    dev, presence = matches[0]
     types = {"devices.types.sensor.motion"}
-    if is_dtv_id(mid):
+    if dtv:
         types.update(("devices.types.sensor.climate", "devices.types.sensor"))
     if dev.get("type") not in types or mapped_mqtt_ids({"devices": [dev]}) != {mid}:
         return None
-    props = dev.get("properties") or []
-    base = "/devices/%s/controls/" % mid
-    items = props + (dev.get("capabilities") or [])
-    controls = ("target_distance",) + (_DTV_DISTANCE if is_dtv_id(mid) else ())
-    if any((item.get("parameters") or {}).get("instance") in controls
-           or item.get("mqtt") in {base + key for key in controls} for item in items):
-        return None
-    presence = [item for item in props
-                if (item.get("parameters") or {}).get("instance") in ("motion", "presence")]
-    if (len(presence) == 1 and presence[0].get("type") == "devices.properties.event"
-            and presence[0].get("mqtt") == base + ("presence" if is_dtv_id(mid) else _MTD_MOTION)):
+    if (len(presence) == 1 and presence[0] in (dev.get("properties") or [])
+            and presence[0].get("type") == "devices.properties.event"
+            and (presence[0].get("parameters") or {}).get("instance") in ("motion", "presence")
+            and presence[0].get("mqtt") == motion_topic):
         return dev
     return None
 
