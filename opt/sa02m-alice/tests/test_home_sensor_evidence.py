@@ -98,6 +98,34 @@ class SensorEvidence(unittest.TestCase):
         self.assertEqual(dev["properties"].pop()["mqtt"], BASE+"detect_distance")
         self.assertEqual(dev, before)
 
+    def test_split_dtv_extends_only_the_unique_presence_card(self):
+        climate = auto.build_dtv(MID, ["presence", "temp_bme280"])
+        temp = auto.build_dtv(MID, ["temp_bme280"])
+        buzzer = {"type": "devices.types.other", "capabilities": [
+            {"mqtt": BASE+"buzzer", "parameters": {"instance": "on"}}]}
+        doc = {"devices": [temp, climate, buzzer]}
+        before = copy.deepcopy(doc)
+        for expected in ([climate], []):
+            _, changed = auto.provision(doc, MID, ["detect_distance"])
+            self.assertEqual(changed, expected)
+        distance = climate["properties"].pop()
+        self.assertEqual(distance["mqtt"], BASE+"detect_distance")
+        self.assertTrue(distance["cloud_only"])
+        self.assertEqual(doc, before)
+
+    def test_split_dtv_respects_ambiguous_presence_and_manual_distance(self):
+        climate = auto.build_dtv(MID, ["presence", "temp_bme280"])
+        for sibling in (auto._motion_prop(MID, "presence"),
+                        auto._float_prop(MID, "manual", "target_distance", "unit.length.meter", None),
+                        auto._float_prop(MID, "moving_distance", "other", "unit.length.meter", None),
+                        auto._float_prop(MID, "presence", "other", "unit.percent", None)):
+            split = auto.build_dtv(MID, ["temp_bme280"])
+            split["properties"].append(sibling)
+            doc = {"devices": [climate, split]}
+            before = copy.deepcopy(doc)
+            self.assertEqual(auto.provision(doc, MID, ["detect_distance"])[1], [])
+            self.assertEqual(doc, before)
+
     def test_late_published_distance_is_discovered_and_never_synthesised(self):
         doc = {"devices": []}
         with tempfile.TemporaryDirectory() as td:
