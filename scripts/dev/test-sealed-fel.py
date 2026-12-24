@@ -121,6 +121,22 @@ class SealedReceiver(unittest.TestCase):
             code = code.replace(old,new)
         self.program.write_text(code)
         self.stub('mount', """
+if [ "$1" = -o ]; then
+    test "$2" = remount,ro
+    test "$3" = /dev/sda1
+    test "$4" = "$FIXTURE/media"
+    test ! -e "$FIXTURE/reboot"
+    grep -q '^VERIFIED: ' "$4/SA02M-STATUS.TXT"
+    case "$FAULT" in
+      deny-remount) exit 4;;
+      transient-remount)
+        echo attempt >> "$FIXTURE/remounts"
+        if [ ! -e "$FIXTURE/remount-pause" ]; then exit 4; fi;;
+      fake-remount) exit 0;;
+    esac
+    sed -i 's| /mnt rw | /mnt ro |' "$FIXTURE/mountinfo"
+    exit 0
+fi
 case "$2:$4:$FAULT" in
 vfat:ro:deny-fat|ext4:ro,noload:deny-ext4) exit 4;;
 vfat:ro:*) printf boot > "$6/boot.scr";;
@@ -133,8 +149,21 @@ esac
 """)
         self.stub('umount','rm -rf "$1/boot.scr" "$1/var"')
         self.stub('partprobe','[ "$FAULT" != reload ]')
-        self.stub('reboot','test -d "$FIXTURE/lock"; touch "$FIXTURE/reboot"')
+        self.stub('reboot', """
+test "$1" = -f
+test -d "$FIXTURE/lock"
+grep -q ' /mnt ro ' "$FIXTURE/mountinfo"
+touch "$FIXTURE/reboot"
+""")
         self.stub('sleep', r"""
+if [ "$FAULT" = transient-remount ] && [ -e "$FIXTURE/remounts" ]; then
+    test "$1" = 1
+    touch "$FIXTURE/remount-pause"
+fi
+if [ "$FAULT" = emmc-delayed ]; then
+    test -e "$FIXTURE/media/SA02M-STATUS.TXT"
+    mv "$FIXTURE/sys/size.delayed" "$FIXTURE/sys/size"
+fi
 if [ "$FAULT" = startup ]; then
     if [ -f "$FIXTURE/proc/2/cmdline" ]; then
         rm "$FIXTURE/proc/2/cmdline"
@@ -150,6 +179,10 @@ fi
         self.stub('rmmod', """
 [ "$1" = g_mass_storage ] && [ "$FAULT" != busy ] || exit 1
 if [ "$FAULT" = startup ]; then test -f "$FIXTURE/finished"; fi
+if [ "$FAULT" = transient-ums ] && [ ! -f "$FIXTURE/attempted" ]; then
+    touch "$FIXTURE/attempted"
+    exit 1
+fi
 rmdir "$FIXTURE/gadget"
 touch "$FIXTURE/removed"
 """)
@@ -159,8 +192,22 @@ if [ "$FAULT" = reexport ] && [ -f "$FIXTURE/removed" ]; then
 fi
 exec /usr/bin/awk "$@"
 """)
+        self.stub('sha256sum', """
+if [ "$FAULT" = startup ] && [ "$(readlink /proc/self/fd/0)" = "$FIXTURE/media/sdcard.img" ]; then
+    test -e "$FIXTURE/removed"
+fi
+exec /usr/bin/sha256sum "$@"
+""")
         self.stub('dd', """
 case "$1" in
+  of="$FIXTURE/media/SA02M-STATUS.TXT")
+    if [ "$FAULT" = fast-startup ]; then
+        rm "$FIXTURE/proc/2/cmdline"
+    fi
+    exec /usr/bin/dd "$@";;
+  conv=fsync)
+    if [ "$FAULT" = deny-status ]; then exit 1; fi
+    exec /usr/bin/dd "$@";;
   if="$FIXTURE/media/sdcard.img")
     if [ "$FAULT" = append ]; then printf append >> "$FIXTURE/media/sdcard.img"; fi
     /usr/bin/dd "$@" || exit $?
@@ -194,9 +241,95 @@ esac
             self.assertNotIn('FEL verified complete',result.stdout)
         self.assertEqual(self.target.read_bytes()[len(self.data):],self.tail)
 
+    def status(self):
+        return (self.media/'SA02M-STATUS.TXT').read_text()
+
+    def test_stage_log_and_remount_before_reboot(self):
+        self.run_receiver()
+        labels = [line.split(':')[0] for line in self.status().splitlines()[1:]]
+        self.assertEqual(labels,['START','RELEASE','CHECK','WRITE','READBACK',
+                                 'PARTITIONS','VERIFIED','REBOOT'])
+        self.assertIn('VERIFIED: %d %s' % (len(self.data),digest(self.data)),self.status())
+        self.assertIn(' /mnt ro ',self.table.read_text())
+
+    def test_old_status_is_preserved_across_preflight_attempts(self):
+        self.fields[2] = digest(b'bad')
+        self.run_receiver(reason='source checksum mismatch')
+        prior = self.status()
+        self.assertIn('STOP: source checksum mismatch',prior)
+        self.assertNotIn('WRITE:',prior)
+        self.fields[2] = digest(self.data)
+        self.run_receiver()
+        self.assertTrue(self.status().startswith(prior))
+        self.assertEqual(self.status().count('START:'),2)
+
+    def test_missing_emmc_is_not_written_or_mistaken_for_readback(self):
+        (self.sys/'size').unlink()
+        before = self.target.read_bytes()
+        self.run_receiver(reason='eMMC detection timeout')
+        self.assertIn('STOP: eMMC detection timeout',self.status())
+        self.assertEqual(self.target.read_bytes(),before)
+
+    def test_delayed_emmc(self):
+        (self.sys/'size').rename(self.sys/'size.delayed')
+        self.run_receiver('emmc-delayed')
+        self.assertEqual(self.target.read_bytes(), self.data+self.tail)
+
+    def test_unrelated_status_file_never_overwritten(self):
+        p = self.media/'SA02M-STATUS.TXT'
+        p.write_bytes(b'do not overwrite')
+        before = self.target.read_bytes()
+        self.run_receiver(reason='unexpected or oversized status file')
+        self.assertEqual(p.read_bytes(),b'do not overwrite')
+        self.assertEqual(self.target.read_bytes(),before)
+
+    def test_unwritable_log_fails_before_writing_emmc(self):
+        before = self.target.read_bytes()
+        self.run_receiver('deny-status','cannot persist USB status')
+        self.assertEqual(self.target.read_bytes(),before)
+
+    def test_readonly_usb_rejected(self):
+        self.table.write_text(self.table.read_text().replace(' /mnt rw ',' /mnt ro '))
+        before = self.target.read_bytes()
+        self.run_receiver(reason='unexpected recovery root')
+        self.assertEqual(self.target.read_bytes(),before)
+        self.assertFalse((self.media/'SA02M-STATUS.TXT').exists())
+
+    def test_delayed_ums_release(self):
+        (self.root/'gadget').mkdir()
+        self.run_receiver('transient-ums')
+        self.assertTrue((self.root/'attempted').exists())
+        self.assertTrue((self.root/'removed').exists())
+
+    def test_remount_errors_do_not_trigger_reboot(self):
+        self.run_receiver('deny-remount','cannot remount USB read-only')
+        self.assertIn('FAILED: cannot remount USB read-only',self.status())
+        self.assertTrue((self.root/'lock').is_dir())
+
+    def test_lying_remount_does_not_trigger_reboot(self):
+        self.run_receiver('fake-remount','cannot confirm read-only USB')
+        self.assertIn('FAILED: cannot confirm read-only USB',self.status())
+
+    def test_failed_readback_has_no_success_record(self):
+        self.run_receiver('corrupt','readback checksum mismatch')
+        self.assertIn('FAILED: eMMC readback checksum mismatch',self.status())
+        self.assertNotIn('VERIFIED:',self.status())
+
     def test_exact_write_with_append_after_hash(self):
         self.run_receiver('append')
         self.assertEqual(self.target.read_bytes(),self.data+self.tail)
+
+    def test_short_startup_finishes_during_first_log_fsync(self):
+        (self.init/'rcS').touch()
+        self.task(2, b'/bin/sh\0/etc/init.d/rcS\0')
+        self.run_receiver('fast-startup')
+        self.assertFalse((self.proc/'2/cmdline').exists())
+        self.assertEqual(self.target.read_bytes(), self.data+self.tail)
+
+    def test_transient_remount_retries_once_after_pause(self):
+        self.run_receiver('transient-remount')
+        self.assertEqual((self.root/'remounts').read_text().splitlines(),['attempt'] * 2)
+        self.assertIn(' /mnt ro ',self.table.read_text())
 
     def test_presupplied_usb_waits_for_late_export(self):
         (self.init/'rcS').touch()
