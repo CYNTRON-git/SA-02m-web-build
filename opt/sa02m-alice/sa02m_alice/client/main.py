@@ -153,6 +153,11 @@ def _write_status(state: str, *, profile: str = C.PROFILE_YANDEX, **kw: Any) -> 
         log.debug("status write failed: %s", exc)
 
 
+def _suppress_retained(cloud: bool, retained: bool, in_grace: bool) -> bool:
+    # A retained value arriving after subscribe grace is still a cache fill.
+    return retained and (cloud or in_grace)
+
+
 def _emit_known_snapshot(
     sender: Optional[StateSender], registry: DeviceRegistry
 ) -> None:
@@ -597,7 +602,7 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
         profile=profile,
         on_unlink=None if cloud else on_unlink,
     )
-    sender = StateSender(emit_state)
+    sender = StateSender(emit_state, cloud=cloud)
     if not cloud:
         handlers._after_list = lambda: _emit_known_snapshot(sender, registry)
 
@@ -616,7 +621,7 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
         # windows feed it: the global one right after connect, and a per-topic
         # grace for the topics a reload just added. Left-to-right short-circuit
         # keeps the grace lock off the live (non-retained) path entirely.
-        suppress = retained and (ignore_retained["active"] or grace.suppress(topic))
+        suppress = _suppress_retained(cloud, retained, retained and (ignore_retained["active"] or grace.suppress(topic)))
         if registry.note_mqtt(topic, payload, retained=suppress):
             blocks = registry.state_blocks_for_topic(topic)
             if blocks and sender:
@@ -720,11 +725,16 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
             # that this pass ran and whether it ran inside a live session, so
             # a broker that dropped the socket before its first CONNACK gets
             # the whole set again on that CONNACK (mqtt_link module doc).
+            # A real sensor publication can arrive inside retained settle.
+            # Start only the cloud sender early, where retained is always filtered.
+            if cloud:
+                sender.start()
             mqtt.subscribe_all()
             # Allow retained storm to pass, then accept live updates
             time.sleep(1.0)
             ignore_retained["active"] = False
-            sender.start()
+            if not cloud:
+                sender.start()
             # A new session heard none of the last one's down-edges — and
             # the retained burst above ran the per-message sweep while the
             # sender was still stopped, marking stubs announced that never

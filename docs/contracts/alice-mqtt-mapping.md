@@ -132,6 +132,14 @@ Validating tests: `opt/sa02m-alice/tests/test_auto_provision.py`.
 - `dtv-` → one `devices.types.sensor.climate` (temperature, humidity,
   pressure, co2_level, tvoc, motion) using the first control that exists
   on that slave (BME680 then BME280 for T/RH/P, same set as live «ДТВ цех»).
+  Для датчика с привязкой `motion` к `presence` опубликованный
+  `detect_distance` или, при его отсутствии, `moving_distance` даёт
+  облаку `target_distance` в метрах с масштабом 0,01. При нескольких
+  привязках, настройке расстояния вручную или отсутствии значения
+  свойство не добавляется. Существующие id, комнаты и настройки сохраняются.
+  В облачном каталоге `co2_level` из `eco2_bme680` и `eco2_zmod` имеет
+  `estimated: true`. Контакт `door_open` устройства Home Connect получает
+  `appliance_door: true`. Эти признаки не раскрывают адреса MQTT.
 - `spodes-` → the same three electricity phases as `ce02m3-` (scale 0.001,
   names «Меркурий …», ≤25 characters). `load_disconnect` is not a channel
   and is not auto-provisioned.
@@ -998,7 +1006,7 @@ mtime-keyed cache), not per `/meta/*` message. Validating:
 ## Rate limits (`event_rates.json`)
 
 - capabilities (on_off/range/…): 0.75 s, last_value
-- properties.float: 300 s
+- properties.float: 300 s (cloud alert exceptions below)
 - properties.event: 0.01 s + fast batch 0.1 s
 - batch flush: 1.0 s normal / 0.1 s fast
 
@@ -1011,12 +1019,21 @@ limit is a floor between reports of the SAME reading, not a refresh period;
 `query` answers from the MQTT cache and is unrated, so a card is never stale
 on open.
 
+**Сигналы для уведомлений «Дома».** В облачном профиле сохранённые
+публикации MQTT и периодические снимки не считаются новыми измерениями.
+Изменения комнатной температуры, CO₂ и ЛОС объединяются до очередной обычной
+отправки. Расстояние может передаваться вместе с движением. Для контакта,
+присутствия, газа, дыма, пожара и воды до 32 предшествующих переходов в
+текущем пакете сохраняются отдельно, чтобы закрытие до отправки не затёрло
+открытие. При переполнении вытесняется самый старый переход. Ограничения
+профиля Яндекса прежние. Проверка — `tests/test_home_sensor_evidence.py`.
+
 **Capability change-bypass (1.0.6.26).** A live capability report whose
 normalised `state` differs from the value last sent for that key goes out
 even inside the window (a repeat of the same value inside the window stays
 suppressed; the snapshot path still stamps the budget) — otherwise a cadence
 snapshot at T silenced the MQTT echo of a tap landing before T + 0.75 s and
-no `live` frame ever left the board. Properties keep their windows unchanged.
+no `live` frame ever left the board.
 
 **Ceiling, by construction.** A report admitted by the bypass alone is
 scheduled on the **normal 1.0 s flush only** — it never rides the 0.1 s fast
@@ -1060,8 +1077,8 @@ profile so Station graphs get about one point per minute even when the
 broker does not republish a steady reading. In-place document reload with
 added/removed topics also snapshots once. This is a cadence, not a replacement
 for live capability reports (0.75 s). The float `time_rate_s` of 300 s remains
-the floor between *MQTT-driven* reports of the same reading; the history
-snapshot bypasses it. Validating tests (the stub on every snapshot):
+the floor between *MQTT-driven* reports outside the cloud alert exceptions
+above. The history snapshot bypasses it. Validating tests (the stub on every snapshot):
 `opt/sa02m-alice/tests/test_mqtt_reconnect_run.py` `TestUnreachableAcrossSessions`
 (both sessions' connect snapshots through `run()`), `test_state_sender.py`
 `test_emit_cache_snapshot_carries_the_stub_of_every_device_down` (connect +
