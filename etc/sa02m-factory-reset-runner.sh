@@ -1193,12 +1193,13 @@ apply_defaults() {
     done
   fi
 
-  # Optional files that may be absent on device: remove if wipe-allowed and no template
+  # Preserve the serial profile with the hardware variant. Removing one
+  # would invalidate the Ethernet and license checks after a network reset.
+  # Other optional files may be removed when wipe-allowed and untemplated.
   local optional
   for optional in \
     /etc/sa02m_storage.conf \
     /etc/sa02m_status_blocks.conf \
-    /etc/sa02m_serial_profile.conf \
     /etc/sa02m_flasher.conf \
     /etc/sa02m-mqtt-snmp.conf \
     /etc/sa02m-mqtt-opcua.conf

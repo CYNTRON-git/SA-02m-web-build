@@ -1,0 +1,19 @@
+[Unit]
+Description=SA-02m early Ethernet negotiation on the single-port IP101A
+DefaultDependencies=no
+After=sa02m-iface-canonical.service
+Before=network-pre.target networking.service ifup@eth0.service shutdown.target
+Conflicts=shutdown.target
+ConditionFileIsExecutable=/usr/local/sbin/sa02m-eth-early.sh
+ConditionPathExists=/etc/network/interfaces.d/eth0.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# A partial installation or the previous updater may lack the MAC handoff.
+ExecCondition=/usr/bin/grep -q ^sa02m_publish_boot_mac /usr/local/sbin/sa02m-pre-start.sh
+ExecStart=-/usr/bin/timeout -k 3 32 /usr/local/sbin/sa02m-eth-early.sh start
+ExecStartPost=-/usr/local/sbin/sa02m-eth-early.sh restore
+TimeoutStartSec=40
+TimeoutStopSec=6
+SyslogIdentifier=sa02m-eth-early

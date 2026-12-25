@@ -53,7 +53,9 @@ collect_paths() {
   for p in /etc/sa02m*.conf /etc/sa02m_*.conf; do
     [ -f "$p" ] || continue
     case "$p" in
-      *.log) continue ;;
+      # These belong to the individual controller. An older backup need not
+      # know this convention, so the restore path protects them independently.
+      */sa02m-mac.conf|*/sa02m_hw_variant.conf|*/sa02m_serial_profile.conf|*.log) continue ;;
     esac
     printf '%s\n' "$p"
   done

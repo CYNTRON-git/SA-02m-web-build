@@ -10,6 +10,8 @@ ETC_DIR="$SCRIPT_DIR/../etc"
 
 log INFO "=== [02] Настройка сети ==="
 
+sa02m_install_network_identity "$SCRIPT_DIR/.." || exit 1
+
 # ── Канонические имена интерфейсов (eth0/eth1) ────────────────────────────
 # Installed BEFORE the detection below: an opt-in live rename must already be
 # reflected in LAN0/LAN1, otherwise those names are stale for the whole run.
@@ -17,6 +19,16 @@ log INFO "=== [02] Настройка сети ==="
 if [ -f "$ETC_DIR/sa02m-iface-canonical.sh" ]; then
     log INFO "Установка sa02m-iface-canonical.sh"
     sa02m_atomic_install -m 755 "$ETC_DIR/sa02m-iface-canonical.sh" /usr/local/sbin/sa02m-iface-canonical.sh
+fi
+
+# The canonical unit pulls this static oneshot in on the next boot. Install
+# the executable before its unit and never start it during a live refresh.
+if [ -f "$ETC_DIR/../usr/local/sbin/sa02m-eth-early.sh" ] && [ -f "$ETC_DIR/systemd/sa02m-eth-early.service" ]; then
+    log INFO "Установка sa02m-eth-early для следующей загрузки"
+    sa02m_atomic_install -m 755 "$ETC_DIR/../usr/local/sbin/sa02m-eth-early.sh" \
+        /usr/local/sbin/sa02m-eth-early.sh &&
+    sa02m_atomic_install -m 644 "$ETC_DIR/systemd/sa02m-eth-early.service" \
+        /etc/systemd/system/sa02m-eth-early.service
 fi
 
 if [ -f "$ETC_DIR/systemd/sa02m-iface-canonical.service" ]; then

@@ -42,6 +42,8 @@ etc/sa02m-status-blocks-guard.sh
 etc/sa02m-prepare-working-board.sh
 etc/sa02m-failure-monitor.sh
 etc/sa02m-web-backup.sh
+etc/sa02m-restore-backup.sh
+etc/sa02m-factory-reset-runner.sh
 # Install profile reader (→ /usr/local/lib; the runner filters OTA by it)
 etc/sa02m-install-profile-lib.sh
 # Static-IP watchdog (→ /usr/local/bin, the one exact path admitted there).

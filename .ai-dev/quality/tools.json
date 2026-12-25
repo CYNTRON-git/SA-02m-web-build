@@ -84,7 +84,7 @@
       "config": null,
       "run": "python3 -B scripts/dev/test-sealed-fel.py",
       "beat": "build",
-      "covers": ["tools/imaging/autorun-sealed.sh", "scripts/dev/test-sealed-fel.py"],
+      "covers": ["tools/imaging/autorun-sealed.sh", "tools/imaging/assemble-sealed-fel.py", "tools/imaging/assemble-full-1eth.py", "tools/imaging/sa02m-1eth-1.0.8.13-boot.json", "scripts/dev/test-sealed-fel.py"],
       "init": "Linux Bash, Python 3 and GNU coreutils, with ordinary file-backed targets."
     },
     {
@@ -1006,6 +1006,15 @@
       "beat": "build",
       "covers": ["scripts/02-network.sh", "scripts/lib.sh", "scripts/dev/test-iface-gw-repair.sh"],
       "init": "bash (stdlib only, no deps) — run on demand: bash scripts/dev/test-iface-gw-repair.sh"
+    },
+    {
+      "id": "early-ethernet-1eth",
+      "checks": "Exercise boot-only IP101A negotiation, handoff, link and ownership guards, restoration and service ordering in a local device model.",
+      "config": null,
+      "run": "python3 scripts/dev/test-eth-early.py",
+      "beat": "build",
+      "covers": ["usr/local/sbin/sa02m-eth-early.sh", "etc/sa02m-pre-start.sh", "etc/systemd/sa02m-iface-canonical.service", "etc/systemd/sa02m-eth-early.service", "scripts/dev/test-eth-early.py"],
+      "init": "Python 3 and Bash, no device or network"
     },
     {
       "id": "iface-dns-ensure",

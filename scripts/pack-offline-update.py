@@ -879,6 +879,12 @@ def main() -> int:
             deploy=deploy,
             min_updater=min_updater,
         )
+        # The installed 1.0.8.13 runner invokes the freshly deployed
+        # validator's migration command before restarting any runtime.
+        if version == "1.0.8.14":
+            sys.path.insert(0, str(ROOT / "opt/sa02m-update"))
+            from lib.validate_package import mac_pin_descriptor
+            manifest["migrations"] = [mac_pin_descriptor(manifest, overlay)]
         sig = sign_manifest(manifest, key_path, openssl)
 
         out_dir = args.out_dir if args.out_dir.is_absolute() else ROOT / args.out_dir
