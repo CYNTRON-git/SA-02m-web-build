@@ -19,6 +19,16 @@ if [ -f "$ETC_DIR/sa02m-iface-canonical.sh" ]; then
     sa02m_atomic_install -m 755 "$ETC_DIR/sa02m-iface-canonical.sh" /usr/local/sbin/sa02m-iface-canonical.sh
 fi
 
+# The canonical unit pulls this static oneshot in on the next boot. Install
+# the executable before its unit and never start it during a live refresh.
+if [ -f "$ETC_DIR/../usr/local/sbin/sa02m-eth-early.sh" ] && [ -f "$ETC_DIR/systemd/sa02m-eth-early.service" ]; then
+    log INFO "Установка sa02m-eth-early для следующей загрузки"
+    sa02m_atomic_install -m 755 "$ETC_DIR/../usr/local/sbin/sa02m-eth-early.sh" \
+        /usr/local/sbin/sa02m-eth-early.sh &&
+    sa02m_atomic_install -m 644 "$ETC_DIR/systemd/sa02m-eth-early.service" \
+        /etc/systemd/system/sa02m-eth-early.service
+fi
+
 if [ -f "$ETC_DIR/systemd/sa02m-iface-canonical.service" ]; then
     log INFO "Установка sa02m-iface-canonical.service"
     sa02m_atomic_install -m 644 "$ETC_DIR/systemd/sa02m-iface-canonical.service" \

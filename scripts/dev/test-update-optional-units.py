@@ -118,6 +118,14 @@ install() {
             result = subprocess.run(['bash', str(target)], env=self.env, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, name+'\n'+result.stdout+result.stderr)
 
+    def offline_selection(self, inventory_paths):
+        spec = importlib.util.spec_from_file_location('offline_optional_unit_pack', ROOT/'scripts/pack-offline-update.py')
+        pack = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pack)
+        inventory = subprocess.CompletedProcess([], 0, ('\0'.join(inventory_paths)+'\0').encode())
+        with patch.object(pack, 'run', return_value=inventory):
+            return pack, pack.list_allowlisted_files(pack.load_allowlist_patterns())
+
     def test_real_online_and_offline_manifests_exclude_only_optional_units(self):
         online = self.manifest()
         destinations = {item['src']: item['dst'] for item in online['deploy']}
@@ -130,13 +138,35 @@ install() {
         for name in ('enable', 'restart', 'restart_if_active', 'stop_before_apply'):
             self.assertFalse({u.removesuffix('.service') for u in UNITS}
                              & {u.removesuffix('.service') for u in services[name]})
-        spec = importlib.util.spec_from_file_location('offline_optional_unit_pack', ROOT/'scripts/pack-offline-update.py')
-        pack = importlib.util.module_from_spec(spec); spec.loader.exec_module(pack)
-        inventory = subprocess.CompletedProcess([], 0, ('\0'.join((*UNIT_PATHS, *CONTROLS))+'\0').encode())
-        with patch.object(pack, 'run', return_value=inventory):
-            selected = pack.list_allowlisted_files(pack.load_allowlist_patterns())
+        _, selected = self.offline_selection((*UNIT_PATHS, *CONTROLS))
         self.assertTrue(set(CONTROLS) <= set(selected))
         self.assertFalse(set(UNIT_PATHS) & set(selected))
+
+    def test_early_network_delivery_waits_for_boot(self):
+        expected = {
+            'etc/sa02m-pre-start.sh': ('/usr/local/sbin/sa02m-pre-start.sh', '0755'),
+            'usr/local/sbin/sa02m-eth-early.sh': ('/usr/local/sbin/sa02m-eth-early.sh', '0755'),
+            'etc/systemd/sa02m-eth-early.service': ('/etc/systemd/system/sa02m-eth-early.service', '0644'),
+            'etc/systemd/sa02m-iface-canonical.service': ('/etc/systemd/system/sa02m-iface-canonical.service', '0644'),
+        }
+        for rel in expected:
+            target = self.overlay/rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT/rel, target)
+        online = self.manifest()
+        pack, selected = self.offline_selection((*expected, *CONTROLS))
+        offline = pack.build_deploy_list(selected, pack.load_deploy_map())
+        for channel, deploy, services in [('online', online['deploy'], online['services']),
+                                          ('offline', offline, pack.build_services_block())]:
+            with self.subTest(channel=channel):
+                for rel, (dst, mode) in expected.items():
+                    self.assertEqual([item for item in deploy if item['src'] == rel or item['dst'] == dst],
+                                     [dict(src=rel, dst=dst, mode=mode, owner='root:root')])
+                boot = {'sa02m-eth-early', 'sa02m-iface-canonical', 'sa02m-pre-start'}
+                self.assertNotIn('sa02m-eth-early', {unit.removesuffix('.service') for unit in services['enable']})
+                for action in ('restart', 'restart_if_active', 'restart_if_changed', 'stop_before_apply'):
+                    self.assertFalse(boot & {unit.removesuffix('.service') for unit in services.get(action, [])},
+                                     action)
 
     def test_online_then_refresh_preserves_real_policy_decisions(self):
         for policy in ('absent', 'active', 'disabled', 'persistent-mask', 'runtime-mask', 'old-orphan'):

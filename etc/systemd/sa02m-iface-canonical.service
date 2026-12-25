@@ -24,7 +24,7 @@ Wants=systemd-udevd.service systemd-udev-trigger.service
 # sa02m-eth1-coldboot.service tests for eth1.conf — both must see the settled
 # name. Before= is ORDERING ONLY: a failed run never blocks the network.
 Before=network-pre.target networking.service fix-eth.service sa02m-eth1-coldboot.service
-Wants=network-pre.target
+Wants=network-pre.target sa02m-eth-early.service
 # DefaultDependencies=no drops these; re-add them explicitly.
 Conflicts=shutdown.target
 Before=shutdown.target
