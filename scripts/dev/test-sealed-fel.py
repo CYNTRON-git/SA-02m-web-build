@@ -143,6 +143,20 @@ class AssemblerRelease(unittest.TestCase):
         with self.assertRaises(ValueError):
             render(source + source[source.index(b'write_started=1'):], pin, FULL_BYTES)
 
+    def test_single_pass_pins_geometry_without_disk_hash_or_verifier(self):
+        render = self.assembler['render_single_pass_receiver']
+        source = SOURCE.read_bytes()
+        pin = digest(b'full')
+        script = render(source, pin, FULL_BYTES)
+        for check in (b'chunks=1864', b'= 15269888 ]', b'= 7818182656 ]',
+                      b'receipt_pin=' + pin.encode(), b'iflag=fullblock count="$chunks" conv=notrunc,fsync'):
+            self.assertIn(check, script)
+        for extra in (b'digest "$image"', b'if="$target"', b'partprobe', b'READBACK:', b'VERIFIED:'):
+            self.assertNotIn(extra, script)
+        for marker in (b'stage "CHECK:', b'# The stock FEL BusyBox init', b'stage "WRITE:'):
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                render(source.replace(marker, b''), pin, FULL_BYTES)
+
     def test_versioned_boot_reference_and_media_identity(self):
         load = self.assembler['release_media']
         for version, label in [('1.0.8.3', 'SA02M1083'), ('1.0.8.13', 'SA02M10813')]:
@@ -367,7 +381,7 @@ esac
     def status(self):
         return (self.media/'SA02M-STATUS.TXT').read_text()
 
-    def prepare_full_disk(self, size=8 * 1024**2, *, image_size=None):
+    def prepare_full_disk(self, size=8 * 1024**2, *, image_size=None, renderer='render_full_receiver'):
         # Sparse input for the production-size preflight. Only the small model
         # runs the checksum and write phases. A canary guards the next byte.
         if image_size is None:
@@ -384,9 +398,87 @@ esac
         (self.sys/'size').write_text(str(size // 512) + '\n')
         (self.sys/'queue').mkdir()
         (self.sys/'queue/logical_block_size').write_text('512\n')
-        render = runpy.run_path(str(ROOT/'tools/imaging/assemble-sealed-fel.py'))['render_full_receiver']
+        render = runpy.run_path(str(ROOT/'tools/imaging/assemble-sealed-fel.py'))[renderer]
         pin = digest((' '.join(self.fields)+'\n').encode())
         self.program.write_bytes(render(self.program.read_bytes(), pin, size))
+
+    def prepare_single_pass(self, size=8 * 1024**2):
+        self.prepare_full_disk(size, renderer='render_single_pass_receiver')
+        self.stub('dd', """
+case "$1" in
+  of="$FIXTURE/target")
+    test "$(readlink /proc/self/fd/0)" = "$FIXTURE/media/sdcard.img"
+    echo write >> "$FIXTURE/transfers"
+    case "$FAULT" in
+      short) truncate -s 4194816 "$FIXTURE/media/sdcard.img";;
+      io-error) exit 1;;
+    esac;;
+  if=*) exit 2;;
+esac
+exec /usr/bin/dd "$@"
+""")
+        self.stub('sha256sum', """
+case "$(readlink /proc/self/fd/0)" in
+  "$FIXTURE/media/SEALED-FEL"|"$FIXTURE/media/boot.scr") exec /usr/bin/sha256sum "$@";;
+  *) exit 2;;
+esac
+""")
+        self.stub('sync', """
+test "$FAULT" != flush-error
+if [ -f "$FIXTURE/synced" ]; then
+    test "$FAULT" != final-error
+    touch "$FIXTURE/final-sync"
+else
+    touch "$FIXTURE/synced"
+fi
+""")
+
+    def test_single_pass_copies_once_and_requests_normal_reboot(self):
+        self.prepare_single_pass()
+        (self.root/'gadget').mkdir()
+        self.run_receiver()
+        self.assertTrue((self.root/'removed').exists())
+        self.assertEqual((self.root/'transfers').read_text(), 'write\n')
+        self.assertEqual(self.target.read_bytes(), self.data+self.tail)
+        self.assertEqual([line.split(':')[0] for line in self.status().splitlines()[1:]],
+                         ['START', 'RELEASE', 'WRITE', 'WRITTEN', 'REBOOT'])
+
+    def test_single_pass_short_successful_dd_cannot_reboot(self):
+        self.prepare_single_pass()
+        self.run_receiver('short', 'incomplete image transfer')
+        self.assertTrue((self.root/'lock').is_dir())
+        self.assertIn('FAILED: incomplete image transfer', self.status())
+        self.assertNotIn('WRITTEN:', self.status())
+        self.assertEqual(self.target.read_bytes()[:4194816], self.data[:4194816])
+
+    def test_single_pass_transfer_error_cannot_reboot(self):
+        self.prepare_single_pass()
+        self.run_receiver('io-error', 'write failed')
+        self.assertIn('FAILED: write failed', self.status())
+
+    def test_single_pass_failed_flush_cannot_reboot(self):
+        self.prepare_single_pass()
+        self.run_receiver('flush-error', 'sync failed')
+        self.assertNotIn('WRITTEN:', self.status())
+
+    def test_single_pass_failed_final_flush_cannot_reboot(self):
+        self.prepare_single_pass()
+        self.run_receiver('final-error', 'final sync failed')
+        self.assertIn('FAILED: final sync failed', self.status())
+
+    def test_single_pass_wrong_capacity_cannot_write(self):
+        self.prepare_single_pass()
+        (self.sys/'size').write_text('16383\n')
+        before = self.target.read_bytes()
+        self.run_receiver(reason='eMMC capacity mismatch')
+        self.assertEqual(self.target.read_bytes(), before)
+        self.assertNotIn('WRITE:', self.status())
+
+    def test_single_pass_export_busy_cannot_write(self):
+        self.prepare_single_pass()
+        (self.root/'gadget').mkdir()
+        self.run_receiver('busy', 'USB mass storage is still exporting eMMC')
+        self.assertFalse((self.root/'transfers').exists())
 
     def test_full_production_geometry_reaches_boot_check_without_writing(self):
         self.prepare_full_disk(FULL_BYTES)

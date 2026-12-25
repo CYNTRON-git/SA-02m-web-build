@@ -228,7 +228,7 @@ def build(source, out):
         raw = digest(img)
         receipt = (" ".join(("SA02M-SEALED-FEL-1", str(SIZE), raw, BOOT_SHA,
                              EPOCH_SHA, SELECTOR_SHA)) + "\n").encode()
-        receiver = FEL["render_full_receiver"]((HERE/"autorun-sealed.sh").read_bytes(), sha(receipt), SIZE)
+        receiver = FEL["render_single_pass_receiver"]((HERE/"autorun-sealed.sh").read_bytes(), sha(receipt), SIZE)
         (usb/"boot.scr").write_bytes(boot)
         (usb/"SEALED-FEL").write_bytes(receipt)
         (usb/"autorun.sh").write_bytes(receiver)
@@ -241,7 +241,8 @@ def build(source, out):
                         parent_xz_sha256=SOURCE_XZ, parent_raw_sha256=SOURCE_RAW, files=hashes,
                         p2_lba=P2, p2_sectors=P2_LENGTH, ext4_bytes=BLOCKS*4096, sector_size=SECTOR,
                         unallocated_tail_bytes=SIZE-(P2+P2_LENGTH)*SECTOR, installed=installed,
-                        automatic_expansion=False, compression="none", physical_install=False)
+                        automatic_expansion=False, compression="none", physical_install=False,
+                        fel_mode="single-pass", fel_source_hash=False, fel_readback=False)
         (dest/"manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True)+"\n")
         require(not out.exists() and not out.is_symlink(), "output appeared during assembly")
         dest.rename(out)

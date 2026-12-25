@@ -68,6 +68,55 @@ whole_number "$sectors" && [ "$((bytes % 512))" -eq 0 ] && [ "$((bytes / 512))" 
     return script.encode("ascii")
 
 
+def render_single_pass_receiver(template: bytes, receipt_sha: str, size: int) -> bytes:
+    """Keep the full-disk admission and shutdown paths, replace the transfer only."""
+    script = render_full_receiver(template, receipt_sha, size).decode("ascii")
+
+    def section(first, last, replacement):
+        nonlocal script
+        if script.count(first) != 1 or script.count(last) != 1:
+            raise ValueError("Unexpected single-pass FEL receiver template")
+        start = script.index(first)
+        stop = script.index(last, start + len(first))
+        script = script[:start] + replacement + script[stop:]
+
+    section('stage "CHECK:', 'stage "WRITE:', '')
+    section('write_started=1', '# The stock FEL BusyBox init', '''# dd may return success on early EOF. Share its input offset with the shell
+# and compare it as a decimal string, even on the 32-bit recovery system.
+input_position() {
+    awk '$1=="pos:" {print $2}' "/proc/$$/fdinfo/3"
+}
+write_image() {
+    [ "$(input_position)" = 0 ] || die 'cannot track image position'
+    write_started=1
+    dd of="$target" bs=4M iflag=fullblock count="$chunks" conv=notrunc,fsync <&3 || die 'write failed'
+    [ "$(input_position)" = "$bytes" ] || die 'incomplete image transfer'
+}
+write_image 3<"$image" || die 'cannot open image'
+sync || die 'sync failed'
+stage "WRITTEN: $bytes bytes synced"
+''')
+    # No partition tools or verifier mount point are needed for this mode.
+    section('    [ -z "$mounted" ]', '    [ "$write_started" = 1 ] || rmdir', '')
+    section('mkdir "$lock/view"', "trap 'cleanup'", '')
+    changes = (
+        ('mounted=\n', ''),
+        ('rmdir "$lock/view" "$lock"', 'rmdir "$lock"'),
+        ('mkdir mount partprobe readlink', 'mkdir readlink'),
+        ('sync umount wc', 'sync wc'),
+        ('A failed eMMC read must fail the hash pipeline.', 'Propagate USB status pipeline errors.'),
+        ('direct readback and FAT/ext4 checks', 'shutdown after the write'),
+        ('verified bytes to $target', 'bytes to $target in one pass'),
+        ('FEL verified complete eMMC range, FAT boot script and sealed ext4.', 'FEL write complete.'),
+        ('verified image but reboot request failed', 'image written but reboot request failed'),
+    )
+    for old, new in changes:
+        if script.count(old) != 1:
+            raise ValueError("Unexpected single-pass FEL receiver template")
+        script = script.replace(old, new)
+    return script.encode("ascii")
+
+
 def validate_boot(path):
     data = path.read_bytes()
     magic, header_crc, _, length, _, _, data_crc = struct.unpack(">7I", data[:28])
