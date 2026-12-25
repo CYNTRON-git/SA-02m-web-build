@@ -35,6 +35,39 @@ def render_receiver(template, receipt_sha):
     return template.replace(slot, b"\nreceipt_pin=" + receipt_sha.encode("ascii") + b"\n")
 
 
+def render_full_receiver(template: bytes, receipt_sha: str, size: int) -> bytes:
+    """Pin the whole eMMC geometry and use block counts on 32-bit FEL."""
+    block = 4 * MIB
+    if type(size) is not int or not 0 < size < 10**12 or size % block:
+        raise ValueError("Full FEL size must fit the receipt and be a positive multiple of 4 MiB")
+    script = render_receiver(template, receipt_sha).decode("ascii")
+    # A changed template must never silently fall back to a partial disk write.
+    geometry = f"""[ "$bytes" = {size} ] || die 'full image size mismatch'
+chunks={size // block}
+check_geometry() {{
+    [ "$(cat "$sys/size")" = {size // 512} ] || die 'eMMC capacity mismatch'
+    [ "$(cat "$sys/queue/logical_block_size")" = 512 ] || die 'eMMC logical sector mismatch'
+}}
+check_geometry"""
+    changes = (
+        ("""sectors=$(cat "$sys/size") || die 'eMMC capacity unavailable'
+whole_number "$sectors" && [ "$((bytes % 512))" -eq 0 ] && [ "$((bytes / 512))" -le "$sectors" ] || die 'image does not fit eMMC'""",
+         geometry),
+        ("""[ "$(cat "$sys/size")" = "$sectors" ] || die 'eMMC capacity changed'""", "check_geometry"),
+        ("write_started=1", "check_geometry\nwrite_started=1"),
+        ('bs=4M iflag=count_bytes count="$bytes"', 'bs=4M iflag=fullblock count="$chunks"'),
+        ("# Direct I/O bypasses the Linux block cache. count_bytes includes the\n"
+         "# final partial 4 MiB block without hashing the unused eMMC tail.",
+         "# Direct I/O bypasses the Linux block cache for the entire eMMC user area."),
+        ('bs=4M iflag=direct,count_bytes count="$bytes"', 'bs=4M iflag=direct,fullblock count="$chunks"'),
+    )
+    for old, new in changes:
+        if script.count(old) != 1:
+            raise ValueError("Unexpected full FEL receiver template")
+        script = script.replace(old, new)
+    return script.encode("ascii")
+
+
 def validate_boot(path):
     data = path.read_bytes()
     magic, header_crc, _, length, _, _, data_crc = struct.unpack(">7I", data[:28])

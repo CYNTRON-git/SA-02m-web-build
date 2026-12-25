@@ -6,6 +6,7 @@ import json
 import runpy
 import os
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -13,10 +14,91 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'tools/imaging/autorun-sealed.sh'
+FULL_BYTES = 7_818_182_656
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+class FullGolden(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = runpy.run_path(str(ROOT/'tools/imaging/assemble-full-1eth.py'))
+
+    def test_geometry_matches_expanded_1eth_and_all_sectors_are_written(self):
+        m = self.mod
+        self.assertEqual(m['OFFSET'], 65*1024**2)
+        self.assertEqual(m['SIZE'], FULL_BYTES)
+        self.assertEqual(m['SIZE']//512, 15269888)
+        self.assertEqual(m['P2_LENGTH']*512, 7748977152)
+        self.assertEqual(m['BLOCKS']*4096, 7748976640)
+        self.assertEqual(m['SIZE']-m['P2_LENGTH']*512-m['OFFSET'], 2047*512)
+
+    def test_preserves_prefix_except_p2_sector_count(self):
+        m = self.mod
+        original = bytearray(m['OFFSET'])
+        original[510:512] = b'\x55\xaa'
+        original[8196:8204] = b'eGON.BT0'
+        original[446] = 128
+        original[450] = 12
+        original[466] = 131
+        original[440:444] = b'abcd'
+        original[1024*1024+1] = 87
+        struct.pack_into('<II', original, 454, 2048, 131072)
+        struct.pack_into('<II', original, 470, 133120, 7482841)
+        result = m['full_prefix'](original)
+        self.assertEqual(struct.unpack_from('<II', result, 470), (133120, 15134721))
+        struct.pack_into('<I', result, 474, 7482841)
+        self.assertEqual(result, original)
+        for index in (510, 8196, 446, 450, 454, 462, 466, 470, 474, 478):
+            with self.subTest(byte=index), self.assertRaises(ValueError):
+                original[index] ^= 1
+                try:
+                    m['full_prefix'](original)
+                finally:
+                    original[index] ^= 1
+
+    def test_never_overwrite_output_or_accept_foreign_source(self):
+        m = self.mod
+        with tempfile.TemporaryDirectory() as root:
+            archive = Path(root)/'unrelated.xz'
+            archive.write_bytes(b'foreign')
+            occupied = Path(root)/'old'
+            occupied.mkdir()
+            (occupied/'unique').write_bytes(b'keep')
+            with self.assertRaisesRegex(ValueError, 'output path'):
+                m['build'](archive, occupied)
+            self.assertEqual((occupied/'unique').read_bytes(), b'keep')
+            for source in (archive, Path(root)/'alias'):
+                if source != archive:
+                    source.symlink_to(archive)
+                with self.assertRaisesRegex(ValueError, 'wrong source'):
+                    m['extract'](source, Path(root)/'p2')
+                self.assertFalse((Path(root)/'p2').exists())
+
+    def test_no_live_grow_link_or_faked_completion(self):
+        m = self.mod
+        check = m['check_system']
+        unit = m['UNITS']
+        wants = m['WANTS']
+        services = {n+'.service' for n in ('net-watchdog', 'sa02m-userspace-watchdog',
+                    'sa02m-failure-monitor', 'regen-ssh-host-keys', 'sa02m-iface-canonical')}
+        def listing(_, name):
+            return {unit: {'multi-user.target.wants'}, wants: services,
+                    unit+'multi-user.target.wants': services, '/var/lib': {'sa02m-rootfs-expand.done'}}[name]
+        def readfs(_, cmd):
+            if 'armbian-resize' in cmd:
+                return b'Fast link dest: "/dev/null"'
+            if cmd == 'stat '+m['DISABLE']:
+                return b'Type: regular'
+            self.fail('unexpected read: '+cmd)
+        with patch.dict(check.__globals__, listing=listing, readfs=readfs):
+            with self.assertRaisesRegex(ValueError, 'old resize state'):
+                check('stub')
+            services.add(m['GROW'])
+            with self.assertRaisesRegex(ValueError, 'resize still scheduled'):
+                check('stub')
 
 
 class AssemblerRelease(unittest.TestCase):
@@ -32,6 +114,34 @@ class AssemblerRelease(unittest.TestCase):
         for template, value in ((source+source, pin), (b'', pin), (source, pin+'\n'), (source, 'x'*64)):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 render(template, value)
+
+    def test_full_receiver_uses_exact_whole_disk_block_counts(self):
+        render = self.assembler['render_full_receiver']
+        source = SOURCE.read_bytes()
+        pin = digest(b'full')
+        script = render(source, pin, FULL_BYTES)
+        self.assertIn(b'receipt_pin=' + pin.encode() + b'\n', script)
+        self.assertIn(b'chunks=1864\n', script)
+        self.assertIn(b'bs=4M iflag=fullblock count="$chunks" conv=notrunc,fsync', script)
+        self.assertIn(b'bs=4M iflag=direct,fullblock count="$chunks"', script)
+        self.assertNotIn(b'count_bytes', script)
+        self.assertIn(b'iflag=direct,count_bytes', self.assembler['render_receiver'](source, pin))
+
+    def test_full_receiver_rejects_invalid_size_pin_and_changed_template(self):
+        render = self.assembler['render_full_receiver']
+        source = SOURCE.read_bytes()
+        pin = digest(b'full')
+        for size in (0, -4194304, FULL_BYTES + 512, float(FULL_BYTES), 2**40, True, None):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                render(source, pin, size)
+        with self.assertRaises(ValueError):
+            render(source, pin + '\n', FULL_BYTES)
+        for anchor in (b'write_started=1', b'iflag=direct,count_bytes', b'iflag=count_bytes', b'-le "$sectors"'):
+            with self.subTest(anchor=anchor), self.assertRaises(ValueError):
+                render(source.replace(anchor, b''), pin, FULL_BYTES)
+        # Duplicate the write section without duplicating the original pin.
+        with self.assertRaises(ValueError):
+            render(source + source[source.index(b'write_started=1'):], pin, FULL_BYTES)
 
     def test_versioned_boot_reference_and_media_identity(self):
         load = self.assembler['release_media']
@@ -256,6 +366,91 @@ esac
 
     def status(self):
         return (self.media/'SA02M-STATUS.TXT').read_text()
+
+    def prepare_full_disk(self, size=8 * 1024**2, *, image_size=None):
+        # Sparse input for the production-size preflight. Only the small model
+        # runs the checksum and write phases. A canary guards the next byte.
+        if image_size is None:
+            image_size = size
+        if image_size == FULL_BYTES:
+            with self.image.open('wb') as image:
+                image.truncate(image_size)
+        else:
+            self.data = b'A' * (image_size // 2) + b'B' * (image_size // 2)
+            self.target.write_bytes(b'.' * image_size + self.tail)
+            self.image.write_bytes(self.data)
+            self.fields[2] = digest(self.data)
+        self.fields[1] = str(image_size)
+        (self.sys/'size').write_text(str(size // 512) + '\n')
+        (self.sys/'queue').mkdir()
+        (self.sys/'queue/logical_block_size').write_text('512\n')
+        render = runpy.run_path(str(ROOT/'tools/imaging/assemble-sealed-fel.py'))['render_full_receiver']
+        pin = digest((' '.join(self.fields)+'\n').encode())
+        self.program.write_bytes(render(self.program.read_bytes(), pin, size))
+
+    def test_full_production_geometry_reaches_boot_check_without_writing(self):
+        self.prepare_full_disk(FULL_BYTES)
+        self.assertEqual((self.sys/'size').read_text(), '15269888\n')
+        before = self.target.read_bytes()
+        (self.media/'boot.scr').write_bytes(b'wrong')
+        self.run_receiver(reason='source boot script mismatch')
+        self.assertEqual(self.target.read_bytes(), before)
+        self.assertNotIn('WRITE:', self.status())
+
+    def test_full_write_and_readback_end_exactly_at_disk_boundary(self):
+        self.prepare_full_disk()
+        self.run_receiver('append')
+        self.assertEqual(self.target.read_bytes(), self.data + self.tail)
+        self.assertIn('VERIFIED: %d %s' % (len(self.data), digest(self.data)), self.status())
+        self.assertIn('REBOOT: requesting normal shutdown through FEL init', self.status())
+        self.assertFalse((self.root/'unexpected-remount').exists())
+
+    def test_full_receiver_rejects_both_smaller_and_larger_targets(self):
+        self.prepare_full_disk()
+        before = self.target.read_bytes()
+        for delta in (-1, 1):
+            with self.subTest(delta=delta):
+                (self.sys/'size').write_text(str(len(self.data) // 512 + delta) + '\n')
+                self.run_receiver(reason='eMMC capacity mismatch')
+                self.assertNotIn('WRITE:', self.status())
+                self.assertEqual(self.target.read_bytes(), before)
+
+    def test_full_receipt_size_must_match_rendered_size(self):
+        self.prepare_full_disk(image_size=4 * 1024**2)
+        before = self.target.read_bytes()
+        self.run_receiver(reason='full image size mismatch')
+        self.assertEqual(self.target.read_bytes(), before)
+
+    def test_full_sector_size_must_be_present_and_512(self):
+        self.prepare_full_disk()
+        before = self.target.read_bytes()
+        sector = self.sys/'queue/logical_block_size'
+        sector.write_text('4096\n')
+        self.run_receiver(reason='eMMC logical sector mismatch')
+        sector.unlink()
+        self.run_receiver(reason='eMMC logical sector mismatch')
+        self.assertNotIn('WRITE:', self.status())
+        self.assertEqual(self.target.read_bytes(), before)
+
+    def test_full_geometry_is_rechecked_after_source_hash(self):
+        self.prepare_full_disk()
+        before = self.target.read_bytes()
+        self.stub('sha256sum', """
+if [ "$(readlink /proc/self/fd/0)" = "$FIXTURE/media/sdcard.img" ]; then
+    echo 4096 > "$FIXTURE/sys/queue/logical_block_size"
+fi
+exec /usr/bin/sha256sum "$@"
+""")
+        self.run_receiver(reason='eMMC logical sector mismatch')
+        self.assertIn('CHECK:', self.status())
+        self.assertNotIn('WRITE:', self.status())
+        self.assertEqual(self.target.read_bytes(), before)
+
+    def test_full_readback_failure_prevents_reboot(self):
+        self.prepare_full_disk()
+        self.run_receiver('corrupt', 'readback checksum mismatch')
+        self.assertIn('FAILED: eMMC readback checksum mismatch', self.status())
+        self.assertNotIn('VERIFIED:', self.status())
 
     def test_stage_log_and_normal_reboot_after_sync(self):
         self.run_receiver()
