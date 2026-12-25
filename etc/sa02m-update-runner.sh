@@ -772,6 +772,7 @@ def map_dst(rel: str):
             # Keep .sh for scripts that install with extension
             if name in (
                 "sa02m-web-reboot.sh", "sa02m-web-restart-services.sh",
+                "sa02m-pre-start.sh",
                 "sa02m-web-service-ctl.sh", "sa02m-web-root-cmd.sh",
                 "sa02m-rs485-stats.sh", "sa02m-kernel-select.sh",
                 "sa02m-cpu-profile.sh", "sa02m-web-backup.sh",

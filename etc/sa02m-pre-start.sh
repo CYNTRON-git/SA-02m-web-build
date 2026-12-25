@@ -224,6 +224,7 @@ sa02m_mac_apply() {
     logp "MAC: SID недоступен и override не задан — адреса не трогаем"
     return 1
   fi
+  SA02M_BOOT_MAC=$eth0_mac
   eth1_mac=${SA02M_MAC_ETH1:-$(sa02m_mac_next "$eth0_mac")}
   for iface in eth0 eth1; do
     [ -e "/sys/class/net/$iface/address" ] || continue
@@ -252,7 +253,23 @@ sa02m_mac_apply() {
   done
 }
 
+# Hand off a confirmed address without holding up the RTC or the panel.
+# A successful shell return alone does not prove that a rename or MAC write stuck.
+SA02M_BOOT_MAC=
 sa02m_mac_apply || true
+sa02m_publish_boot_mac() (
+  local net=/sys/class/net/eth0 ready=/run/sa02m-eth0-mac-ready index tmp
+  [[ "$SA02M_BOOT_MAC" =~ ^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$ ]] || return 0
+  [[ -x /usr/local/sbin/sa02m-eth-early.sh && ! -e "$ready" ]] || return 0
+  index=$(cat "$net/ifindex") || return 0
+  [[ "$index" =~ ^[1-9][0-9]*$ && "$(cat "$net/address")" == "${SA02M_BOOT_MAC,,}" ]] || return 0
+  umask 077
+  tmp=$(mktemp "$ready.XXXXXX") || return 0
+  if ! printf '%s %s\n' "$index" "${SA02M_BOOT_MAC,,}" > "$tmp" || ! mv -T "$tmp" "$ready"; then
+    rm -f "$tmp"
+  fi
+)
+sa02m_publish_boot_mac || true
 
 # ── RTC: DS3231 на i2c-1 ───────────────────────────────────────────────────
 HCTOSYS_DEVICE=rtc0
