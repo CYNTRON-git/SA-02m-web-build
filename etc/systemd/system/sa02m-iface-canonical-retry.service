@@ -24,7 +24,8 @@ Type=oneshot
 # NO RemainAfterExit: the unit returns to inactive after each run so the next
 # udev event can start it again (restartable per event).
 ExecStart=/usr/local/sbin/sa02m-iface-canonical.sh
-TimeoutStartSec=30
+ExecStartPost=/usr/bin/python3 -I -B /usr/local/sbin/sa02m-net-identity.py late
+TimeoutStartSec=35
 StandardOutput=journal
 StandardError=journal
 # Same identifier as the boot unit — one journal stream tells the whole

@@ -11,6 +11,154 @@ logp() {
   logger -t sa02m-pre-start -- "$*" 2>/dev/null || true
 }
 
+# The canonical service invokes these modes only after the rename pass. GPIO,
+# RTC and reboot logging belong only to the normal pre-start invocation.
+if [[ ${1:-} == --mac-only || ${1:-} == --late-mac ]]; then
+SA02M_MAC_MODE=$1
+SA02M_SID_NVMEM=/sys/bus/nvmem/devices/sunxi-sid0/nvmem
+
+sa02m_mac_from_sid() {
+  local sid_hex b2 b3 b4 b5
+  [ -r "$SA02M_SID_NVMEM" ] || return 1
+  sid_hex=$(od -An -tx1 -N16 "$SA02M_SID_NVMEM" 2>/dev/null | tr -d ' \n')
+  [[ "$sid_hex" =~ ^[0-9a-f]{32}$ ]] || return 1
+  b2=${sid_hex:24:2}; b3=${sid_hex:26:2}; b4=${sid_hex:28:2}; b5=${sid_hex:30:2}
+  case "$b2$b3$b4$b5" in 00000000|ffffffff) return 1 ;; esac
+  # Preserve the historical even address for previously unbound boards only.
+  b5=$(printf '%02x' $(( 0x$b5 & 0xfe )))
+  printf '02:53:%s:%s:%s:%s\n' "$b2" "$b3" "$b4" "$b5"
+}
+
+sa02m_mac_valid() {
+  [[ $1 =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ && $1 != 00:00:00:00:00:00 ]] &&
+    (( (16#${1:0:2} & 1) == 0 ))
+}
+
+sa02m_mac_next() {
+  local -a octets
+  local mac=${1,,} i value
+  sa02m_mac_valid "$mac" || return 1
+  IFS=: read -r -a octets <<< "$mac"
+  for ((i=5; i>=0; i--)); do
+    value=$((16#${octets[i]} + 1))
+    printf -v 'octets[i]' '%02x' "$((value & 255))"
+    (( value == 256 )) || break
+  done
+  (( i >= 0 )) || return 1
+  local IFS=:
+  mac=${octets[*]}
+  sa02m_mac_valid "$mac" || return 1
+  printf '%s\n' "$mac"
+}
+
+sa02m_select_mac() {
+  local conf=/etc/sa02m-mac.conf line key value next
+  local seen0="" seen1="" pattern="^[[:blank:]]*SA02M_MAC_ETH([01])[[:blank:]]*=[[:blank:]]*(['\"]?)([0-9a-fA-F:]*)(['\"]?)([[:blank:]]+#.*)?[[:blank:]]*$"
+  SA02M_MAC_ETH0="" SA02M_MAC_ETH1=""
+  if [[ -e $conf || -L $conf ]]; then
+    [[ -f $conf && ! -L $conf && -r $conf ]] || return 1
+    # Bash read normally discards NUL bytes. Reject them and oversized input.
+    if IFS= read -r -d '' -n 4097 line < "$conf"; then return 1; fi
+    while IFS= read -r line || [[ -n $line ]]; do
+      line=${line%$'\r'}
+      [[ $line =~ ^[[:blank:]]*(#.*)?$ ]] && continue
+      [[ $line =~ $pattern && ${BASH_REMATCH[2]} == "${BASH_REMATCH[4]}" ]] || return 1
+      key=${BASH_REMATCH[1]}
+      value=${BASH_REMATCH[3],,}
+      if [[ $key == 0 ]]; then
+        [[ -z $seen0 ]] || return 1
+        seen0=1; SA02M_MAC_ETH0=$value
+      else
+        [[ -z $seen1 ]] || return 1
+        seen1=1; SA02M_MAC_ETH1=$value
+      fi
+    done < "$conf"
+  fi
+  if [[ -z $SA02M_MAC_ETH0 ]]; then
+    [[ -z $SA02M_MAC_ETH1 ]] || return 1
+    SA02M_MAC_ETH0=$(sa02m_mac_from_sid) || return 1
+  fi
+  next=$(sa02m_mac_next "$SA02M_MAC_ETH0") || return 1
+  [[ -z $SA02M_MAC_ETH1 || $SA02M_MAC_ETH1 == "$next" ]] || return 1
+  SA02M_MAC_ETH1=$next
+}
+
+sa02m_mac_apply() {
+  local iface want cur flags was_up failed=0
+  for iface in eth0 eth1; do
+    if [[ $iface == eth0 ]]; then
+      [[ ${1:-} != --late-mac ]] || continue
+      want=$SA02M_MAC_ETH0
+    else
+      [[ -e /sys/class/net/eth1/address ]] || continue
+      want=$SA02M_MAC_ETH1
+    fi
+    cur=$(cat "/sys/class/net/$iface/address" 2>/dev/null) || return 1
+    [[ $cur == "$want" ]] && continue
+    if ! IFS= read -r flags 2>/dev/null < "/sys/class/net/$iface/flags" \
+      || [[ ! "$flags" =~ ^0x[0-9a-fA-F]{1,8}$ ]]; then
+      logp "MAC: не удалось определить административное состояние $iface, адрес сохраняется"
+      return 1
+    fi
+    was_up=$((flags & 1))
+    if (( was_up )) && ! ip link set dev "$iface" down 2>/dev/null; then
+      logp "MAC: не удалось опустить $iface для смены адреса"
+      return 1
+    fi
+    if ! ip link set dev "$iface" address "$want" 2>/dev/null; then
+      logp "MAC: не удалось задать адрес $iface"
+      failed=1
+    fi
+    if (( was_up )) && ! ip link set dev "$iface" up 2>/dev/null; then
+      logp "MAC: не удалось восстановить состояние UP на $iface"
+      return 1
+    fi
+    (( failed == 0 )) && [[ $(cat "/sys/class/net/$iface/address") == "$want" ]] || return 1
+  done
+  return 0
+}
+
+sa02m_publish_boot_mac() {
+  SA02M_MAC_CONFIRMED=no
+  local net=/sys/class/net ready=/run/sa02m-eth0-mac-ready index other address tmp late=0
+  [[ ${SA02M_MAC_MODE:-} != --late-mac ]] || late=1
+  if (( !late )); then rm -f "$ready" || return 1; fi
+  sa02m_select_mac || return 1
+  index=$(cat "$net/eth0/ifindex" 2>/dev/null) || return 1
+  [[ $index =~ ^[1-9][0-9]*$ ]] || return 1
+  if (( late )); then
+    [[ -f $ready && ! -L $ready && $(cat "$ready") == "$index $SA02M_MAC_ETH0" &&
+        $(cat "$net/eth0/address") == "$SA02M_MAC_ETH0" ]] || return 1
+  fi
+  for other in "$net"/*/address; do
+    [[ $other == "$net/eth0/address" || $other == "$net/eth1/address" ]] && continue
+    address=$(cat "$other" 2>/dev/null) || continue
+    [[ $address != "$SA02M_MAC_ETH0" && $address != "$SA02M_MAC_ETH1" ]] || return 1
+  done
+  sa02m_mac_apply "${SA02M_MAC_MODE:-}" || return 1
+  [[ $(cat "$net/eth0/address") == "$SA02M_MAC_ETH0" &&
+      $(cat "$net/eth0/ifindex") == "$index" ]] || return 1
+  if [[ -d "$net/eth1" ]]; then
+    [[ $(cat "$net/eth1/address") == "$SA02M_MAC_ETH1" ]] || return 1
+  fi
+  if (( late )); then SA02M_MAC_CONFIRMED=yes; return 0; fi
+  [[ -x /usr/local/sbin/sa02m-eth-early.sh ]] || return 1
+  umask 077
+  tmp=$(mktemp "$ready.XXXXXX") || return 1
+  if ! printf '%s %s\n' "$index" "$SA02M_MAC_ETH0" > "$tmp" || ! mv -T "$tmp" "$ready"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  SA02M_MAC_CONFIRMED=yes
+}
+sa02m_publish_boot_mac || true
+if [[ $SA02M_MAC_CONFIRMED != yes ]]; then
+  logp "MAC: не удалось подтвердить адреса Ethernet"
+  exit 1
+fi
+exit 0
+fi
+
 # ── i2c-2 (PCA9536): recovery + boot indication (сразу после USB, до journal/RTC) ──
 # Раньше бипер/LED давал ca_02m.service (After=network.target ≈ 50+ с). Теперь здесь.
 #
@@ -181,95 +329,6 @@ SA02M_CLEAN_MARKER=/var/lib/sa02m-clean-shutdown
     tail -c 524288 "$SA02M_REBOOT_LOG" > "$tmp" 2>/dev/null && mv "$tmp" "$SA02M_REBOOT_LOG" 2>/dev/null || true
   fi
 ) &
-
-# ── MAC: постоянные адреса из SID (eFUSE) ──────────────────────────────────
-# У платы нет аппаратного MAC: DT-ячейки nvmem у &emac/&gmac закомментированы,
-# а u-boot подставляет в local-mac-address СЛУЧАЙНЫЙ адрес при каждой загрузке
-# (видно в /proc/device-tree/soc/ethernet@*/local-mac-address). Следствия:
-#   • MPLC Protect выводит SystemKey из MAC → Request key «плавает», и выданная
-#     лицензия становится недействительной после первой же перезагрузки;
-#   • стенд/учёт не могут опознать плату между прогонами.
-# SID (sunxi-sid0) — eFUSE процессора: уникален для каждого кристалла и не
-# меняется, поэтому MAC считаем из него. Адрес постоянен для платы и уникален
-# в партии. eth0 — чётный последний байт, eth1 = eth0 + 1 (пары плат не
-# пересекаются). Явный override — SA02M_MAC_ETH0/ETH1 в /etc/sa02m-mac.conf.
-SA02M_SID_NVMEM=/sys/bus/nvmem/devices/sunxi-sid0/nvmem
-
-sa02m_mac_from_sid() {
-  local sid_hex b2 b3 b4 b5
-  [ -r "$SA02M_SID_NVMEM" ] || return 1
-  sid_hex=$(od -An -tx1 -N16 "$SA02M_SID_NVMEM" 2>/dev/null | tr -d ' \n')
-  [ ${#sid_hex} -eq 32 ] || return 1
-  # последние 4 байта SID (word3) уникальны для кристалла
-  b2=${sid_hex:24:2}; b3=${sid_hex:26:2}; b4=${sid_hex:28:2}; b5=${sid_hex:30:2}
-  case "$b2$b3$b4$b5" in 00000000|ffffffff) return 1 ;; esac
-  b5=$(printf '%02x' $(( 0x$b5 & 0xfe )))   # чётный: eth1 = +1 без пересечений
-  printf '02:53:%s:%s:%s:%s\n' "$b2" "$b3" "$b4" "$b5"
-}
-
-sa02m_mac_next() {   # 02:53:aa:bb:cc:dd → 02:53:aa:bb:cc:(dd+1)
-  local mac=$1 last
-  last=$(printf '%02x' $(( 0x${mac##*:} + 1 )))
-  printf '%s:%s\n' "${mac%:*}" "$last"
-}
-
-sa02m_mac_apply() {
-  local eth0_mac="" eth1_mac="" iface want cur flags was_up
-  if [ -f /etc/sa02m-mac.conf ]; then
-    # shellcheck source=/dev/null
-    . /etc/sa02m-mac.conf 2>/dev/null || true
-  fi
-  eth0_mac=${SA02M_MAC_ETH0:-$(sa02m_mac_from_sid || true)}
-  if [ -z "${eth0_mac:-}" ]; then
-    logp "MAC: SID недоступен и override не задан — адреса не трогаем"
-    return 1
-  fi
-  SA02M_BOOT_MAC=$eth0_mac
-  eth1_mac=${SA02M_MAC_ETH1:-$(sa02m_mac_next "$eth0_mac")}
-  for iface in eth0 eth1; do
-    [ -e "/sys/class/net/$iface/address" ] || continue
-    if [ "$iface" = eth0 ]; then want=$eth0_mac; else want=$eth1_mac; fi
-    cur=$(cat "/sys/class/net/$iface/address" 2>/dev/null)
-    [ "$cur" = "$want" ] && continue
-    # Preserve IFF_UP. ifupdown may still need to set hwaddress on a down link.
-    if ! IFS= read -r flags 2>/dev/null < "/sys/class/net/$iface/flags" \
-      || [[ ! "$flags" =~ ^0x[0-9a-fA-F]{1,8}$ ]]; then
-      logp "MAC: не удалось определить административное состояние $iface, адрес сохраняется"
-      continue
-    fi
-    was_up=$((flags & 1))
-    if (( was_up )) && ! ip link set dev "$iface" down 2>/dev/null; then
-      logp "MAC: не удалось опустить $iface для смены адреса"
-      continue
-    fi
-    if ip link set dev "$iface" address "$want" 2>/dev/null; then
-      logp "MAC: $iface $cur → $want (из SID)"
-    else
-      logp "MAC: не удалось задать $want на $iface"
-    fi
-    if (( was_up )) && ! ip link set dev "$iface" up 2>/dev/null; then
-      logp "MAC: не удалось восстановить состояние UP на $iface"
-    fi
-  done
-}
-
-# Hand off a confirmed address without holding up the RTC or the panel.
-# A successful shell return alone does not prove that a rename or MAC write stuck.
-SA02M_BOOT_MAC=
-sa02m_mac_apply || true
-sa02m_publish_boot_mac() (
-  local net=/sys/class/net/eth0 ready=/run/sa02m-eth0-mac-ready index tmp
-  [[ "$SA02M_BOOT_MAC" =~ ^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$ ]] || return 0
-  [[ -x /usr/local/sbin/sa02m-eth-early.sh && ! -e "$ready" ]] || return 0
-  index=$(cat "$net/ifindex") || return 0
-  [[ "$index" =~ ^[1-9][0-9]*$ && "$(cat "$net/address")" == "${SA02M_BOOT_MAC,,}" ]] || return 0
-  umask 077
-  tmp=$(mktemp "$ready.XXXXXX") || return 0
-  if ! printf '%s %s\n' "$index" "${SA02M_BOOT_MAC,,}" > "$tmp" || ! mv -T "$tmp" "$ready"; then
-    rm -f "$tmp"
-  fi
-)
-sa02m_publish_boot_mac || true
 
 # ── RTC: DS3231 на i2c-1 ───────────────────────────────────────────────────
 HCTOSYS_DEVICE=rtc0

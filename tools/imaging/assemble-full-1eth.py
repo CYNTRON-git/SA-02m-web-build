@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert the approved 1.0.8.13 TEST Golden to a fully sized, uncompressed FEL kit.
+"""Prepare the 1.0.8.14 1ETH FEL kit from the original 1.0.8.13 FULL image.
 
 Only regular local files are used. The source archive and all device state stay
 untouched. Keep manifest.json on the build host; copy the contents of usb/ only.
@@ -251,8 +251,8 @@ def build(source, out):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("legacy_xz", type=Path)
+    parser.add_argument("source_full", type=Path)
     parser.add_argument("destination", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
-    build(args.legacy_xz, args.destination)
+    runpy.run_path(str(HERE / "full-identity.py"))["build"](globals(), args.source_full, args.destination)

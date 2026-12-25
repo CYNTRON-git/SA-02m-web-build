@@ -117,6 +117,40 @@ stage "WRITTEN: $bytes bytes synced"
     return script.encode("ascii")
 
 
+def render_identity_receiver(template: bytes, receipt_sha: str, size: int) -> bytes:
+    """Generate the public .14 receiver without embedding any board identity."""
+    script = render_single_pass_receiver(template, receipt_sha, size).decode("ascii")
+    hooks = (ROOT / "identity-fel.sh").read_text(encoding="ascii")
+    if size == 7_818_182_656:
+        # Pin a few small installed files, not a second pass over the disk.
+        # Avoid releasing a key onto a stale .13 root with the same seal.
+        checks = []
+        for source, dst in (
+            ("www/network_config/VERSION", "var/www/network_config/VERSION"),
+            ("etc/sa02m-pre-start.sh", "usr/local/sbin/sa02m-pre-start.sh"),
+            ("usr/local/sbin/sa02m-net-identity.py", "usr/local/sbin/sa02m-net-identity.py"),
+            ("usr/local/sbin/sa02m-mplc-identity.py", "usr/local/sbin/sa02m-mplc-identity.py"),
+            ("etc/systemd/sa02m-iface-canonical.service", "etc/systemd/system/sa02m-iface-canonical.service"),
+        ):
+            data = (ROOT.parents[1]/source).read_bytes()
+            checks.append(f'    check_file "$view/{dst}" {len(data)} {hashlib.sha256(data).hexdigest()} || return 1')
+        hooks = hooks.replace("restore_layout() {", "restore_layout() {\n" + "\n".join(checks))
+    steps = (
+        ("cleanup() {", 'mounted=\n' + hooks + '\ncleanup() {\n'
+         '    [ -z "$mounted" ] || umount "$mounted" || return 1\n'
+         '    [ ! -d "$view" ] || rmdir "$view" || return 1'),
+        ("for cmd in awk cat dd", "for cmd in chmod chown cp mktemp mount mv od partprobe tr umount awk cat dd"),
+        ("stage 'RELEASE:", "board_admit\nstage 'RELEASE:"),
+        ('stage "WRITE:', 'board_recheck\nstage "WRITE:'),
+        ('# The stock FEL BusyBox init', 'board_restore\n# The stock FEL BusyBox init'),
+    )
+    for old, new in steps:
+        if script.count(old) != 1:
+            raise ValueError("Unexpected identity FEL template")
+        script = script.replace(old, new)
+    return script.encode("ascii")
+
+
 def validate_boot(path):
     data = path.read_bytes()
     magic, header_crc, _, length, _, _, data_crc = struct.unpack(">7I", data[:28])

@@ -22,6 +22,10 @@ if [ ! -d "$WWW_DIR" ]; then
     exit 1
 fi
 
+if [ -f "$SCRIPT_DIR/../etc/sa02m-pre-start.sh" ]; then
+    sa02m_install_network_identity "$SCRIPT_DIR/.." || exit 1
+fi
+
 log INFO "Копирование $WWW_DIR → $WEB_ROOT"
 sa02m_pause_runtime_epoch || exit 1
 sa02m_install_web_control "$SCRIPT_DIR/.." || exit 1
@@ -284,6 +288,12 @@ if [ -f "$SCRIPT_DIR/../etc/sa02m-commit-web-env.sh" ]; then
 fi
 if [ -f "$SCRIPT_DIR/../etc/sa02m-pre-start.sh" ]; then
     sa02m_atomic_install -m 755 "$SCRIPT_DIR/../etc/sa02m-pre-start.sh" /usr/local/sbin/sa02m-pre-start.sh
+    sa02m_atomic_install -m 755 "$REPO_SBIN_TREE/sa02m-eth-early.sh" /usr/local/sbin/sa02m-eth-early.sh
+    sa02m_atomic_install -m 644 "$REPO_ETC/systemd/sa02m-eth-early.service" /etc/systemd/system/sa02m-eth-early.service
+    sa02m_atomic_install -m 644 "$REPO_ETC/systemd/system/sa02m-iface-canonical-retry.service" /etc/systemd/system/sa02m-iface-canonical-retry.service
+    sa02m_atomic_install -m 644 "$REPO_ETC/systemd/sa02m-iface-canonical.service" /etc/systemd/system/sa02m-iface-canonical.service
+    # Never restart an Ethernet naming unit during a web update.
+    systemctl daemon-reload
 fi
 if [ -f "$SCRIPT_DIR/../etc/sa02m-beeper-override.sh" ]; then
     sa02m_atomic_install -m 755 "$SCRIPT_DIR/../etc/sa02m-beeper-override.sh" /usr/local/sbin/sa02m-beeper-override.sh

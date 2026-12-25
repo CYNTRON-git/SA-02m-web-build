@@ -179,7 +179,8 @@ iface_line_ok() {
             [[ "$l" =~ ^[[:space:]]*(metric|mtu)[[:space:]]+[0-9]+[[:space:]]*$ ]] && return 0
             return 1 ;;
         hwaddress)
-            [[ "$l" =~ ^[[:space:]]*hwaddress[[:space:]]+ether[[:space:]]+[0-9A-Fa-f][0-9A-Fa-f](:[0-9A-Fa-f][0-9A-Fa-f]){5}[[:space:]]*$ ]] && return 0
+            # The board owns its MAC pair. The panel must not override either
+            # address on the next ifdown/ifup, even via a direct sudo call.
             return 1 ;;
         *)
             return 1 ;;   # unknown keyword — fail-closed

@@ -1007,6 +1007,11 @@ manifest = {
     "delete": [],
     "migrations": [],
 }
+if ver == "1.0.8.14" and any(i["src"] in ("etc/sa02m-pre-start.sh", "usr/local/sbin/sa02m-mplc-identity.py") for i in deploy):
+    import sys
+    sys.path.insert(0, str(Path(os.environ["VALIDATE_LIB"]).parent.parent))
+    from lib.validate_package import mac_pin_descriptor
+    manifest["migrations"] = [mac_pin_descriptor(manifest, overlay)]
 (meta / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 (meta / "signature_ok").write_text("0\n", encoding="utf-8")
 print("OK github overlay deploy=%d version=%s" % (len(deploy), ver))

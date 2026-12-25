@@ -767,6 +767,22 @@ sa02m_atomic_install() {
     return 0
 }
 
+# Both full and web-only updates must preserve an active MAC before the
+# network configuration or MPLC changes. Skip live probes in image builds.
+sa02m_install_network_identity() {
+    local tree=$1 helper
+    for helper in sa02m-net-identity.py sa02m-mplc-identity.py; do
+        sa02m_atomic_install -m 755 "$tree/usr/local/sbin/$helper" "/usr/local/sbin/$helper" || return 1
+    done
+    if [ -z "${SA02M_ROOTFS_BUILD:-}" ]; then
+        /usr/bin/python3 -I -B /usr/local/sbin/sa02m-mplc-identity.py pin-active || {
+            log ERROR "Не удалось подтвердить привязку MPLC, обновление остановлено"
+            return 1
+        }
+    fi
+}
+
+
 # ── BEGIN sa02m-runtime-watchdog (shared block — keep BYTE-IDENTICAL) ──────
 # One home for "hold the systemd manager's hardware watchdog off while the
 # live filesystem is being rewritten". Three callers cannot share a file:

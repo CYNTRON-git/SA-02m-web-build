@@ -10,6 +10,8 @@ ETC_DIR="$SCRIPT_DIR/../etc"
 
 log INFO "=== [02] Настройка сети ==="
 
+sa02m_install_network_identity "$SCRIPT_DIR/.." || exit 1
+
 # ── Канонические имена интерфейсов (eth0/eth1) ────────────────────────────
 # Installed BEFORE the detection below: an opt-in live rename must already be
 # reflected in LAN0/LAN1, otherwise those names are stale for the whole run.
