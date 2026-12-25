@@ -12,6 +12,7 @@ import tempfile
 CONFIG = Path("/etc/network")
 OVERRIDE = Path("/etc/sa02m-mac.conf")
 READY = Path("/run/sa02m-eth0-mac-ready")
+LOCK = Path("/run/sa02m-net-identity.lock")
 EARLY = Path("/usr/local/sbin/sa02m-pre-start.sh")
 NET = Path("/sys/class/net")
 STATUS = Path("/run/sa02m-mplc-license.json")
@@ -80,10 +81,18 @@ def clean_stanzas(directory):
             Path(name).unlink(missing_ok=True)
 
 
-def protect_live_identity():
+def protect_live_identity(retrying=False):
     # /run starts empty. A service restart with a status file is not an
     # ordinary cold boot. Verify and persist the *current* binding first.
-    if os.path.lexists(STATUS) or int((NET / "eth0/flags").read_text().strip(), 16) & 1:
+    live = os.path.lexists(STATUS) or bool(int((NET / "eth0/flags").read_text().strip(), 16) & 1)
+    if retrying and not live:
+        # Retry can precede MPLC on a freshly restored controller. Do not
+        # require a runtime verdict until the service has actually started.
+        state = subprocess.check_output(
+            ["/usr/bin/systemctl", "show", "--value", "--property=ActiveState", "mplc4.service"],
+            text=True, timeout=8, stdin=subprocess.DEVNULL).strip()
+        live = state != "inactive"
+    if live:
         check_regular(PIN, 1024 * 1024)
         subprocess.run(["/usr/bin/python3", "-I", "-B", str(PIN), "pin-active"],
                        check=True, timeout=15, stdin=subprocess.DEVNULL)
@@ -91,10 +100,17 @@ def protect_live_identity():
 
 def apply(mode):
     # No persistent worker. The boot and hotplug paths use the same lock.
-    with open("/run/sa02m-net-identity.lock", "a", encoding="ascii") as lock:
+    with open(LOCK, "a", encoding="ascii") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        # A timeout in ExecStart can prevent the first ExecStartPost entirely.
+        # A retry must then establish both addresses, including on 1ETH.
+        retrying = mode == "retry"
+        if retrying:
+            if not (NET / "eth0").exists():
+                return
+            mode = "late" if os.path.lexists(READY) else "boot"
         if mode == "boot":
-            protect_live_identity()
+            protect_live_identity(retrying)
             READY.unlink(missing_ok=True)
             clean_stanzas(CONFIG)
         elif mode == "late":
@@ -111,7 +127,7 @@ def apply(mode):
         if b"SA02M_MAC_MODE=$1" not in EARLY.read_bytes():
             raise ValueError("incompatible pre-start version")
         subprocess.run([str(EARLY), "--mac-only" if mode == "boot" else "--late-mac"],
-                       check=True, timeout=8, env={"LC_ALL": "C", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
+                       check=True, timeout=45 if mode == "boot" else 8, env={"LC_ALL": "C", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
 
 
 if __name__ == "__main__":

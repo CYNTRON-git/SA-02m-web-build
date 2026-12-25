@@ -35,7 +35,9 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/sa02m-iface-canonical.sh
 ExecStartPost=/usr/bin/python3 -I -B /usr/local/sbin/sa02m-net-identity.py boot
-TimeoutStartSec=35
+# Upper bound only. Healthy boots complete as soon as naming and readback
+# finish. Allow both udev waits and slow ARM userspace under load.
+TimeoutStartSec=75
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sa02m-iface-canonical

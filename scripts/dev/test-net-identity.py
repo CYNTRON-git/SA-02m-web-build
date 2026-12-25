@@ -174,6 +174,49 @@ esac
             network.clean_stanzas(directory)
 
 
+    def test_retry_without_marker_checks_binding_then_initializes_primary(self):
+        (self.sys / "eth0/flags").write_text("0x1003\n")
+        with patch.multiple(network, NET=self.sys, READY=self.ready, LOCK=self.root / "lock",
+                            STATUS=self.root / "missing", EARLY=self.boot, OVERRIDE=self.override), \
+                patch.object(network, "check_regular"), patch.object(network, "clean_stanzas"), \
+                patch.object(network.subprocess, "run") as command:
+            network.apply("retry")
+            self.assertEqual([c.args[0][-1] for c in command.call_args_list], ["pin-active", "--mac-only"])
+            command.reset_mock()
+            command.side_effect = subprocess.CalledProcessError(1, "pin-active")
+            with self.assertRaises(subprocess.CalledProcessError):
+                network.apply("retry")
+            self.assertEqual([c.args[0][-1] for c in command.call_args_list], ["pin-active"])
+            self.assertFalse(self.ready.exists())
+
+    def test_cold_retry_uses_restored_mac_before_mplc_starts(self):
+        with patch.multiple(network, NET=self.sys, READY=self.ready, LOCK=self.root / "lock",
+                            STATUS=self.root / "missing", EARLY=self.boot, OVERRIDE=self.override), \
+                patch.object(network, "check_regular"), patch.object(network, "clean_stanzas"), \
+                patch.object(network.subprocess, "check_output", return_value="inactive\n") as state, \
+                patch.object(network.subprocess, "run") as command:
+            network.apply("retry")
+            self.assertEqual([c.args[0][-1] for c in command.call_args_list], ["--mac-only"])
+            self.assertEqual(state.call_args.args[0][-1], "mplc4.service")
+            command.reset_mock()
+            state.return_value = "active\n"
+            network.apply("retry")
+            self.assertEqual([c.args[0][-1] for c in command.call_args_list], ["pin-active", "--mac-only"])
+
+    def test_retry_with_marker_never_reassigns_primary(self):
+        self.ready.write_text(f"2 {PRIMARY}\n")
+        with patch.multiple(network, NET=self.sys, READY=self.ready, LOCK=self.root / "lock",
+                            EARLY=self.boot, OVERRIDE=self.override), \
+                patch.object(network, "check_regular"), patch.object(network, "clean_stanzas") as clean, \
+                patch.object(network.subprocess, "run") as command:
+            network.apply("retry")
+            command.assert_not_called()
+            self.add("eth1", 3)
+            network.apply("retry")
+            clean.assert_not_called()
+            self.assertEqual([c.args[0][-1] for c in command.call_args_list], ["--late-mac"])
+            self.assertEqual(self.ready.read_text(), f"2 {PRIMARY}\n")
+
     def test_live_primary_recaptures_license_before_any_mac_change(self):
         status = self.root / "status"
         with patch.object(network, "STATUS", status), patch.object(network, "NET", self.sys), \
