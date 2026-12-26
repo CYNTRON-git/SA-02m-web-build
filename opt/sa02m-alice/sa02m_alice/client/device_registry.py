@@ -206,6 +206,7 @@ class DeviceRegistry:
         # re-subscribe push, and the cadence (30 s cloud / 60 s Yandex);
         # reset_announced_down() clears the map at every (re)connect.
         self._announced_down: Dict[str, bool] = {}
+        self._snapshot_availability: Optional[Dict[str, bool]] = None
         self._rebuild_indexes()
         self._log_catalogue()
 
@@ -249,6 +250,7 @@ class DeviceRegistry:
     def _rebuild_indexes(self) -> None:
         self._devices_by_id: Dict[str, Dict[str, Any]] = {}
         self._topic_map: Dict[str, List[Tuple[str, str, Dict[str, Any]]]] = {}
+        self._error_devices: Dict[str, Set[str]] = {}
         # topic -> list of (device_id, kind, item) where kind is capability|property
         rooms = {r.get("id"): r for r in self._doc.get("rooms", []) if isinstance(r, dict)}
         self._rooms = rooms
@@ -265,6 +267,10 @@ class DeviceRegistry:
                     if not topic:
                         continue
                     self._topic_map.setdefault(topic, []).append((did, kind, item))
+                    if self._profile == C.PROFILE_CLOUD:
+                        for flag in _availability_topics_for(topic):
+                            if flag.endswith(_CONTROL_ERROR_SUFFIX):
+                                self._error_devices.setdefault(flag, set()).add(did)
 
     def reload(self, devices_doc: Optional[Dict[str, Any]] = None) -> None:
         with self._lock:
@@ -394,7 +400,10 @@ class DeviceRegistry:
             return None
         return raw
 
-    def note_mqtt(self, topic: str, payload: str, *, retained: bool = False) -> bool:
+    def note_mqtt(
+        self, topic: str, payload: str, *, retained: bool = False,
+        invalid_distances: Optional[Set[str]] = None,
+    ) -> bool:
         """Cache an MQTT value; return True when it should also be REPORTED.
 
         Retained messages are cached like any other — they are the only state
@@ -407,6 +416,8 @@ class DeviceRegistry:
         republish — up to a minute, or never for a steady reading.
 
         Availability `/meta/error` topics are cached as flags, never reported.
+        When requested, return affected distance bindings in the caller's
+        set so it can revoke queued values after releasing the registry lock.
         """
         with self._lock:
             mid = _device_meta_error_id(topic)
@@ -419,6 +430,12 @@ class DeviceRegistry:
                 return False
             self._mqtt_cache[topic] = payload
             self._mqtt_ts[topic] = self._clock()
+            if invalid_distances is not None:
+                for did, kind, item in self._topic_map.get(topic, ()):
+                    if (kind == "property" and item.get("type") == "devices.properties.float"
+                            and (item.get("parameters") or {}).get("instance") == "target_distance"
+                            and converters.mqtt_float_value(payload, "target_distance", _item_scale(item)) is None):
+                        invalid_distances.add(did)
             if not retained:
                 self._mqtt_live[topic] = True
                 self._note_slave_live(topic)
@@ -692,6 +709,12 @@ class DeviceRegistry:
                 out.append(entry)
         return out
 
+    def _record_mqtt_availability(self, did: str, down: bool) -> None:
+        """Record the edge before the MQTT callback hands it to the sender."""
+        self._announced_down[did] = down
+        if self._snapshot_availability is not None:
+            self._snapshot_availability[did] = down
+
     def take_unreachable_transitions(
         self, topic: Optional[str] = None
     ) -> List[Dict[str, Any]]:
@@ -702,18 +725,24 @@ class DeviceRegistry:
         this down-edge is what the 30 s snapshot and the MQTT error path
         push once — not every cadence tick, not a retained flood.
 
-        `topic` is the MQTT message that prompted the call: the sweep below
-        is a full `query_devices()` (every device × item) and ran on EVERY
-        message before 1.0.6.39 — a catalogue walk per retained value on the
-        shared ARM SoC. Only an availability topic (`is_availability_topic`)
-        can change the answer, so any other topic returns at once. `None`
-        (the snapshot/reload path) always sweeps.
+        Only availability messages trigger an edge check. The cloud profile
+        queries just the cards tied to that flag. A call without a topic
+        checks the full catalogue.
         """
         if topic is not None and not is_availability_topic(topic):
             return []
-        entries = self.query_devices()
         out: List[Dict[str, Any]] = []
         with self._lock:
+            affected = None
+            asserted = True
+            if topic is not None and self._profile == C.PROFILE_CLOUD:
+                # A missing first sample makes query answer "down". Only a
+                # matching, asserted flag is evidence of a new MQTT outage.
+                affected = self._error_devices.get(topic, ())
+                mid = _device_meta_error_id(topic)
+                asserted = bool(self._device_error.get(mid) if mid else
+                                self._control_error.get(_control_error_target(topic)))
+            entries = self.query_devices(affected)
             for entry in entries:
                 did = str(entry.get("id") or "")
                 if not did or self._scene_only(did):
@@ -724,12 +753,39 @@ class DeviceRegistry:
                     continue
                 down = str(entry.get("error_code") or "") == C.ERR_DEVICE_UNREACHABLE
                 was = self._announced_down.get(did, False)
-                if down and not was:
-                    self._announced_down[did] = True
+                if down and not was and asserted:
+                    self._record_mqtt_availability(did, True)
                     out.append(_unreachable_stub(did))
                 elif not down:
-                    self._announced_down[did] = False
+                    self._record_mqtt_availability(did, False)
         return out
+
+    def read_snapshot(
+        self, collect: Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]
+    ) -> List[Dict[str, Any]]:
+        """Keep snapshot announcements behind already prepared MQTT blocks.
+
+        The watchdog is the only reader. Between query and collection the
+        MQTT callback may have prepared a recovery or outage but not yet
+        reached the sender. Never let an older row reverse that transition.
+        Collection only builds rows. No sender or transport runs under this lock.
+        """
+        if self._profile != C.PROFILE_CLOUD:
+            return collect(self.query_devices())
+        changes: Dict[str, bool] = {}
+        with self._lock:
+            self._snapshot_availability = changes
+        try:
+            entries = self.query_devices()
+            with self._lock:
+                return collect([
+                    row for row in entries
+                    if row["id"] not in changes
+                    or changes[row["id"]] == (row.get("error_code") == C.ERR_DEVICE_UNREACHABLE)
+                ])
+        finally:
+            with self._lock:
+                self._snapshot_availability = None
 
     def unreachable_stubs(
         self, entries: Optional[List[Dict[str, Any]]] = None
@@ -946,4 +1002,9 @@ class DeviceRegistry:
                     )
                     if block:
                         out.append({"id": did, "capabilities": [], "properties": [block]})
+            if self._profile == C.PROFILE_CLOUD:
+                # A clear flag can precede the first usable sample. The hub
+                # clears its outage on that sample, so re-arm the next edge.
+                for dev in out:
+                    self._record_mqtt_availability(dev["id"], False)
         return out

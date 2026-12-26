@@ -14,6 +14,7 @@ import tempfile
 import zlib
 
 HERE = Path(__file__).resolve().parent
+IDENTITY = runpy.run_path(str(HERE.parents[1]/"usr/local/sbin/sa02m-mplc-identity.py"))
 FEL = {
     "rootfs.cpio.uboot": "3cf5195bf1a1c8972a30a50862e3ad410f9e9637dbd3e36446469201ba5a9366",
     "boot.bat": "b728a5ce638d8ca3c668639b217674ad9c7b56864ca1d11be8b64e57511d674a",
@@ -81,8 +82,7 @@ def inject(cpio, items):
     return bytes(output) + bytes(-len(output) % 512)
 
 
-def make_ramdisk(stock: bytes, receiver: bytes, record: dict, key: bytes) -> bytes:
-    require(sha(stock) == FEL[INIT], "unrecognized FEL image")
+def session_items(receiver: bytes, record: dict, key: bytes) -> dict:
     pin = re.findall(rb"^receipt_pin=([0-9a-f]{64})$", receiver, re.M)
     require(len(pin) == 1 and b"\nboard_admit\n" in receiver, "unbound receiver")
     require(record["profile"] == "sa02m-1eth", "wrong hardware profile")
@@ -98,13 +98,21 @@ def make_ramdisk(stock: bytes, receiver: bytes, record: dict, key: bytes) -> byt
     if mode in ("active", "pending"):
         require(re.fullmatch("([a-f0-9]{2}:){5}[a-f0-9]{2}", record["eth0"]), "invalid address")
         mac = ("SA02M_MAC_ETH0=" + record["eth0"] + "\n").encode("ascii")
-    row = (" ".join(("SA02M-BOARD-1", pin[0].decode(), record["profile"], sid, cid, mode,
-                    str(len(mac)), sha(mac), str(len(key)), sha(key))) + "\n").encode("ascii")
+    # Bind even an absent key's configured location to the private session.
+    key_path = IDENTITY["key_path"](record.get("key_path"))
+    row = (" ".join(("SA02M-BOARD-2", pin[0].decode(), record["profile"], sid, cid, mode,
+                    str(len(mac)), sha(mac), str(len(key)), sha(key), key_path.as_posix())) + "\n").encode("ascii")
     items = {"record": row, "record.sha256": sha(row).encode()+b"\n", "receiver": receiver}
     if mac:
         items["mac"] = mac
     if key:
         items["mplc.key"] = key
+    return items
+
+
+def make_ramdisk(stock: bytes, receiver: bytes, record: dict, key: bytes) -> bytes:
+    require(sha(stock) == FEL[INIT], "unrecognized FEL image")
+    items = session_items(receiver, record, key)
     payload = gzip.compress(inject(gzip.decompress(stock[64:]), items), mtime=0)
     header = bytearray(stock[:64])
     struct.pack_into(">I", header, 4, 0)
@@ -124,7 +132,7 @@ def durable(path, data):
 
 
 def prepare(args):
-    identity = runpy.run_path(str(HERE.parents[1]/"usr/local/sbin/sa02m-mplc-identity.py"))
+    identity = IDENTITY
     private = args.output.absolute()
     parent = private.parent
     require(not os.path.lexists(private) and parent.resolve() == parent
@@ -155,7 +163,7 @@ def prepare(args):
         require(args.blank and args.sid and args.cid and args.profile == "sa02m-1eth",
                 "factory mode requires verified SID, CID and hardware profile")
         record = dict(sid=args.sid, cid=args.cid, profile=args.profile,
-                      mode="blank", key_size=0, key_sha256=None)
+                      mode="blank", key_path=identity["DEFAULT"], key_size=0, key_sha256=None)
         identity["sid_mac"](args.sid)
         key = b""
     checked = {}

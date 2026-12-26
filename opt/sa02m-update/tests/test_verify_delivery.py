@@ -30,15 +30,22 @@ spec.loader.exec_module(pack)
 CLIENT = "opt/sa02m-alice/sa02m_alice/client/"
 RULES = "opt/sa02m-rules/sa02m_rules/"
 HOME = (
-    *(CLIENT + name + ".py" for name in ("auto_provision", "device_registry", "main", "state_sender")),
+    *(CLIENT + name + ".py" for name in ("auto_provision", "converters", "device_registry", "main", "state_sender")),
     RULES + "engine.py", RULES + "logic_templates.py",
 )
 BRIDGES = (
     "opt/sa02m-modbus-mqtt/bridge_mr02m.py",
     "opt/sa02m-modbus-mqtt/bridge_dtv_ce.py",
 )
+EARLY_ETHERNET = {
+    "usr/local/sbin/sa02m-eth-early.sh": "/usr/local/sbin/sa02m-eth-early.sh",
+    "etc/systemd/sa02m-eth-early.service": "/etc/systemd/system/sa02m-eth-early.service",
+}
 PIN = "usr/local/sbin/sa02m-mplc-identity.py"
+VERSION = "www/network_config/VERSION"
 DESTINATIONS = {
+    VERSION: "/var/www/network_config/VERSION",
+    **EARLY_ETHERNET,
     **{src: "/" + src for src in (
         *HOME, *BRIDGES, PIN, "usr/local/sbin/sa02m-net-identity.py",
         "etc/systemd/system/sa02m-iface-canonical-retry.service",
@@ -53,13 +60,14 @@ DESTINATIONS = {
     "etc/sa02m-web-backup.sh": "/usr/local/sbin/sa02m-web-backup.sh",
     "etc/sa02m-factory-reset-runner.sh": "/usr/local/libexec/sa02m-factory-reset-runner",
 }
-VERSION = "www/network_config/VERSION"
 
 
 @contextlib.contextmanager
-def changed_byte(path):
+def changed_byte(path, offset=-1):
     data = path.read_bytes()
-    path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+    changed = bytearray(data)
+    changed[offset] ^= 1
+    path.write_bytes(changed)
     try:
         yield
     finally:
@@ -73,6 +81,77 @@ def make_full(root):
         shutil.copyfile(ROOT / src, path)
 
 
+class TestDeployment(unittest.TestCase):
+    def setUp(self):
+        entries = pack.build_deploy_list(sorted(DESTINATIONS), pack.load_deploy_map(), "1.0.8.3")
+        self.manifest = dict(deploy=entries, delete=[], services=pack.build_services_block("1.0.8.3"))
+        delivery._check_deploy(self.manifest)
+        self.version = next(entry for entry in entries if entry["src"] == VERSION)
+
+    def test_payload_version_alone_cannot_replace_deployment(self):
+        self.manifest["deploy"].remove(self.version)
+        with self.assertRaisesRegex(ValueError, "VERSION"):
+            delivery._check_deploy(self.manifest)
+
+    def test_version_requires_the_exact_destination_mode_and_owner(self):
+        for field, wrong in (("dst", DESTINATIONS[VERSION] + ".old"), ("mode", "0755"), ("owner", "root:root")):
+            with self.subTest(field=field), patch.dict(self.version, {field: wrong}):
+                with self.assertRaisesRegex(ValueError, "VERSION"):
+                    delivery._check_deploy(self.manifest)
+
+    def test_version_cannot_be_removed_or_replaced_by_an_alias(self):
+        alias = DESTINATIONS[VERSION].replace("/VERSION", "/./VERSION")
+        self.manifest["delete"].append(alias)
+        with self.assertRaisesRegex(ValueError, "VERSION"):
+            delivery._check_deploy(self.manifest)
+        self.manifest["delete"].clear()
+        self.manifest["deploy"].append(dict(self.version, src="www/network_config/extra", dst=alias))
+        with self.assertRaisesRegex(ValueError, "VERSION"):
+            delivery._check_deploy(self.manifest)
+
+    def test_health_must_read_the_deployed_version(self):
+        self.manifest["services"]["health"]["version_file"] += ".old"
+        with self.assertRaisesRegex(ValueError, "VERSION"):
+            delivery._check_deploy(self.manifest)
+
+    def test_converter_must_be_installed(self):
+        entries = self.manifest["deploy"]
+        entries.remove(next(item for item in entries if item["src"] == CLIENT + "converters.py"))
+        with self.assertRaisesRegex(ValueError, "converters.py"):
+            delivery._check_deploy(self.manifest)
+
+    def test_early_ethernet_requires_both_deployments(self):
+        entries = self.manifest["deploy"]
+        for src, dst in EARLY_ETHERNET.items():
+            with self.subTest(src=src), patch.dict(self.manifest, {
+                    "deploy": [item for item in entries if item["src"] != src]}):
+                with self.assertRaises(ValueError) as failure:
+                    delivery._check_deploy(self.manifest)
+                self.assertIn(dst, str(failure.exception))
+
+    def test_early_ethernet_rejects_wrong_permissions_or_destination(self):
+        for src, dst in EARLY_ETHERNET.items():
+            entry = next(item for item in self.manifest["deploy"] if item["src"] == src)
+            wrong_mode = "0644" if src.endswith(".sh") else "0755"
+            for field, value in (("mode", wrong_mode), ("owner", "www-data:www-data"), ("dst", dst + ".old")):
+                with self.subTest(src=src, field=field), patch.dict(entry, {field: value}):
+                    with self.assertRaises(ValueError) as failure:
+                        delivery._check_deploy(self.manifest)
+                    self.assertIn(dst, str(failure.exception))
+
+    def test_health_version_follows_the_runner_numeric_line_rule(self):
+        version = "1.0.8.14"
+        correct = b"# release\r\n1.0.8.14\r\n"
+        for body in (correct, b" 1.0.8.14\n", b"1.0.8.13\n1.0.8.14\n", b"# no version\n"):
+            with self.subTest(body=body), patch.object(delivery, "_read", return_value=body):
+                read = lambda src, dst, size: body
+                if body == correct:
+                    self.assertCountEqual(delivery._compare(ROOT, read, version), DESTINATIONS.values())
+                else:
+                    with self.assertRaisesRegex(ValueError, "VERSION"):
+                        delivery._compare(ROOT, read, version)
+
+
 class TestFitDelivery(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -84,7 +163,7 @@ class TestFitDelivery(unittest.TestCase):
         self.new_key()
         self.image = self.base / "update.fit"
         self.overlay = self.base / "overlay"
-        self.files = sorted([*DESTINATIONS, VERSION])
+        self.files = sorted(DESTINATIONS)
         patterns = pack.load_allowlist_patterns()
         for src in self.files:
             self.assertTrue(any(pack.path_matches(src, p) for p in patterns), src)
@@ -96,7 +175,8 @@ class TestFitDelivery(unittest.TestCase):
                         "-out", self.keys / "fixture.pem"], check=True)
 
     def prepare(self, *, omit=None, version="1.0.8.14"):
-        (self.overlay / VERSION).write_text(version + "\n", encoding="ascii")
+        if version != "1.0.8.14":
+            (self.overlay / VERSION).write_text(version + "\n", encoding="ascii")
         files = [src for src in pack.iter_overlay_files(self.overlay) if src != omit]
         self.payload, size = pack.make_payload_tar_gz(self.overlay, files)
         deploy = pack.build_deploy_list(self.files, pack.load_deploy_map(), "1.0.8.3", overlay=self.overlay)
@@ -140,15 +220,24 @@ class TestFitDelivery(unittest.TestCase):
 
     def test_signed_same_size_change_to_each_payload_file(self):
         for src in DESTINATIONS:
-            with self.subTest(src=src), changed_byte(self.overlay / src):
+            # Mutate a comment in VERSION so the FIT version check still passes.
+            with self.subTest(src=src), changed_byte(self.overlay / src, 1 if src == VERSION else -1):
                 self.prepare()
                 self.seal()
                 with self.assertRaises(ValueError) as failure:
                     self.verify()
                 self.assertIn(src, str(failure.exception))
 
+    def test_signed_payload_version_does_not_cover_missing_deploy(self):
+        self.prepare()
+        entries = self.manifest["deploy"]
+        entries.remove(next(item for item in entries if item["src"] == VERSION))
+        self.seal()
+        with self.assertRaisesRegex(ValueError, "VERSION"):
+            self.verify()
+
     def test_signed_manifest_cannot_stand_in_for_missing_bytes(self):
-        for src in (*HOME, *BRIDGES, PIN):
+        for src in (*HOME, *BRIDGES, *EARLY_ETHERNET, PIN):
             with self.subTest(src=src):
                 self.prepare(omit=src)
                 self.seal()
@@ -238,13 +327,16 @@ class TestFitDelivery(unittest.TestCase):
 
     def test_later_fit_still_checks_the_bytes_without_repeating_the_migration(self):
         self.prepare(version="1.0.8.15")
+        reference = self.base / "later-reference"
+        shutil.copytree(self.overlay, reference)
         self.seal()
-        self.assertCountEqual(self.verify(), DESTINATIONS.values())
+        self.assertCountEqual(delivery.verify_fit(self.image, reference, trusted_keys_dir=self.keys),
+                              DESTINATIONS.values())
         with changed_byte(self.overlay / PIN):
             self.prepare(version="1.0.8.15")
             self.seal()
             with self.assertRaisesRegex(ValueError, "sa02m-mplc-identity"):
-                self.verify()
+                delivery.verify_fit(self.image, reference, trusted_keys_dir=self.keys)
 
     def test_matching_bytes_do_not_compensate_for_an_invalid_signature(self):
         self.prepare()
@@ -277,6 +369,20 @@ class TestFullDelivery(unittest.TestCase):
                 with self.assertRaises(ValueError) as failure:
                     delivery.verify_full_root(self.root)
                 self.assertIn(DESTINATIONS[src], str(failure.exception))
+
+    def test_full_requires_live_version_and_converter(self):
+        for src in (VERSION, CLIENT + "converters.py"):
+            with self.subTest(src=src), self.missing_file(src):
+                with self.assertRaises(ValueError) as failure:
+                    delivery.verify_full_root(self.root)
+                self.assertIn(DESTINATIONS[src], str(failure.exception))
+
+    def test_full_requires_both_early_ethernet_files(self):
+        for src, dst in EARLY_ETHERNET.items():
+            with self.subTest(src=src), self.missing_file(src):
+                with self.assertRaises(ValueError) as failure:
+                    delivery.verify_full_root(self.root)
+                self.assertIn(dst, str(failure.exception))
 
     def test_full_compares_each_installed_file(self):
         self.assertCountEqual(delivery.verify_full_root(self.root), DESTINATIONS.values())
@@ -326,7 +432,7 @@ class TestFullDelivery(unittest.TestCase):
         return image
 
     def test_full_raw_rejects_a_missing_inode_even_when_debugfs_exits_zero(self):
-        for src in (HOME[0], *BRIDGES):
+        for src in (HOME[0], *BRIDGES, *EARLY_ETHERNET):
             with self.subTest(src=src), self.missing_file(src):
                 image = self.make_image()
                 with self.assertRaises(ValueError) as failure:

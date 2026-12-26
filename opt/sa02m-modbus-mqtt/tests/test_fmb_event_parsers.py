@@ -748,6 +748,323 @@ class MatrixPort(FakePort):
         return super().read_input_registers(addr, start, count, **kw)
 
 
+class AiCommandPort(FakePort):
+    """Apply each acknowledged change immediately, or report a pre-status APP."""
+
+    def __init__(self, generation=None, missing=(0, 0, 0, 0)):
+        super().__init__([], version=(1, 0, 12, 27))
+        self.generation = generation
+        self.missing = missing
+        self.types = {400: 35, 407: 35}
+        self.writes = []
+
+    def read_holding_registers(self, addr, start, count, **kw):
+        if (start, count) == (569, 4):
+            return st(self.generation)[:4] if self.generation else self._result(self.missing)
+        if (start, count) == (270, 2):
+            return [123, 1]
+        return ai_words(self.types[start], 0)[:count]
+
+    def read_input_registers(self, addr, start, count, **kw):
+        if (start, count) == (105, 2):
+            return [3600, 0]
+        return super().read_input_registers(addr, start, count, **kw)
+
+    def write_register(self, addr, start, value, **kw):
+        self.writes.append((start, value))
+        self.types[start] = value
+        if self.generation:
+            self.generation += 1
+
+
+class TestMrAiFences(unittest.TestCase):
+    def setUp(self):
+        for name in ("_sensor_types", "_sensor_type_confirmations"):
+            patched = patch.object(mr.DeviceLiveCache, name, {})
+            patched.start()
+            self.addCleanup(patched.stop)
+        for patched in (patch.object(mr.DeviceLiveCache, "flush_file"),
+                        patch.object(mr.DeviceLiveCache, "set_online")):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def poller(self, count=1):
+        p = mr.MR02mPoller({"id": "mr-fences", "type": "mr02m", "address": 6}, Recorder())
+        p._mod_type = 12
+        p._ai = p._fmb_ai = count
+        p.log_poll_fail = lambda *args: None
+        persist = patch.object(p, "_persist_ai_sensor_types")
+        persist.start()
+        self.addCleanup(persist.stop)
+        return p
+
+    @staticmethod
+    def poll(p, wire):
+        with patch.object(p, "get_port", return_value=wire):
+            p._poll_ai_ao()
+
+    def test_bad_pair_cannot_revive_a_previous_generation_on_either_leg(self):
+        for suffix, confirmed, current in ((11, 7, 8), (12, 7, 8), (12, 65534, 1)):
+            for bad_p, bad_n in ((65535, 41), (65535, 0), (22, 41), (41, 65535)):
+                with self.subTest(app=suffix, generation=current, p=bad_p, n=bad_n):
+                    p = self.poller(2)
+                    command = AiCommandPort(confirmed - 2)
+                    with patch.object(p, "get_port", return_value=command):
+                        p._writeback_ai_type(1, 41)
+                    self.assertEqual(command.writes, [(400, 41), (407, 41)])
+                    self.assertEqual(command.generation, confirmed)
+                    p._persist_ai_sensor_types.assert_called_once_with({1: 41, 2: 41})
+
+                    def observe(gen, raw, first=41, second=0):
+                        status = st(gen, CAP | 3 if suffix == 12 else 0)
+                        words = ai_words(first, raw) + ai_words(second, 55)
+                        self.poll(p, FakePort([status, status], [words], version=(1, 0, 13, suffix)))
+
+                    observe(current, 100, bad_p, bad_n)
+                    self.assertEqual(dict(p.pub.errors)["ai_2"], "r")
+                    before = list(p.pub.values), list(p.pub.units)
+                    for raw in (700, 800):
+                        observe(confirmed, raw)
+                    self.assertEqual((p.pub.values, p.pub.units), before)
+                    self.assertEqual(dict(p.pub.errors), {"ai_1": "r", "ai_2": "r"})
+                    recovered = 41 if bad_p == 41 else 22
+                    if suffix == 11:
+                        observe(current, 850, recovered)
+                    observe(current, 900, recovered)
+                    self.assertEqual(dict(p.pub.values), {"ai_1": "90.0", "ai_2": "90.0"})
+                    self.assertEqual(dict(p.pub.errors), {"ai_1": "", "ai_2": ""})
+                    p._persist_ai_sensor_types.assert_called_once_with({1: 41, 2: 41})
+
+    def test_poll_only_pair_rejects_rollback_and_recovers_without_a_write(self):
+        for suffix, initial, current in ((11, 7, 8), (12, 7, 8), (12, 65534, 1)):
+            with self.subTest(app=suffix, generation=current):
+                p = self.poller(2)
+
+                def observe(gen, raw, parent=41, child=0, high=3000):
+                    status = st(gen, CAP | 3 if suffix == 12 else 0)
+                    words = ai_words(parent, raw, 0, high) + ai_words(child, raw, 0, 2000)
+                    self.poll(p, FakePort([status, status], [words], version=(1, 0, 13, suffix)))
+
+                observe(initial, 100)
+                first = [("ai_1", "10.0"), ("ai_2", "10.0")]
+                self.assertEqual(p.pub.values, first)
+                observe(current, 200, 65535)
+                observe(initial, 700)
+                observe(initial, 800)
+                self.assertEqual(p.pub.values, first)
+                self.assertEqual(dict(p.pub.errors), {"ai_1": "r", "ai_2": "r"})
+                observe(current, 300)
+                self.assertEqual(dict(p.pub.values), {"ai_1": "30.0", "ai_2": "30.0"})
+
+                # No MQTT command owns this generation. An external change
+                # of type or span still follows the ordinary freshness rules.
+                if suffix == 11:
+                    observe(current, 400, 35, 39)
+                    self.assertEqual(dict(p.pub.values), {"ai_1": "30.0", "ai_2": "30.0"})
+                observe(current, 500, 35, 39)
+                self.assertEqual(dict(p.pub.units), {"ai_1": "V", "ai_2": "mA"})
+                if suffix == 11:
+                    observe(current, 600, 35, 39, 2500)
+                    self.assertEqual(dict(p.pub.values)["ai_1"], "5.0")
+                observe(current, 650, 35, 39, 2500)
+                self.assertEqual(dict(p.pub.values), {"ai_1": "650", "ai_2": "6.5"})
+                p.fmb_firmware_invalidate()
+                if suffix == 11:
+                    observe(initial, 200)
+                observe(initial, 250)
+                self.assertEqual(dict(p.pub.values), {"ai_1": "25.0", "ai_2": "25.0"})
+                self.assertEqual(dict(p.pub.errors), {"ai_1": "", "ai_2": ""})
+                p._persist_ai_sensor_types.assert_not_called()
+                self.assertNotIn(p.device_id, mr.DeviceLiveCache._sensor_type_confirmations)
+
+    def test_first_coherent_status_counts_even_when_the_first_type_is_invalid(self):
+        for suffix in (10, 11, 12):
+            with self.subTest(app=suffix):
+                p = self.poller()
+                for generation, code in ((8, 65535), (7, 35), (8 + 32767, 35), (8, 35)):
+                    self.assertEqual(p.pub.values, [])
+                    status = st(generation, CAP | 1 if suffix == 12 else 0)
+                    self.poll(p, FakePort([status, status], [ai_words(code, 700)],
+                                          version=(1, 0, 13, suffix)))
+                self.assertEqual(p.pub.values, [("ai_1", "7.0")])
+
+    def test_plain_fc03_without_apply_status_never_invents_a_generation(self):
+        p = self.poller()
+        for code, raw, high in ((35, 700, 3000), (39, 800, 2000)):
+            self.poll(p, FakePort([[0] * 5] * 2, [ai_words(code, raw, 0, high)],
+                                  version=(1, 0, 12, 27)))
+        self.assertEqual(p.pub.values, [("ai_1", "7.0"), ("ai_1", "8.0")])
+        self.assertEqual(p._ai_generation_floor, {})
+        self.assertFalse(p._ai_apply_required)
+
+    def test_first_ready_survives_a_failed_sample_for_both_writers(self):
+        for suffix in (11, 12):
+            for startup in (False, True):
+                for missing in ([0] * 4, OSError("Modbus exception 2 on FC03")):
+                    with self.subTest(app=suffix, startup=startup, missing=missing):
+                        p = self.poller()
+                        status = st(5, CAP | 1 if suffix == 12 else 0)
+                        self.poll(p, FakePort([status], faults=[TimeoutError()], version=(1, 0, 13, suffix)))
+                        self.assertEqual(p.pub.errors, [("ai_1", "r")])
+                        command = AiCommandPort(missing=missing)
+                        with patch.object(p, "get_port", return_value=command):
+                            if startup:
+                                p._channels = {"ai": [{"ch": 1, "sensor_type": 39}]}
+                                p._apply_configured_ai_sensor_types()
+                            else:
+                                p._writeback_ai_type(1, 39)
+                            self.assertEqual(command.writes, [])
+                            self.assertEqual(p.pub.errors[-1], ("ai_1", "w"))
+                            p._persist_ai_sensor_types.assert_not_called()
+                            command.generation = 5
+                            p._writeback_ai_type(1, 39)
+                        self.assertEqual(command.writes, [(400, 39)])
+                        p._persist_ai_sensor_types.assert_called_once_with({1: 39})
+                        self.assertEqual(p.pub.errors[-1], ("ai_1", "r"))
+                        for raw in ((700, 800) if suffix == 11 else (800,)):
+                            self.assertEqual(p.pub.values, [])
+                            ready = st(6, CAP | 1 if suffix == 12 else 0)
+                            self.poll(p, FakePort([ready, ready], [ai_words(39, raw, 0, 2000)],
+                                                  version=(1, 0, 13, suffix)))
+                        self.assertEqual(p.pub.values, [("ai_1", "8.0")])
+
+    def test_partial_pair_cannot_fall_back_to_a_legacy_retry(self):
+        for suffix in (11, 12):
+            with self.subTest(app=suffix):
+                p = self.poller(2)
+                status = st(5, CAP | 3 if suffix == 12 else 0)
+                self.poll(p, FakePort([status], faults=[TimeoutError()], version=(1, 0, 13, suffix)))
+                self.assertEqual(p._ai_mode, "published" if suffix == 12 else "transition")
+                self.assertTrue(p._ai_apply_required)
+                command = AiCommandPort(5)
+                write = command.write_register
+
+                def lose_status(*args, **kwargs):
+                    write(*args, **kwargs)
+                    command.generation = None
+
+                command.write_register = lose_status
+                with patch.object(p, "get_port", return_value=command):
+                    p._writeback_ai_type(1, 41)
+                    p._writeback_ai_type(1, 41)
+                self.assertEqual(command.writes, [(400, 41)])
+                self.assertEqual(dict(p.pub.errors), {"ai_1": "w", "ai_2": "w"})
+                self.assertEqual(p.pub.values, [])
+                p._persist_ai_sensor_types.assert_not_called()
+
+    def test_new_status_after_legacy_admission_cancels_each_unsent_write(self):
+        apply = mr._AiApply.apply
+        for suffix in (11, 12):
+            for startup in (False, True):
+                for index in (0, 1):
+                    with self.subTest(app=suffix, startup=startup, before_leg=index + 1):
+                        p = self.poller(2)
+                        command = AiCommandPort()
+                        status = st(5, CAP | 3 if suffix == 12 else 0)
+                        wire = FakePort([status], faults=[TimeoutError()], version=(1, 0, 13, suffix))
+                        poll = self.poll
+
+                        class Interleaved(dict):
+                            def items(self):
+                                # The second idle check has returned. Yield to
+                                # the poller before P or between the two FC06s.
+                                for i, item in enumerate(super().items()):
+                                    if i == index:
+                                        poll(p, wire)
+                                    yield item
+
+                        def interleave(op, changes, affected, generation):
+                            return apply(op, Interleaved(changes), affected, generation)
+
+                        with patch.object(p, "get_port", return_value=command), \
+                                patch.object(mr._AiApply, "apply", interleave):
+                            if startup:
+                                p._channels = {"ai": [{"ch": 1, "sensor_type": 41}]}
+                                p._apply_configured_ai_sensor_types()
+                            else:
+                                p._writeback_ai_type(1, 41)
+                        self.assertTrue(p._ai_apply_required)
+                        self.assertEqual(wire.calls[-1], (4, 107, 2))
+                        self.assertEqual(command.writes, [(400, 41)][:index])
+                        self.assertEqual(dict(p.pub.errors), {"ai_1": "w", "ai_2": "w"})
+                        self.assertEqual(p.pub.values, [])
+                        p._persist_ai_sensor_types.assert_not_called()
+
+    def test_wait_for_a_status_probe_cannot_extend_the_legacy_write_deadline(self):
+        p = self.poller()
+        command = AiCommandPort()
+        with patch.object(p, "get_port", return_value=command), \
+                patch.object(p, "_ai_status_lock") as gate:
+            # Four absent status reads finish. A poll still owns the gate
+            # when the remaining command budget expires before the FC06.
+            gate.acquire.side_effect = [True] * 4 + [False]
+            p._writeback_ai_type(1, 39)
+        waits = [call.kwargs["timeout"] for call in gate.acquire.call_args_list]
+        self.assertEqual(len(waits), 5)
+        self.assertTrue(0 < waits[-1] <= waits[0] <= 12)
+        self.assertEqual(gate.release.call_count, 4)
+        self.assertEqual(command.writes, [])
+        self.assertEqual(p.pub.errors[-1], ("ai_1", "w"))
+        p._persist_ai_sensor_types.assert_not_called()
+
+    def test_failed_first_read_cannot_enable_an_older_publication_path_until_reboot(self):
+        for suffix in (11, 12):
+            with self.subTest(app=suffix):
+                p = self.poller()
+                status = st(5, CAP | 1 if suffix == 12 else 0)
+                self.poll(p, FakePort([status], faults=[TimeoutError()], version=(1, 0, 13, suffix)))
+                self.poll(p, FakePort([TimeoutError()]))
+                older = st(5, 0)
+                self.poll(p, FakePort([older, older], [ai_words(35, 700)], version=(1, 0, 13, suffix - 1)))
+                self.assertEqual(p.pub.values, [])
+                p.fmb_firmware_invalidate()
+                self.poll(p, FakePort([older, older], [ai_words(35, 800)], version=(1, 0, 13, 10)))
+                self.assertEqual(p.pub.values, [("ai_1", "8.0")])
+
+    def test_one_valid_status_binds_the_boot_even_when_the_next_probe_fails(self):
+        holding = FakePort([OSError("Modbus exception 2 on FC04")], version=(1, 0, 13, 11))
+        replies = iter([st()[:4], TimeoutError()])
+        holding.read_holding_registers = lambda *args: holding._result(next(replies))
+        for wire in (holding, FakePort([st(ready=0)], version=TimeoutError()),
+                     FakePort([[0] * 5, st()], [ai_words(35, 700)], version=(1, 0, 12, 27))):
+            with self.subTest(version=wire.version):
+                p = self.poller()
+                self.poll(p, wire)
+                self.assertEqual(p.pub.values, [])
+                command = AiCommandPort()
+                with patch.object(p, "get_port", return_value=command):
+                    p._writeback_ai_type(1, 39)
+                self.assertEqual(command.writes, [])
+                self.assertEqual(p.pub.errors[-1], ("ai_1", "w"))
+
+    def test_trailing_ready_also_prevents_a_protocol_downgrade(self):
+        p = self.poller()
+        self.poll(p, FakePort([[0] * 5, st()], [ai_words(35, 700)], version=(1, 0, 12, 27)))
+        self.poll(p, MatrixPort(1, 11, ai_words(35, 800)))
+        self.assertEqual(p.pub.values, [])
+        self.poll(p, MatrixPort(1, 12, ai_words(35, 900)))
+        self.assertEqual(p.pub.values, [("ai_1", "9.0")])
+
+    def test_reboot_during_probe_cannot_restore_a_previous_boots_requirement(self):
+        p = self.poller()
+        wire = FakePort([st()], faults=[TimeoutError()])
+        read = wire.read_input_registers
+
+        def reboot_on_return(*args):
+            reply = read(*args)
+            p.fmb_firmware_invalidate()
+            return reply
+
+        wire.read_input_registers = reboot_on_return
+        self.poll(p, wire)
+        command = AiCommandPort()
+        with patch.object(p, "get_port", return_value=command):
+            p._writeback_ai_type(1, 39)
+        self.assertEqual(command.writes, [(400, 39)])
+        self.assertEqual(p.pub.values, [])
+        self.assertEqual(p.pub.errors[-1], ("ai_1", "w"))
+
+
 class TestMrAiMatrix(unittest.TestCase):
     def setUp(self):
         self.pub = Recorder()

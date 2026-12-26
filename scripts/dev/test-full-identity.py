@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# comment-mutation-proof-exempt: executes the overlay producer on a disposable donor and compares contents, metadata and refusal state.
 """Check the FULL overlay on disposable, unmounted ext4 files using e2fsprogs."""
 import hashlib
 from pathlib import Path
@@ -6,6 +7,7 @@ import runpy
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,6 +18,7 @@ IDENTITY = runpy.run_path(str(IMAGING / "full-identity.py"))
 # Keep the expected release paths independent of the producer's file map.
 REQUIRED = (
     "/opt/sa02m-alice/sa02m_alice/client/auto_provision.py",
+    "/opt/sa02m-alice/sa02m_alice/client/converters.py",
     "/opt/sa02m-alice/sa02m_alice/client/device_registry.py",
     "/opt/sa02m-alice/sa02m_alice/client/main.py",
     "/opt/sa02m-alice/sa02m_alice/client/state_sender.py",
@@ -27,6 +30,23 @@ REQUIRED = (
 STAMP = "/var/lib/sa02m-web-build/deployed_commit"
 PIN = "/etc/sa02m-mac.conf"
 STALE = b"old module\n"
+
+
+class FullInventory(unittest.TestCase):
+    def test_version_and_modules_come_from_the_requested_revision(self):
+        def blob(command, *, cwd):
+            self.assertEqual(cwd, ROOT)
+            if command == ["git", "show", "-s", "--format=%ct", "revision"]:
+                return b"1"
+            self.assertEqual(command[:2], ["git", "show"])
+            return command[2].encode()
+
+        with patch.object(subprocess, "check_output", side_effect=blob):
+            targets = IDENTITY["contents"](ROOT, "revision")
+        for path in REQUIRED:
+            self.assertEqual(targets.get(path), (("revision:" + path[1:]).encode(), 0, 0o644), path)
+        self.assertEqual(targets.get("/var/www/network_config/VERSION"),
+                         (b"revision:www/network_config/VERSION", 33, 0o644))
 
 
 class FullIdentity(unittest.TestCase):

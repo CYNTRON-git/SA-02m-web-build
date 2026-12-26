@@ -40,7 +40,7 @@ def contents(root, commit):
     for directory, names in (
         ("opt/sa02m-flasher/sa02m_flasher", ("firmware_repo.py", "runner.py")),
         ("opt/sa02m-alice/sa02m_alice/client",
-         ("auto_provision.py", "device_registry.py", "main.py", "state_sender.py")),
+         ("auto_provision.py", "converters.py", "device_registry.py", "main.py", "state_sender.py")),
         ("opt/sa02m-rules/sa02m_rules", ("engine.py", "logic_templates.py")),
         ("opt/sa02m-modbus-mqtt", ("bridge_dtv_ce.py", "bridge_mr02m.py")),
     ):

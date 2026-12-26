@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import copy
 import logging
-import math
 import os
 import re
 import threading
@@ -28,6 +27,7 @@ from ..common import constants as C
 from ..common.config_store import devices_lock, load_devices, save_devices
 from ..config import models
 from ..config.topics import YAML_CANDIDATES
+from .converters import mqtt_float_value
 
 log = logging.getLogger("sa02m_alice.provision")
 
@@ -694,11 +694,7 @@ class AutoProvisioner:
             return None
         mid = m.group(1)
         if is_dtv_id(mid) and m.group(2) in _DTV_DISTANCE:
-            try:
-                cm = float(payload)
-            except (TypeError, ValueError, OverflowError):
-                return None
-            if not math.isfinite(cm) or cm < 0:
+            if mqtt_float_value(payload, "target_distance") is None:
                 return None
         if is_dtv_id(mid):
             # The first control can restart settling while tick reads YAML.

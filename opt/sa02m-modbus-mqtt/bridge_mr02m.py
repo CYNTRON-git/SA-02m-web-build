@@ -22,6 +22,7 @@ from bridge_device import DevicePoller
 from bridge_bus import TRANSPORT_RTU_TCP
 from bridge_mqtt import DeviceLiveCache, MQTTPublisher, _make_title
 from bridge_serial import (
+    before_deadline,
     FMB_EVT_COIL, FMB_EVT_HOLDING, FMB_EVT_INPUT,
     MODBUS_INTER_FRAME_DELAY_S, MODBUS_POST_AI_BLOCK_GAP_S,
 )
@@ -148,11 +149,18 @@ class _AiApply:
             if old_serial != serial or not old_uptime <= uptime <= old_uptime + time.monotonic() - previous + 1:
                 raise IOError("AI module restarted or changed during verification")
 
+    def check_legacy(self):
+        with self.poller._ai_state_lock:
+            if self.poller._ai_apply_required:
+                raise IOError("AI application status lost")
+
     def status(self):
         previous = None
         while True:
             try:
-                words = self.read(_MR_AI_APPLY_START, 4)
+                with before_deadline(self.poller._ai_status_lock, self.deadline):
+                    words = self.read(_MR_AI_APPLY_START, 4)
+                    self.poller._record_ai_status(self.boot_epoch, words)
             except OSError as exc:
                 if self.last is not None or str(exc) != "Modbus exception 2 on FC03":
                     raise
@@ -162,15 +170,10 @@ class _AiApply:
                     raise IOError("AI application status changed")
                 self.absent = words
                 if words == previous:
-                    with self.poller._ai_state_lock:
-                        if self.poller._ai_apply_required:
-                            raise IOError("AI application status lost")
+                    self.check_legacy()
                     return None
             else:
-                flags, accepted, completed = _ai_status_words(words)
-                with self.poller._ai_state_lock:
-                    self.check()
-                    self.poller._ai_apply_required = True
+                flags, accepted, completed = words[1:]
                 if self.absent is not None:
                     raise IOError("AI application status changed")
                 if self.last:
@@ -207,7 +210,14 @@ class _AiApply:
         if self.idle(generation) != generation:
             raise IOError("AI type generation unavailable")
         for ch, code in changes.items():
-            self.exchange(self.poller.get_port().write_register, self.reg(ch), code)
+            write = self.poller.get_port().write_register
+            if generation is None:
+                # A poll can discover status after idle or between P and N.
+                with before_deadline(self.poller._ai_status_lock, self.deadline):
+                    self.check_legacy()
+                    self.exchange(write, self.reg(ch), code)
+            else:
+                self.exchange(write, self.reg(ch), code)
             # ScanHold is raised before sending. A lost ACK is a transport
             # error and never takes the path which resumes a paused setup.
             self.attempted = True
@@ -256,6 +266,9 @@ class MR02mPoller(DevicePoller):
         self._ai_types: dict[int, int] = {}
         self._ai_spans: dict[int, tuple[int, int] | None] = {}
         self._ai_state_lock = threading.RLock()
+        # Per module, one status exchange or one legacy FC06 at a time.
+        # Acquire before the state lock and never hold the latter over I/O.
+        self._ai_status_lock = threading.RLock()
         self._ai_unconfirmed: set[int] = set()
         self._ai_startup_observe: set[int] = set()
         self._ai_epoch = 0
@@ -935,9 +948,31 @@ class MR02mPoller(DevicePoller):
             self.mark_fail()
             raise
 
-    def _ai_holding_status(self):
-        words = self._ai_probe(_MR_AI_APPLY_START, 4, holding=True)
-        if words != self._ai_probe(_MR_AI_APPLY_START, 4, holding=True):
+    def _ai_status_probe(self, boot_epoch, *, holding=False):
+        with self._ai_status_lock:
+            words = self._ai_probe(_MR_AI_APPLY_START, 4 if holding else 5, holding=holding)
+            self._record_ai_status(boot_epoch, words)
+            return words
+
+    def _record_ai_status(self, boot_epoch, words):
+        if words is None:
+            return
+        status = _ai_status_words(words[:4]) if any(words[:4]) else None
+        # Either side of the snapshot can prove support, even if the next
+        # probe fails or a changed generation disqualifies the measurement.
+        with self._ai_state_lock:
+            if boot_epoch != self._ai_boot_epoch:
+                raise IOError("MR AI module rebooted during status probe")
+            if status is not None:
+                self._ai_apply_required = True
+            if len(words) == 5 and words[4] & _MR_AI_PUBLISHED_CAP:
+                self._check_ai_bitmap(words)
+                if status is not None and status[0] == 1 and status[1] == status[2]:
+                    self._ai_mode = "published"
+
+    def _ai_holding_status(self, boot_epoch):
+        words = self._ai_status_probe(boot_epoch, holding=True)
+        if words != self._ai_status_probe(boot_epoch, holding=True):
             raise IOError("unstable MR AI holding status")
         return words
 
@@ -951,11 +986,10 @@ class MR02mPoller(DevicePoller):
                 or words[:4] == (0,) * 4):
             raise IOError("unexpected MR AI publication bitmap")
 
-    def _read_ai_observation(self):
-        before = self._ai_probe(_MR_AI_APPLY_START, 5)
+    def _read_ai_observation(self, boot_epoch):
+        before = self._ai_status_probe(boot_epoch)
         status = before[:4] if before is not None else None
         if before is not None and before[4] & _MR_AI_PUBLISHED_CAP:
-            self._check_ai_bitmap(before)
             mode = "published"
         else:
             if self._ai_published_capability is True or (before is not None and before[4]):
@@ -966,12 +1000,12 @@ class MR02mPoller(DevicePoller):
                 raise IOError("MR AI publication protocol changed without reboot")
             if version >= _MR_AI_APPLY_MIN_APP:
                 if before is None:
-                    status = self._ai_holding_status()
+                    status = self._ai_holding_status(boot_epoch)
                 if status == (0,) * 4:
                     raise IOError("MR AI configuration status unavailable for this APP")
         generation = None
         if status is not None and status != (0,) * 4:
-            flags, accepted, completed = _ai_status_words(status)
+            flags, accepted, completed = status[1:]
             if flags != 1 or accepted != completed:
                 raise IOError("MR AI configuration not settled")
             generation = completed
@@ -981,15 +1015,22 @@ class MR02mPoller(DevicePoller):
             block = self._read_ai_holding_block()
             valid = None
         else:
+            # READY proves the stronger protocol before either fault read.
+            # A partial poll must never enable immediate FC03 publication.
+            if mode == "transition":
+                with self._ai_state_lock:
+                    if boot_epoch != self._ai_boot_epoch or self._ai_mode == "published":
+                        raise IOError("MR AI publication protocol changed during probe")
+                    self._ai_mode = mode
             faults0 = self._ai_input_words(107, 2)
             block = self._read_ai_block(input_regs=True)
             faults1 = self._ai_input_words(107, 2)
             valid = ((1 << self._ai) - 1) & ~(faults0[0] | faults0[1] | faults1[0] | faults1[1])
             if mode == "published":
                 valid &= before[4]
-        if before is None and status is not None and status != self._ai_holding_status():
+        if before is None and status is not None and status != self._ai_holding_status(boot_epoch):
             raise IOError("MR AI holding generation changed during read")
-        if before != self._ai_probe(_MR_AI_APPLY_START, 5):
+        if before != self._ai_status_probe(boot_epoch):
             raise IOError("MR AI publication context changed during read")
         return block, mode, valid, generation
 
@@ -999,12 +1040,13 @@ class MR02mPoller(DevicePoller):
         if self._ai > 0:
             with self._ai_state_lock:
                 epoch = self._ai_epoch
+                boot_epoch = self._ai_boot_epoch
                 startup = set(self._ai_startup_observe)
             if startup:
                 self._observe_startup_ai(startup, epoch)
             started = time.monotonic()
             try:
-                block, mode, valid, generation = self._read_ai_observation()
+                block, mode, valid, generation = self._read_ai_observation(boot_epoch)
             except ScanHold:
                 raise
             except (OSError, RuntimeError) as exc:
@@ -1014,8 +1056,6 @@ class MR02mPoller(DevicePoller):
                 if epoch == self._ai_epoch:
                     if block is not None:
                         self._ai_mode = mode
-                        if generation is not None:
-                            self._ai_apply_required = True
                     for i in range(1, self._ai + 1):
                         if (i in self._ai_unconfirmed or not self._ch_enabled("ai", i)
                                 or started < self._ai_event_floor.get(i, float("-inf"))
@@ -1063,6 +1103,19 @@ class MR02mPoller(DevicePoller):
             self.pub.pub_error(self.device_id, f"ai_{ch}", "r")
 
     def _publish_ai_observation(self, i, block, valid_mask=None, generation=None):
+        # The status brackets the whole block. A missing channel or a bad P
+        # type can invalidate a sample, but cannot undo that generation for N.
+        expected, confirmed = self._ai_expected_type.get(i, (None, None))
+        previous = self._ai_generation_floor.get(i, confirmed)
+        if previous is not None and generation != previous:
+            step = _ai_generation_step(previous, generation) if generation else 0
+            if (not 0 < step < _MR_AI_GENERATION_MAX // 2
+                    or (generation < previous and self._ai_mode != "published")):
+                self._ai_read_failed(i)
+                return
+        if generation is not None:
+            # Poll-only devices have no command receipt to seed the first generation.
+            self._ai_generation_floor[i] = generation
         off = (i - 1) * MR02M_AI_CHANNEL_STRIDE
         regs = block[off:off + MR02M_AI_CHANNEL_STRIDE]
         if any(r is None for r in regs):
@@ -1082,16 +1135,6 @@ class MR02mPoller(DevicePoller):
             elif self._ai_mirror_type_from_parent(dev_st) and parent_code != dev_st:
                 self._ai_read_failed(i)
                 return
-        expected, confirmed = self._ai_expected_type.get(i, (None, None))
-        previous = self._ai_generation_floor.get(i, confirmed)
-        if previous is not None and generation != previous:
-            step = _ai_generation_step(previous, generation) if generation else 0
-            if (not 0 < step < _MR_AI_GENERATION_MAX // 2
-                    or (generation < previous and self._ai_mode != "published")):
-                self._ai_read_failed(i)
-                return
-            # Keep delayed older observations out even after the first good sample.
-            self._ai_generation_floor[i] = generation
         if dev_st not in AI_SENSOR_TYPES:
             self._ai_read_failed(i)
             return

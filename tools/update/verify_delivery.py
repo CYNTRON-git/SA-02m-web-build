@@ -25,6 +25,7 @@ from lib.fit import validate_fit  # noqa: E402
 # Keep the expected live locations independent of the candidate's deploy map.
 _DIRECT = (
     "opt/sa02m-alice/sa02m_alice/client/auto_provision.py",
+    "opt/sa02m-alice/sa02m_alice/client/converters.py",
     "opt/sa02m-alice/sa02m_alice/client/device_registry.py",
     "opt/sa02m-alice/sa02m_alice/client/main.py",
     "opt/sa02m-alice/sa02m_alice/client/state_sender.py",
@@ -35,15 +36,19 @@ _DIRECT = (
     "opt/sa02m-update/lib/config_archive_policy.py",
     "etc/systemd/system/sa02m-iface-canonical-retry.service",
 )
+VERSION = "www/network_config/VERSION"
 REQUIRED = {
     **{src: ("/" + src, "0644") for src in _DIRECT},
     **package._MAC_INPUTS,
+    "usr/local/sbin/sa02m-eth-early.sh": ("/usr/local/sbin/sa02m-eth-early.sh", "0755"),
+    "etc/systemd/sa02m-eth-early.service": ("/etc/systemd/system/sa02m-eth-early.service", "0644"),
     "etc/sa02m-update-runner.sh": ("/usr/local/libexec/sa02m-update-runner", "0755"),
     "etc/fix-eth.sh": ("/usr/local/bin/fix-eth.sh", "0755"),
     "etc/sa02m-iface-conf-write.sh": ("/usr/local/sbin/sa02m-iface-conf-write.sh", "0755"),
     "etc/sa02m-restore-backup.sh": ("/usr/local/sbin/sa02m-restore-backup.sh", "0755"),
     "etc/sa02m-web-backup.sh": ("/usr/local/sbin/sa02m-web-backup.sh", "0755"),
     "etc/sa02m-factory-reset-runner.sh": ("/usr/local/libexec/sa02m-factory-reset-runner", "0755"),
+    VERSION: ("/var/www/network_config/VERSION", "0644"),
 }
 
 
@@ -74,23 +79,32 @@ def _read(root: Path, name: str, size: int | None = None) -> bytes:
         raise ValueError(f"cannot read {name} under {root}: {exc.strerror}") from exc
 
 
-def _compare(source_root, read_delivery) -> list[str]:
+def _compare(source_root, read_delivery, version=None) -> list[str]:
     checked = []
     for src, (dst, _) in REQUIRED.items():
         expected = _read(source_root, src)
         if read_delivery(src, dst, len(expected)) != expected:
             raise ValueError(f"content mismatch: {src} -> {dst}")
+        if src == VERSION and version is not None:
+            # health_check strips CR and takes the first strictly numeric
+            # version line. The FIT inspector also accepts surrounding spaces.
+            got = re.search(rb"^[0-9]+(?:\.[0-9]+){1,3}$", expected.replace(b"\r", b""), re.M)
+            if not got or got[0].decode("ascii") != version:
+                raise ValueError("VERSION does not match the runner health check")
         checked.append(dst)
     return checked
 
 
 def _check_deploy(manifest: dict) -> None:
+    if manifest["services"]["health"]["version_file"] != REQUIRED[VERSION][0]:
+        raise ValueError("health check must read the deployed VERSION")
     deleted = {PurePosixPath(path) for path in manifest["delete"]}
     for src, (dst, mode) in REQUIRED.items():
         entries = [item for item in manifest["deploy"]
                    if PurePosixPath(item["src"]) == PurePosixPath(src)
                    or PurePosixPath(item["dst"]) == PurePosixPath(dst)]
-        if entries != [dict(src=src, dst=dst, mode=mode, owner="root:root")]:
+        owner = "www-data:www-data" if src == VERSION else "root:root"
+        if entries != [dict(src=src, dst=dst, mode=mode, owner=owner)]:
             raise ValueError(f"missing, ambiguous or incorrect deployment: {src} -> {dst}")
         if deleted.intersection((PurePosixPath(dst), *PurePosixPath(dst).parents)):
             raise ValueError(f"deployment conflicts with delete: {dst}")
@@ -134,7 +148,7 @@ def verify_fit(path: Path, source_root: Path = ROOT, *, trusted_keys_dir: Path =
         overlay = Path(tmp) / "overlay"
         _check_deploy(info["manifest"])
         _stage_selected(verified, overlay)
-        checked = _compare(source_root, lambda src, dst, size: _read(overlay, src, size))
+        checked = _compare(source_root, lambda src, dst, size: _read(overlay, src, size), info["manifest"]["version"])
         _check_migration(info["manifest"], overlay)
         return checked
 

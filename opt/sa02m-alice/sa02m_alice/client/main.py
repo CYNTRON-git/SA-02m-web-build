@@ -201,11 +201,16 @@ def _emit_cache_snapshot(
     """
     if sender is None:
         return
-    entries = registry.query_devices()
-    sender.offer_snapshot([d for d in entries if not d.get("error_code")])
-    stubs = registry.unreachable_stubs(entries)
-    if stubs:
-        sender.offer_snapshot(stubs)
+
+    def collect(entries):
+        values = [d for d in entries if not d.get("error_code")]
+        return values + registry.unreachable_stubs(entries)
+
+    capture = getattr(sender, "offer_cache_snapshot", None)
+    if capture:
+        capture(lambda: registry.read_snapshot(collect))
+    else:
+        sender.offer_snapshot(collect(registry.query_devices()))
     sender.flush_now()
 
 
@@ -623,7 +628,11 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
         # grace for the topics a reload just added. Left-to-right short-circuit
         # keeps the grace lock off the live (non-retained) path entirely.
         suppress = _suppress_retained(cloud, retained, retained and (ignore_retained["active"] or grace.suppress(topic)))
-        if registry.note_mqtt(topic, payload, retained=suppress):
+        invalid_distances = set() if cloud else None
+        report = registry.note_mqtt(topic, payload, retained=suppress, invalid_distances=invalid_distances)
+        if invalid_distances and sender:
+            sender.invalidate_distances(invalid_distances)
+        if report:
             blocks = registry.state_blocks_for_topic(topic)
             if blocks and sender:
                 sender.offer(blocks)
@@ -634,7 +643,9 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
                     mqtt.subscribe(extra, qos=1)
                 except Exception as exc:
                     log.error("auto-provision subscribe failed for %s: %s", extra, exc)
-        if sender:
+        if sender and not (cloud and retained and ignore_retained["active"]):
+            # The initial retained flags belong to the settled snapshot.
+            # A real publication during that same window still goes live.
             # Gated inside the registry on the topic class: a value message
             # never pays the catalogue sweep, only a `/meta/error` flag does.
             stubs = registry.take_unreachable_transitions(topic)
@@ -736,10 +747,8 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
             ignore_retained["active"] = False
             if not cloud:
                 sender.start()
-            # A new session heard none of the last one's down-edges — and
-            # the retained burst above ran the per-message sweep while the
-            # sender was still stopped, marking stubs announced that never
-            # left. Forget both before the connect snapshot.
+            # Each session starts a fresh outage history. In the Yandex
+            # profile the retained sweep also ran before the sender started.
             registry.reset_announced_down()
             _emit_cache_snapshot(sender, registry)
             write_connected("Connected to %s" % label)

@@ -11,13 +11,20 @@ same_hardware() {
     cid=$(cat "$sys/device/cid") || return 1
     [ "$sid" = "$saved_sid" ] && [ "$cid" = "$saved_cid" ]
 }
+read_record() {
+    IFS=' ' read -r schema binding profile saved_sid saved_cid mode mac_size mac_hash key_size key_hash key_path extra || return 1
+    [ "$schema" = SA02M-BOARD-2 ] && [ -z "$extra" ] && [ "$binding" = "$receipt_pin" ] &&
+        [ "$profile" = sa02m-1eth ] && [ "$bond" = "$record_hash" ] || return 1
+    # Mirror the snapshot's key_path grammar before inspecting the old root.
+    [ "${#key_path}" -le 256 ] || return 1
+    case "$key_path" in /opt/*/*.key|/etc/*/*.key|/var/lib/*/*.key) ;; *) return 1 ;; esac
+    case "$key_path" in *[!a-zA-Z0-9_./-]*|*//*|*/.*) return 1 ;; esac
+}
 session_ok() {
     [ -d "$session" ] && [ ! -L "$session" ] &&
         [ "$(stat -c '%u:%g:%a' "$session")" = 0:0:700 ] || return 1
     check_file "$session/record" "$record_size" "$record_hash" || return 1
-    IFS=' ' read -r schema binding profile saved_sid saved_cid mode mac_size mac_hash key_size key_hash extra < "$session/record" || return 1
-    [ "$schema" = SA02M-BOARD-1 ] && [ -z "$extra" ] && [ "$binding" = "$receipt_pin" ] &&
-        [ "$profile" = sa02m-1eth ] && [ "$bond" = "$record_hash" ] || return 1
+    read_record < "$session/record" || return 1
     case "$saved_sid:$saved_cid" in
         *[!0-9a-f:]*|00000000000000000000000000000000:*|*:00000000000000000000000000000000|ffffffffffffffffffffffffffffffff:*|*:ffffffffffffffffffffffffffffffff) return 1 ;;
     esac
@@ -47,29 +54,55 @@ board_admit() {
     session_ok || die 'profile, SID, eMMC or backup mismatch'
     mkdir "$view" || die 'cannot create private mount point'
 }
-board_recheck() {
-    session_ok || die 'board identity or backup changed'
+check_marker() {
     marker=$media/.sa02m-incomplete
     resume=0
-    if [ "$key_size" = 0 ] && { [ -e "$marker" ] || [ -L "$marker" ]; }; then
-        [ -f "$marker" ] && [ ! -L "$marker" ] &&
-            [ "$(cat "$marker")" = "$bond" ] || die 'different interrupted enrollment'
+    if [ -L "$marker" ] || [ -e "$marker" ]; then
+        [ ! -L "$marker" ] && [ -f "$marker" ] && [ "$(stat -c %s "$marker")" = 65 ] &&
+            [ "$(cat "$marker")" = "$bond" ] || return 1
         resume=1
     fi
+}
+stored_keys_ok() {
+    # Never traverse a symlink in the old root, including a dangling parent.
+    found=
+    for candidate in "$key_path" /opt/mplc4/server/mplc.key /opt/mplc4/mplc.key /opt/mplc4/license.key; do
+        [ "$found" != "$candidate" ] || continue
+        old=$view
+        remaining=${candidate#/}
+        while :; do
+            old=$old/${remaining%%/*}
+            [ ! -L "$old" ] || return 1
+            [ -e "$old" ] || break
+            case "$remaining" in
+                */*) [ -d "$old" ] || return 1; remaining=${remaining#*/} ;;
+                *)
+                    [ -z "$found" ] && [ "$key_size" != 0 ] &&
+                        check_file "$old" "$key_size" "$key_hash" || return 1
+                    found=$candidate
+                    break ;;
+            esac
+        done
+    done
+    # A retry may see the newly written Golden, before or after restoration.
+    if [ "$resume" = 1 ] && { [ -z "$found" ] || [ "$found" = /opt/mplc4/server/mplc.key ]; }; then
+        return 0
+    fi
+    [ "$key_size" = 0 ] || [ "$found" = "$key_path" ]
+}
+board_recheck() {
+    session_ok || die 'board identity or backup changed'
+    check_marker || die 'different interrupted enrollment'
     # A previous new/awaiting snapshot must not erase a key issued later.
     # Never execute any of the files from the old system. A verified backup
     # remains usable on the same hardware after an interrupted installation.
     if [ -b "${target}p2" ] && mount -t ext4 -o ro,noload,nodev,nosuid,noexec "${target}p2" "$view"; then
         mounted=$view
-        for old in "$view"/opt/mplc4/server/mplc.key "$view"/opt/mplc4/mplc.key "$view"/opt/mplc4/license.key; do
-            if [ -e "$old" ] || [ -L "$old" ]; then
-                check_file "$old" "$key_size" "$key_hash" || die 'stored license differs from snapshot'
-            fi
-        done
+        stored_keys_ok || die 'stored license differs from snapshot'
         umount "$view" || die 'cannot release old root'
         mounted=
-    elif [ -b "${target}p2" ] && [ "$key_size" = 0 ] && [ "$resume" = 0 ]; then
-        die 'unreadable old root without confirmed license backup'
+    elif [ "$mode" != blank ] && [ "$resume" = 0 ]; then
+        die 'unreadable old root without matching interrupted installation'
     fi
     if [ "$resume" = 1 ]; then return 0; fi
     if [ "$mode" = blank ]; then
@@ -81,11 +114,9 @@ board_recheck() {
             die 'cannot check blank device'
         case "$pattern" in 0|f) ;; *) die 'not a blank eMMC' ;; esac
     fi
-    if [ "$key_size" = 0 ]; then
-        (set -C; printf '%s\n' "$bond" > "$marker") || die 'cannot retain initial write state'
-        sync || die 'cannot sync initial write state'
-        [ "$(cat "$marker")" = "$bond" ] || die 'initial write state changed'
-    fi
+    (set -C; printf '%s\n' "$bond" > "$marker") || die 'cannot retain initial write state'
+    sync || die 'cannot sync initial write state'
+    check_marker && [ "$resume" = 1 ] || die 'initial write state changed'
 }
 plain_parent() {
     [ -d "$1" ] && [ ! -L "$1" ]
@@ -149,9 +180,7 @@ board_restore() {
     if [ "$key_size" != 0 ]; then read_private "$key_dest" "$key_size" "$key_hash" || die 'license file restore failed'; fi
     umount "$view" || die 'cannot release restored root'
     mounted=
-    if [ "$key_size" = 0 ]; then
-        rm "$marker" || die 'cannot close factory enrollment'
-        sync || die 'cannot sync completed enrollment'
-    fi
+    rm "$marker" || die 'cannot close installation'
+    sync || die 'cannot sync completed installation'
     stage 'RESTORED: file checks passed; confirm MPLC separately after boot'
 }
