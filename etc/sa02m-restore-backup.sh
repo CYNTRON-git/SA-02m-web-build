@@ -103,7 +103,7 @@ DIR_SPEC = {
 }
 
 class RestoreRefused(Exception):
-    pass
+    BOARD_ONLY = frozenset(("/etc/sa02m-mac.conf", "/etc/sa02m_serial_profile.conf", "/etc/sa02m_hw_variant.conf"))
 
 # >>> trusted-path resolver — twin: etc/sa02m-web-backup.sh and
 # etc/sa02m-restore-backup.sh carry this block byte-identical (row
@@ -234,7 +234,17 @@ for ent in paths:
     if h != expect:
         errors.append(f"sha256 mismatch {dest}: {h} != {expect}")
         continue
-    why, _ = dest_check(dest)
+    if dest in RestoreRefused.BOARD_ONLY:
+        print(f"Kept local board identity: {dest}")
+        continue
+    why, target = dest_check(dest)
+    if target in RestoreRefused.BOARD_ONLY:
+        errors.append(f"board-specific destination: {dest}")
+        continue
+    if (target.startswith("/etc/network/interfaces.d/")
+            and re.search(rb"(?m)^[ \t]*hwaddress(?:[ \t]|$)", src.read_bytes())):
+        errors.append(f"network override would replace board MAC: {dest}")
+        continue
     if why:
         errors.append(why)
         continue
@@ -293,6 +303,7 @@ def atomic_install(src: Path, dest: str, fmode: int) -> None:
     # them follows a symlink planted later.
     why, target = dest_check(dest)
     if why is not None: raise RestoreRefused(why)
+    if target in RestoreRefused.BOARD_ONLY: raise RestoreRefused("board-specific destination")
     dest_p = Path(target)
     # The archive records mode, not owner. Keep the owner the board already
     # gives this path (/etc/sa02m_web.env and the Alice confs are root:www-data:

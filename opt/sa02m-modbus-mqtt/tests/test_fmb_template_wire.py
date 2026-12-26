@@ -50,6 +50,7 @@ class TemplateLineFraming(TestCase):
 
     def test_two_templates_share_one_8n2_handle_for_configure_poll_and_rearm(self):
         import bridge_serial
+        from bridge_fmb import FMB_MAX_POLL_TIME_S
 
         with ExitStack() as stack:
             stack.enter_context(mock.patch.object(bridge, "_pollers", []))
@@ -68,13 +69,19 @@ class TemplateLineFraming(TestCase):
             mgr = managers[key]
             ack1, ack2 = (with_crc(bytes([addr, 0x46, 0x18, 1, 1])) for addr in (1, 2))
             line.replies = [ack1, ack2, data(REBOOT, 0, addr=2), END, ack2]
+            # Stay on a single clock through the reboot and rearm. The host
+            # monotonic epoch may be less than the second fake timestamp.
+            clock = stack.enter_context(mock.patch("time.monotonic", return_value=0.0))
             mgr.configure_all(only_ready=True)
-            with mock.patch("time.monotonic", return_value=1.0):
-                mgr.configure_template_step()
-            with mock.patch("time.monotonic", return_value=2.0):
-                mgr.configure_template_step()
+            mgr.configure_template_step()
+            clock.return_value = 1.0
+            mgr.configure_template_step()
             self.assertEqual(mgr.event_burst(), 0)
             mgr.reconfigure_pending()
+            clock.return_value = 1.0 + FMB_MAX_POLL_TIME_S - 0.001
+            mgr.configure_template_step()
+            self.assertEqual(line.replies, [ack2])
+            clock.return_value = 1.0 + FMB_MAX_POLL_TIME_S
             mgr.configure_template_step()
             self.assertEqual(line.replies, [])
             self.assertEqual([(f[0], f[2]) for f in line.frames],

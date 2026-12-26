@@ -38,7 +38,12 @@ class Module:
         if self.lost_ack:
             raise OSError("ACK lost")
 
-    def read_input_registers(self, addr, reg, count, *, deadline):
+    def read_input_registers(self, addr, reg, count, *, deadline=None):
+        if (reg, count) == (569, 5):
+            return ([self.magic, self.flags, self.accepted, self.completed, 0]
+                    if self.magic else [0] * 5)
+        if (reg, count) == (320, 4):
+            return [1, 0, 13, 10] if self.magic else [1, 0, 12, 27]
         assert (reg, count) == (105, 2)
         assert deadline > time.monotonic()
         return [self.uptime & 65535, self.uptime >> 16]
@@ -128,6 +133,7 @@ class AiApplyBoundaryTests(unittest.TestCase):
         self.unchanged()
 
     def test_legacy_illegal_status_address_and_broken_link_are_distinct(self):
+        self.m.magic = 0  # This module also identifies as pre-1.0.12.28 on I320.
         read = self.m.read_holding_registers
         for message, expected in (("Modbus exception 2 on FC03", [(400, 37)]),
                                   ("bad CRC", [])):

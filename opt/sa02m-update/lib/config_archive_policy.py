@@ -275,6 +275,17 @@ def permissions(path, info):
 
 
 def validate_content(path, stream, size, *, live=False):
+    # MACs are controlled by the board, even when the archive is authentic.
+    if path.startswith("/etc/network/interfaces.d/") and not live:
+        if size > 65536:
+            raise ArchiveError("E_LIMIT")
+        offset = stream.tell()
+        try:
+            if re.search(rb"(?m)^[ \t]*hwaddress(?:[ \t]|$)", stream.read(size)):
+                raise ArchiveError("E_FORMAT")
+        finally:
+            stream.seek(offset)
+        return
     # Before the store split, a scenario document could also dispatch pending
     # notifications. Refuse those snapshots in both directions.
     if path.startswith(MQTT_TEMPLATES + "/") and not live:

@@ -85,7 +85,7 @@ class RecordingPub:
 
 
 class FakeModule:
-    """Holding registers of one AI module: type at 400+7*(ch-1), value at +3."""
+    """APP 1.0.13.10, with apply status and FC03 samples at 400+7*(ch-1)."""
 
     def __init__(self, types_by_ch: dict[int, int]):
         self.regs: dict[int, int] = {}
@@ -106,9 +106,13 @@ class FakeModule:
             return [16, 1]
         return [self.regs.get(reg + k, 0) for k in range(count)]
 
-    def read_input(self, addr, reg, count, **kwargs):
+    def read_input_registers(self, addr, reg, count, **kwargs):
         if (reg, count) == (105, 2):
             return [300, 0]
+        if (reg, count) == (569, 5):
+            return [0xA101, 1, self.generation, self.generation, 0]
+        if (reg, count) == (320, 4):
+            return [1, 0, 13, 10]
         raise AssertionError((reg, count))
 
     def write(self, addr, reg, value, **kwargs):
@@ -127,7 +131,7 @@ def _poller(ai_entries: list[dict], module: FakeModule, module_type: int = 6):
     p.write_register = module.write
     p.get_port = lambda: types.SimpleNamespace(
         read_holding_registers=module.read_holding,
-        read_input_registers=module.read_input, write_register=module.write)
+        read_input_registers=module.read_input_registers, write_register=module.write)
     return p, pub
 
 

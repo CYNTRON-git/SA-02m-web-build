@@ -222,8 +222,7 @@ class _RaisingPort:
 
 
 class _InitThenRaisePort(_RaisingPort):
-    """Answers the MR-02m module-type read (Input 0) until armed, then fails
-    every read — an initialised module that stops answering."""
+    """After identification, fail all data reads but still identify the AI protocol."""
 
     def __init__(self, module_type=1):
         super().__init__(IOError("boom"))
@@ -233,6 +232,9 @@ class _InitThenRaisePort(_RaisingPort):
     def read_input_registers(self, addr, start, count):
         if not self.armed and start == 0 and count == 1:
             return [self.module_type]
+        if self.armed and self.module_type == 6 and start in (320, 569):
+            from test_mr02m_ai_register_truth import FakeModule
+            return FakeModule({}).read_input_registers(addr, start, count)
         raise self.exc
 
 

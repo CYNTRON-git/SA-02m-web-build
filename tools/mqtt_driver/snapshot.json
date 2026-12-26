@@ -16,12 +16,12 @@
     "opt/sa02m-modbus-mqtt/bridge_carel.py": "17aa8abc54256a7429617df28e35df0c29a158ddcbd041363406c5fee80749d6",
     "opt/sa02m-modbus-mqtt/bridge_device.py": "375ee0832c3ca54de6bd4916746185f5ad683b5266526c4fda6a1a1311c718b7",
     "opt/sa02m-modbus-mqtt/bridge_dtv_catalog.py": "78b4f70bd8862e11203040ef5e7a96316d4d06ad8bf45f965472d87f0247684c",
-    "opt/sa02m-modbus-mqtt/bridge_dtv_ce.py": "bcd2ccd7c019a83fa2f4e57f5e6b89d4966370c375b5e718668315ab5152d5b9",
+    "opt/sa02m-modbus-mqtt/bridge_dtv_ce.py": "76435321a95aadc46606d1fb27509e24f065f910bcd4418c1aad04db15bace19",
     "opt/sa02m-modbus-mqtt/bridge_fmb.py": "7a4774f3a8d5b33193bf5efd1c18f606e67bc6ae9e1569b734b721d51f637206",
     "opt/sa02m-modbus-mqtt/bridge_led.py": "a9069d834efab9c126883e9d1115562e8b1861e30c5f671c04cdc3c028e1b078",
     "opt/sa02m-modbus-mqtt/bridge_meta.py": "c022c6ab58d1159faf5ed12afe2ceed4b68de8709c5655963dd875fa093d62c7",
     "opt/sa02m-modbus-mqtt/bridge_mqtt.py": "e2f1f1e29dbf4595265bd9d149514c04f49cc5cc333c177de2c4f05121c0bc13",
-    "opt/sa02m-modbus-mqtt/bridge_mr02m.py": "2d012288943599aebd0c9f24bf476ac4f4da2b9cdc28b687b07fa85e0e5b5293",
+    "opt/sa02m-modbus-mqtt/bridge_mr02m.py": "29bc74f502d34957b2077988d82d78d191173d4f628b9de04314230d14856dfb",
     "opt/sa02m-modbus-mqtt/bridge_mr02m_map.py": "04dc11dac7083f9630c1a6a8487fc2dccb3c3663f4c7c2ea2d65bf31f8b6c6b7",
     "opt/sa02m-modbus-mqtt/bridge_probe.py": "d98331b30956e7a64c4c88a72e534acec7fbf4eb29470eb9584a82c14104b6a9",
     "opt/sa02m-modbus-mqtt/bridge_roster.py": "6acc1f48aae586706cff334120a4e0c40cf1a34d517d527df4c1a61011be8a2c",
@@ -97,12 +97,12 @@
     "opt/sa02m-modbus-mqtt/templates/config-wbio-do-r1g-16.json": "b4e661242a3c3dc06132eae81eca2b89f55a9efc59cc2564682d69ef5c81ccac",
     "opt/sa02m-modbus-mqtt/templates/config-wbio-do-ssr-8.json": "b1dbd5d099910a9dd44af49e56f768018c66cff04cfb44c838b4156e4621da2d",
     "opt/sa02m-modbus-mqtt/tests/test_bridge_meta.py": "fbb41a0ecc724077f979b79750725237a09d39c9c62a516555834437fd639ca8",
-    "opt/sa02m-modbus-mqtt/tests/test_fmb_event_parsers.py": "0138bd276da1f41f6e569a365288883d85c5c4c2fa8e697efb9f4c7073fa39e3",
-    "opt/sa02m-modbus-mqtt/tests/test_fmb_template_wire.py": "403462202d408e4d90eaa0725908d8eaacec6483d8bf6092604063ca3be94617",
+    "opt/sa02m-modbus-mqtt/tests/test_fmb_event_parsers.py": "11188fafe1657cfa64fd989bdcfcbbb4524b57a2042f127c8db3870e58e31482",
+    "opt/sa02m-modbus-mqtt/tests/test_fmb_template_wire.py": "cc88cf07b737a67b67535bc3b6e4c33c4662cac8640043fa871061a7410da1f6",
     "opt/sa02m-modbus-mqtt/tests/test_fmb_wire_wb.py": "f8e02848c75068abf33215ec03a5855ba2ee41bf012a547379128f072f4f1d4f",
     "opt/sa02m-modbus-mqtt/tests/test_meta_blob.py": "0cca4262a51cb049cf151393c1d1dd64e5f282c0806b74ed1b4a5e767f63b799",
     "opt/sa02m-modbus-mqtt/tests/test_port_cycle.py": "9a319355baa5600c6a910c024e9fce89fa64302809c01bd3d1be3c0c5334bad9",
-    "opt/sa02m-modbus-mqtt/tests/test_pub_error_stale.py": "707bf16041b6638fcddaaa60852bcc5c364c98dfbd742d341878880c059ad162",
+    "opt/sa02m-modbus-mqtt/tests/test_pub_error_stale.py": "ea7fa0aae915c90f9a3c355a13789ac97c9b2d08498f679e0208d5cff6c72e8f",
     "opt/sa02m-modbus-mqtt/tests/test_template_poller.py": "8cd3564c58ee9e4b0acb84d3a54e987ed7685fd81446c69f3caef78deb23c10e",
     "opt/sa02m-modbus-mqtt/tests/test_wb_factory_catalog.py": "d265023ea3162106bb80e615844d37f91db2ecc7a0e27b05d7a379457cc1e04f",
     "opt/sa02m-modbus-mqtt/tests/test_wb_profile_runtime.py": "6d712d9559cdfedc748a723a734eb25c2f4622ba0d05f4ce5ab27f68616c1c2e",
@@ -130,5 +130,5 @@
     "tools/wb_profiles/products.json": "7476a870ba3033f32e2c95ba18991d874baf944749c70f859ff57d62f43d6ecf",
     "tools/wb_profiles/selection.json": "f70b288a2efebf364d2b55bf1959731d2a9314305a449c8458d726238e02e912"
   },
-  "version": "1.0.0.0"
+  "version": "1.0.0.6"
 }

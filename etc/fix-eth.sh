@@ -510,6 +510,14 @@ rotate_log
 mkdir -p "$LOCK_DIR"
 mkdir -p "$STATE_DIR"
 
+# The udev add/bind event can precede a profile or IP assignment. Apply the
+# hardware pair even on 1ETH, without bringing up an unconfigured second LAN.
+if [[ ${1:-} == eth1 && -e /sys/class/net/eth1/address &&
+      -f /run/sa02m-eth0-mac-ready && -x /usr/local/sbin/sa02m-net-identity.py ]]; then
+    timeout 12 /usr/bin/python3 -I -B /usr/local/sbin/sa02m-net-identity.py late ||
+        log WARN "eth1: адрес Ethernet не подтверждён"
+fi
+
 # Если передан конкретный интерфейс (из udev: KERNEL==ethX) — работаем только с ним
 # Иначе — проверяем все сконфигурированные интерфейсы
 if [ "$1" = --boot-carrier-retry ]; then

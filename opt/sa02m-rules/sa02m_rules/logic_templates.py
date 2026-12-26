@@ -942,6 +942,13 @@ class AwayHome(LogicBase):
             self._leave()
 
     def _leave(self) -> None:
+        # Preserve the original OFF-before-leave-trigger order. A failed mode
+        # save must not turn off the loads and lose their restoration list.
+        self.rt.set_home_mode("away", before_presence=self._turn_off)
+        if self.p.get("notify") is not False:
+            self.rt.notify("Режим «не дома»: свет и розетки выключены")
+
+    def _turn_off(self) -> None:
         keep = set(_ids(self.p, "keep_on"))
         self._turned_off = []
         for d in _ids(self.p, "lights") + _ids(self.p, "outlets"):
@@ -950,9 +957,6 @@ class AwayHome(LogicBase):
             if _truthy(self.rt.get(d, "on_off")):
                 self._turned_off.append(d)
             self.rt.set(d, "on_off", 0)
-        self.rt.set_home_mode("away")
-        if self.p.get("notify") is not False:
-            self.rt.notify("Режим «не дома»: свет и розетки выключены")
 
     def export_state(self) -> Optional[Dict[str, Any]]:
         # The restore list of «Я дома»: the home mode itself is persisted in

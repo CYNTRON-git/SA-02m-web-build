@@ -861,3 +861,72 @@ def validate_package(
 
 def read_package_sha256(path: Path) -> str:
     return _sha256_file(Path(path))
+
+
+# This is deliberately not a shell-script interpreter for manifest paths.
+# 1.0.8.13 calls this module after deployment but before the first service
+# restart. Restrict the migration to this release and one fixed executable.
+_MAC_PIN = "usr/local/sbin/sa02m-mplc-identity.py"
+_MAC_INPUTS = {
+    _MAC_PIN: ("/" + _MAC_PIN, "0755"),
+    "usr/local/sbin/sa02m-net-identity.py": ("/usr/local/sbin/sa02m-net-identity.py", "0755"),
+    "etc/sa02m-pre-start.sh": ("/usr/local/sbin/sa02m-pre-start.sh", "0755"),
+    "etc/systemd/sa02m-iface-canonical.service": ("/etc/systemd/system/sa02m-iface-canonical.service", "0644"),
+    "opt/sa02m-update/lib/validate_package.py": ("/opt/sa02m-update/lib/validate_package.py", "0644"),
+}
+
+
+def mac_pin_descriptor(manifest, overlay):
+    if manifest.get("version") != "1.0.8.14":
+        raise PackageError("E_COMPAT", "unexpected MAC pin release")
+    for src, (dst, mode) in _MAC_INPUTS.items():
+        entries = [e for e in manifest["deploy"] if e["src"] == src or e["dst"] == dst]
+        if entries != [dict(src=src, dst=dst, mode=mode, owner="root:root")]:
+            raise PackageError("E_MANIFEST", "missing or ambiguous MAC pin deployment: " + src)
+    if any(unit.removesuffix(".service") in ("mplc4", "mplc4-native")
+           for unit in manifest["services"]["stop_before_apply"]):
+        raise PackageError("E_MANIFEST", "cannot stop MPLC before preserving its active MAC")
+    return dict(id="mac-pin-10814", min_from="1.0.8.3", script=_MAC_PIN,
+                sha256=_sha256_file(overlay / _MAC_PIN), reversible=False)
+
+
+def _mac_pin_upgrade(staging):
+    staging = Path(staging)
+    if (os.geteuid() != 0 or staging.parent != Path("/var/lib/sa02m-update/staging")
+            or staging.resolve() != staging):
+        raise PackageError("E_APPLY", "invalid migration state")
+    meta = staging / "meta"
+    for path in (staging.parent, staging, meta, meta / "manifest.json", meta / "signature_ok"):
+        st = path.lstat()
+        if (st.st_uid or st.st_mode & 0o022 or stat.S_ISLNK(st.st_mode)
+                or (path.parent == meta and (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1))):
+            raise PackageError("E_APPLY", "untrusted migration state")
+    # The existing trusted online path marks its locally generated manifest.
+    # Uploads must have passed Ed25519 verification in the original runner.
+    if (meta / "signature_ok").read_bytes() != b"1\n":
+        if ((meta / "signature_ok").read_bytes() != b"0\n" or
+                not (meta / "github_overlay").is_file() or
+                (meta / "github_overlay").is_symlink() or
+                (meta / "github_overlay").read_bytes() != b"1"):
+            raise PackageError("E_SIG", "missing migration authorization")
+    manifest = json.loads((meta / "manifest.json").read_bytes())
+    if manifest["migrations"] != [mac_pin_descriptor(manifest, staging / "overlay")]:
+        raise PackageError("E_APPLY", "invalid MAC pin migration")
+    command = Path("/") / _MAC_PIN
+    st = command.lstat()
+    if (command.resolve() != command or not stat.S_ISREG(st.st_mode) or st.st_uid or st.st_nlink != 1
+            or stat.S_IMODE(st.st_mode) != 0o755 or _sha256_file(command) != manifest["migrations"][0]["sha256"]):
+        raise PackageError("E_HASH", "MAC pin helper does not match deployed package")
+    subprocess.run(["/usr/bin/python3", "-I", "-B", str(command), "pin-active"],
+                   stdin=subprocess.DEVNULL, check=True, timeout=45)
+
+
+if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) != 4 or sys.argv[1:3] != ["migrate", "--staging"]:
+        sys.exit(64)
+    try:
+        _mac_pin_upgrade(sys.argv[3])
+    except (OSError, ValueError, KeyError, TypeError, PackageError, subprocess.SubprocessError):
+        sys.exit("MPLC MAC pin not confirmed. Update stopped.")

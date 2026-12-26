@@ -153,6 +153,11 @@ def _write_status(state: str, *, profile: str = C.PROFILE_YANDEX, **kw: Any) -> 
         log.debug("status write failed: %s", exc)
 
 
+def _suppress_retained(cloud: bool, retained: bool, in_grace: bool) -> bool:
+    # A retained value arriving after subscribe grace is still a cache fill.
+    return retained and (cloud or in_grace)
+
+
 def _emit_known_snapshot(
     sender: Optional[StateSender], registry: DeviceRegistry
 ) -> None:
@@ -196,11 +201,16 @@ def _emit_cache_snapshot(
     """
     if sender is None:
         return
-    entries = registry.query_devices()
-    sender.offer_snapshot([d for d in entries if not d.get("error_code")])
-    stubs = registry.unreachable_stubs(entries)
-    if stubs:
-        sender.offer_snapshot(stubs)
+
+    def collect(entries):
+        values = [d for d in entries if not d.get("error_code")]
+        return values + registry.unreachable_stubs(entries)
+
+    capture = getattr(sender, "offer_cache_snapshot", None)
+    if capture:
+        capture(lambda: registry.read_snapshot(collect))
+    else:
+        sender.offer_snapshot(collect(registry.query_devices()))
     sender.flush_now()
 
 
@@ -534,6 +544,7 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
         topics = set(registry.subscribe_topics())
         if provisioner is not None:
             topics |= set(WATCH_TOPICS)
+            topics |= provisioner.dtv_discovery_topics()
         return topics
 
     def publish(topic: str, payload: str) -> None:
@@ -597,7 +608,7 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
         profile=profile,
         on_unlink=None if cloud else on_unlink,
     )
-    sender = StateSender(emit_state)
+    sender = StateSender(emit_state, cloud=cloud)
     if not cloud:
         handlers._after_list = lambda: _emit_known_snapshot(sender, registry)
 
@@ -616,8 +627,12 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
         # windows feed it: the global one right after connect, and a per-topic
         # grace for the topics a reload just added. Left-to-right short-circuit
         # keeps the grace lock off the live (non-retained) path entirely.
-        suppress = retained and (ignore_retained["active"] or grace.suppress(topic))
-        if registry.note_mqtt(topic, payload, retained=suppress):
+        suppress = _suppress_retained(cloud, retained, retained and (ignore_retained["active"] or grace.suppress(topic)))
+        invalid_distances = set() if cloud else None
+        report = registry.note_mqtt(topic, payload, retained=suppress, invalid_distances=invalid_distances)
+        if invalid_distances and sender:
+            sender.invalidate_distances(invalid_distances)
+        if report:
             blocks = registry.state_blocks_for_topic(topic)
             if blocks and sender:
                 sender.offer(blocks)
@@ -628,7 +643,9 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
                     mqtt.subscribe(extra, qos=1)
                 except Exception as exc:
                     log.error("auto-provision subscribe failed for %s: %s", extra, exc)
-        if sender:
+        if sender and not (cloud and retained and ignore_retained["active"]):
+            # The initial retained flags belong to the settled snapshot.
+            # A real publication during that same window still goes live.
             # Gated inside the registry on the topic class: a value message
             # never pays the catalogue sweep, only a `/meta/error` flag does.
             stubs = registry.take_unreachable_transitions(topic)
@@ -720,15 +737,18 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
             # that this pass ran and whether it ran inside a live session, so
             # a broker that dropped the socket before its first CONNACK gets
             # the whole set again on that CONNACK (mqtt_link module doc).
+            # A real sensor publication can arrive inside retained settle.
+            # Start only the cloud sender early, where retained is always filtered.
+            if cloud:
+                sender.start()
             mqtt.subscribe_all()
             # Allow retained storm to pass, then accept live updates
             time.sleep(1.0)
             ignore_retained["active"] = False
-            sender.start()
-            # A new session heard none of the last one's down-edges — and
-            # the retained burst above ran the per-message sweep while the
-            # sender was still stopped, marking stubs announced that never
-            # left. Forget both before the connect snapshot.
+            if not cloud:
+                sender.start()
+            # Each session starts a fresh outage history. In the Yandex
+            # profile the retained sweep also ran before the sender started.
             registry.reset_announced_down()
             _emit_cache_snapshot(sender, registry)
             write_connected("Connected to %s" % label)

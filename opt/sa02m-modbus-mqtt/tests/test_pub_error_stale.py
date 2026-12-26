@@ -180,7 +180,8 @@ class TestStaleErrorClearedAtSetup(unittest.TestCase):
     def test_hdlc_scheduler_clears_after_setup(self):
         self._check_cleared(_run_hdlc)
 
-    def test_genuine_fault_is_flagged_again_by_the_first_poll(self):
+    @mock.patch("time.monotonic", return_value=0.0)
+    def test_genuine_fault_is_flagged_again_by_the_first_poll(self, _clock):
         broker = _Broker({_err(CE, "voltage_a"): "r"})
         pub = _publisher(broker)
         p, patcher = _ce(pub, _DeadChipPort())
@@ -191,9 +192,60 @@ class TestStaleErrorClearedAtSetup(unittest.TestCase):
         self.assertEqual(broker.retained[_err(CE, "voltage_a")], "r")
 
 
+class TestCeFallbackAndConfirmation(unittest.TestCase):
+    def test_auto_firmware_gate_and_retransmission_on_both_data_grammars(self):
+        from test_fmb_wire_wb import WireFakeSerial, bridge, make_mgr, with_crc
+
+        for build in (12, 13):
+            for record in (bytes.fromhex("02 04 01 f4 fc 08"), bytes.fromhex("03 01 f4 08 fc")):
+                with self.subTest(build=build, record=record.hex()):
+                    broker = _Broker()
+                    pub = _publisher(broker)
+                    pub._unchanged_republish_s = 60  # default (zero deliberately republishes every poll)
+                    p = CE02M3Poller({"id": CE, "type": "ce02m3", "address": 14}, pub)
+                    p._fw_version = (1, 0, 6, build)
+                    mgr, dev = make_mgr(dev_type="ce02m3", addr=14, ranges=p.fmb_event_ranges(), poller=p)
+                    dev["dispatch"] = p.fmb_dispatch
+                    ser = WireFakeSerial({("wb", bridge.FMB_EVT_INPUT)})
+                    self.assertEqual(mgr._configure_device(ser, 14, dev), build == 13)
+                    self.assertEqual(ser.contracts(), ["wb", "wb"] if build == 13 else [])
+                    packet = with_crc(bytes((14, 0x46, 0x11, 7, 1, len(record))) + record)
+                    line = mock.Mock(max_read_regs=None)
+                    line.fmb_send_recv.side_effect = [packet, packet, bytes.fromhex("fd 46 12 52 5d")]
+                    with (mock.patch.object(bridge, "get_port", return_value=line),
+                          mock.patch.object(bridge_device.DeviceLiveCache, "flush_file")):
+                        self.assertEqual(mgr.event_burst(), 0)
+                    sent = broker.sent(f"/devices/{CE}/controls/voltage_a")
+                    self.assertEqual(sent, ["230.0"] if build == 13 else [])
+                    self.assertEqual(len(line.fmb_send_recv.call_args_list), 3)
+                    for call in line.fmb_send_recv.call_args_list[1:]:
+                        self.assertEqual(call.args[0][5:7], bytes((14, 7)))
+
+
+class TestFirstPollIntervals(unittest.TestCase):
+
+    def test_boot_poll_once_then_honor_the_full_interval(self):
+        pub = _publisher(_Broker())
+        ce = CE02M3Poller({"id": CE, "address": 14, "poll_power_s": 5}, pub)
+        dtv = DTVPoller({"id": DTV, "address": 3, "poll_sensors_s": 5,
+                         "sensors_present": ["temp_hdc1080"]}, pub)
+        with (mock.patch("time.monotonic", return_value=0.) as clock,
+              mock.patch.object(ce, "_poll_power") as power,
+              mock.patch.object(dtv, "_poll_sensors") as sensors,
+              mock.patch.object(dtv, "_poll_coils"),
+              mock.patch.object(bridge_device.DeviceLiveCache, "flush_file")):
+            for stamp, count in ((0., 1), (0.05, 1), (4.999, 1), (5., 2)):
+                clock.return_value = stamp
+                ce.poll_io()
+                dtv.poll_io()
+                self.assertEqual(power.call_count, count)
+                self.assertEqual(sensors.call_count, count)
+
+
 class TestNoClearStorm(unittest.TestCase):
 
-    def test_healthy_polls_publish_no_further_empty_errors(self):
+    @mock.patch("time.monotonic", return_value=0.0)
+    def test_healthy_polls_publish_no_further_empty_errors(self, _clock):
         # DTV calls pub_error(ch, "") on EVERY successful sensor read.
         broker = _Broker()
         pub = _publisher(broker)

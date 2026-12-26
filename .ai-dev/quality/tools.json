@@ -79,12 +79,41 @@
       "init": "Python3 stdlib and Bash; actual helpers execute only against temporary image roots. No live network, mount or device operations."
     },
     {
+      "id": "identity-fel",
+      "checks": "Exercise the private FEL record, synthetic initramfs, receiver order and pre-write guards for missing, changed, conflicting and linked keys, including retries.",
+      "config": null,
+      "run": "python3 -I -S -B scripts/dev/test-identity-fel.py",
+      "beat": "build",
+      "covers": [
+        "scripts/dev/test-identity-fel.py", "tools/imaging/prepare-board-fel.py", "tools/imaging/identity-fel.sh",
+        "tools/imaging/autorun-sealed.sh", "tools/imaging/assemble-sealed-fel.py", "tools/imaging/full-identity.py",
+        "usr/local/sbin/sa02m-mplc-identity.py", "usr/local/sbin/sa02m-net-identity.py", "www/network_config/VERSION",
+        "etc/sa02m-pre-start.sh", "etc/systemd/sa02m-iface-canonical.service"
+      ],
+      "init": "Python 3 standard library, POSIX sh, cmp and wc. Synthetic data only."
+    },
+    {
+      "id": "full-identity",
+      "checks": "Verify the FULL overlay inventory, replacement of Home and bridge modules from the specified revision, file metadata and unchanged donor on a missing module.",
+      "config": null,
+      "run": "python3 -I -S -B scripts/dev/test-full-identity.py",
+      "beat": "build",
+      "covers": [
+        "scripts/dev/test-full-identity.py", "tools/imaging/full-identity.py", "tools/imaging/assemble-full-1eth.py",
+        "tools/imaging/assemble-sealed-fel.py", "opt/sa02m-alice/sa02m_alice/client/", "opt/sa02m-rules/sa02m_rules/",
+        "opt/sa02m-modbus-mqtt/", "www/network_config/VERSION", "usr/local/sbin/sa02m-mplc-identity.py",
+        "usr/local/sbin/sa02m-net-identity.py", "etc/sa02m-*.sh", "etc/fix-eth.sh", "etc/systemd/", "opt/sa02m-update/lib/",
+        "opt/sa02m-flasher/sa02m_flasher/", "www/network_config/index.html", "www/network_config/login.html", "www/network_config/static/js/"
+      ],
+      "init": "Linux, Python 3 standard library, git and e2fsprogs (mke2fs, debugfs, e2fsck). Uses a temporary unmounted ext4 fixture."
+    },
+    {
       "id": "sealed-fel-receiver",
       "checks": "Verify bounded writes, direct readback, boot decisions and failures for sealed FEL media on file-backed fixtures.",
       "config": null,
       "run": "python3 -B scripts/dev/test-sealed-fel.py",
       "beat": "build",
-      "covers": ["tools/imaging/autorun-sealed.sh", "scripts/dev/test-sealed-fel.py"],
+      "covers": ["tools/imaging/autorun-sealed.sh", "tools/imaging/assemble-sealed-fel.py", "tools/imaging/assemble-full-1eth.py", "tools/imaging/sa02m-1eth-1.0.8.13-boot.json", "scripts/dev/test-sealed-fel.py"],
       "init": "Linux Bash, Python 3 and GNU coreutils, with ordinary file-backed targets."
     },
     {
@@ -808,7 +837,13 @@
       "run": "bash .ai-dev/quality/checks/pytest-suite.sh py-unit-update opt/sa02m-update cryptography",
       "beat": "build",
       "covers": [
-        "tools/update/prepare_site.py", "tools/update/fit_package.py", "tools/update/site.html.in", "etc/sa02m-web-update-check.sh", "etc/sa02m-web-update-apply.sh",
+        "tools/update/prepare_site.py", "tools/update/fit_package.py", "tools/update/verify_delivery.py", "tools/update/site.html.in", "etc/sa02m-web-update-check.sh", "etc/sa02m-web-update-apply.sh",
+        "www/network_config/VERSION", "scripts/offline-update-allowlist.txt", "scripts/offline-update-deploy-map.json",
+        "tools/imaging/assemble-sealed-fel.py", "opt/sa02m-alice/sa02m_alice/client/", "opt/sa02m-rules/sa02m_rules/",
+        "opt/sa02m-modbus-mqtt/", "usr/local/sbin/sa02m-mplc-identity.py", "usr/local/sbin/sa02m-net-identity.py",
+        "etc/sa02m-*.sh", "etc/fix-eth.sh", "etc/systemd/sa02m-iface-canonical.service",
+        "usr/local/sbin/sa02m-eth-early.sh", "etc/systemd/sa02m-eth-early.service",
+        "etc/systemd/system/sa02m-iface-canonical-retry.service",
         "opt/sa02m-update/",
         ".ai-dev/quality/checks/pytest-suite.sh",
         "scripts/pack-offline-update.py",
@@ -1006,6 +1041,15 @@
       "beat": "build",
       "covers": ["scripts/02-network.sh", "scripts/lib.sh", "scripts/dev/test-iface-gw-repair.sh"],
       "init": "bash (stdlib only, no deps) — run on demand: bash scripts/dev/test-iface-gw-repair.sh"
+    },
+    {
+      "id": "early-ethernet-1eth",
+      "checks": "Exercise boot-only IP101A negotiation, handoff, link and ownership guards, restoration and service ordering in a local device model.",
+      "config": null,
+      "run": "python3 scripts/dev/test-eth-early.py",
+      "beat": "build",
+      "covers": ["usr/local/sbin/sa02m-eth-early.sh", "etc/sa02m-pre-start.sh", "etc/systemd/sa02m-iface-canonical.service", "etc/systemd/sa02m-eth-early.service", "scripts/dev/test-eth-early.py"],
+      "init": "Python 3 and Bash, no device or network"
     },
     {
       "id": "iface-dns-ensure",

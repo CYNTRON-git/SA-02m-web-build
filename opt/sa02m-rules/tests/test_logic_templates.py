@@ -68,8 +68,10 @@ class FakeRt:
     def home_mode(self):
         return self.mode
 
-    def set_home_mode(self, mode):
+    def set_home_mode(self, mode, *, before_presence=None):
         self.mode = mode
+        if before_presence is not None:
+            before_presence()
 
     def notify(self, text):
         self.notifies.append(text)

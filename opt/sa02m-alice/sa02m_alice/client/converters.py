@@ -219,28 +219,38 @@ def yandex_to_range(
     return ("%g" % num), None
 
 
+def mqtt_float_value(raw: str, instance: str, scale: float = 1.0) -> Optional[float]:
+    """Use the same input domain for discovery and every subsequent reading."""
+    try:
+        text = str(raw).strip()
+        value = float(text)
+        # A negative nonzero distance can underflow to the same float as -0.
+        if instance == "target_distance" and value == 0 and text.startswith("-") and Decimal(text) < 0:
+            return None
+    except (TypeError, ValueError, OverflowError, InvalidOperation):
+        return None
+    try:
+        factor = float(scale)
+    except (TypeError, ValueError):
+        factor = 1.0
+    scaled = value * factor
+    # A tiny negative sentinel can round to -0.0. Signed power and
+    # temperature are valid. Even finite inputs can overflow on scaling.
+    if capability_values.number(scaled) is None or (
+            instance == "target_distance" and (value < 0 or scaled < 0)):
+        return None
+    return round(scaled, 3) if factor != 1.0 else scaled
+
+
 def mqtt_to_float_property(
     raw: str, parameters: Optional[Dict[str, Any]] = None, scale: float = 1.0
 ) -> Optional[Dict[str, Any]]:
     params = parameters or {}
     instance = params.get("instance", "temperature")
     unit = params.get("unit")
-    try:
-        value = float(str(raw).strip())
-    except (TypeError, ValueError):
-        # An unparseable payload must not fabricate a 0.0 reading (Alice would
-        # show 0 °C / 0 W as real). Callers skip falsy blocks — the property
-        # is simply omitted from query/state.
+    value = mqtt_float_value(raw, instance, scale)
+    if value is None:
         return None
-    try:
-        factor = float(scale)
-    except (TypeError, ValueError):
-        factor = 1.0
-    if factor != 1.0:
-        # The ONE home for reading arithmetic. Rounded because a raw product
-        # (101.32 × 7.50062) carries a 16-digit mantissa that is ugly in the
-        # app and bloats every device_state payload.
-        value = round(value * factor, 3)
     block: Dict[str, Any] = {
         "type": "devices.properties.float",
         "state": {"instance": instance, "value": value},

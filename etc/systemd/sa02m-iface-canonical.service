@@ -15,7 +15,7 @@ Documentation=file:/usr/local/sbin/sa02m-iface-canonical.sh
 # the per-device gate needs seconds; its After= stays as free ordering (costs
 # nothing when nothing pulls settle in, keeps us ordered if something does).
 DefaultDependencies=no
-After=systemd-udevd.service systemd-udev-trigger.service systemd-udev-settle.service
+After=systemd-remount-fs.service systemd-udevd.service systemd-udev-trigger.service systemd-udev-settle.service
 Wants=systemd-udevd.service systemd-udev-trigger.service
 # The hard requirement: ifup must not run against a stale name (the 1.0.3.38
 # "Cannot find device" symptom). network-pre.target is the idiomatic anchor,
@@ -24,7 +24,8 @@ Wants=systemd-udevd.service systemd-udev-trigger.service
 # sa02m-eth1-coldboot.service tests for eth1.conf — both must see the settled
 # name. Before= is ORDERING ONLY: a failed run never blocks the network.
 Before=network-pre.target networking.service fix-eth.service sa02m-eth1-coldboot.service
-Wants=network-pre.target
+Before=ifup@eth0.service ifup@eth1.service mplc4.service mplc4-native.service
+Wants=network-pre.target sa02m-eth-early.service
 # DefaultDependencies=no drops these; re-add them explicitly.
 Conflicts=shutdown.target
 Before=shutdown.target
@@ -33,7 +34,10 @@ Before=shutdown.target
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/sa02m-iface-canonical.sh
-TimeoutStartSec=30
+ExecStartPost=/usr/bin/python3 -I -B /usr/local/sbin/sa02m-net-identity.py boot
+# Upper bound only. Healthy boots complete as soon as naming and readback
+# finish. Allow both udev waits and slow ARM userspace under load.
+TimeoutStartSec=75
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sa02m-iface-canonical

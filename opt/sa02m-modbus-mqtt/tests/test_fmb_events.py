@@ -233,6 +233,7 @@ class TestMr02mDispatch(unittest.TestCase):
         pub = FakePub()
         p = make_mr02m(pub, 7, dev_id="mr02m-ut-ai")   # 12AI
         p.fmb_event_ranges()
+        p._ai_mode = "fc03"  # This dispatch fixture injects the observation after the APP probe.
         # ch5 → reg 403 + 7*(5-1) = 431; sensor code 3 (NTC) → scale 0.1
         block = [0] * (12 * 7)
         block[(5 - 1) * 7] = 3

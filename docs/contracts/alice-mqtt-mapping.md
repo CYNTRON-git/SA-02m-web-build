@@ -132,6 +132,42 @@ Validating tests: `opt/sa02m-alice/tests/test_auto_provision.py`.
 - `dtv-` → one `devices.types.sensor.climate` (temperature, humidity,
   pressure, co2_level, tvoc, motion) using the first control that exists
   on that slave (BME680 then BME280 for T/RH/P, same set as live «ДТВ цех»).
+  Для датчика с привязкой `motion` к `presence` опубликованный
+  `detect_distance` или, при его отсутствии, `moving_distance` даёт
+  облаку `target_distance` в метрах с масштабом 0,01. При обнаружении и
+  после привязки допустимы только конечные неотрицательные расстояния,
+  включая ноль. Проверка знака предшествует округлению. Некорректная выборка
+  исключает расстояние из `query` и `device_state`. В локальном `/snapshot`
+  у него `value: null` и `quality: unknown`, другие показания остаются
+  доступны. До отправки клиент убирает прежнее расстояние из очереди и
+  из уже прочитанного снимка только для карточек с этой привязкой. У
+  движения, которое произошло до ошибки, сохраняется его расстояние.
+  Следующее движение после ошибки передаётся без расстояния до новой
+  корректной выборки. Даже если она повторяет прежнее значение, клиент
+  принимает её сразу.
+  Для всех числовых свойств неконечный результат, в том числе после
+  масштабирования, пропускается. Температура и мощность могут быть
+  отрицательными. Проверка — `tests/test_home_snapshot_consistency.py`.
+  Отдельные карточки термометра или зуммера того же ДТВ сохраняются.
+  При нескольких привязках
+  присутствия, настройке расстояния вручную или отсутствии значения
+  свойство не добавляется. Существующие id, комнаты и настройки сохраняются.
+  При переподключении к MQTT до завершения обнаружения ДТВ клиент Яндекса
+  вновь подписывается на `/devices/<id>/controls/+`. Если до разрыва пришли
+  только метаданные, а строки в YAML ещё нет, истечение секунды ожидания
+  не завершает обнаружение. Подписка восстанавливается даже без повтора
+  метаданных. Первое новое значение открывает секундное окно сбора каналов.
+  Если значение пришло во время чтения YAML после истечения прежнего окна,
+  клиент дожидается конца нового окна перед сохранением карточки. Одно
+  расстояние без присутствия не создаёт карточку и не завершает обнаружение,
+  даже когда строка уже есть в YAML. Повтор метаданных позволяет учесть
+  новую строку YAML. Если присутствие уже
+  привязано, он ждёт только `detect_distance` и `moving_distance`. После
+  сохранения свойства следующая чистая сессия обходится без этих временных
+  подписок. Проверка — `tests/test_home_distance_reconnect.py`.
+  В облачном каталоге `co2_level` из `eco2_bme680` и `eco2_zmod` имеет
+  `estimated: true`. Контакт `door_open` устройства Home Connect получает
+  `appliance_door: true`. Эти признаки не раскрывают адреса MQTT.
 - `spodes-` → the same three electricity phases as `ce02m3-` (scale 0.001,
   names «Меркурий …», ≤25 characters). `load_disconnect` is not a channel
   and is not auto-provisioned.
@@ -968,6 +1004,23 @@ below — it answers down on action and query only. A command the **broker** can
 or the library refuses the publish — is `ERROR / DEVICE_UNREACHABLE` for that
 capability and is never queued for later (§Broker reconnect).
 
+**Порядок сообщений в облачном профиле.** При запуске клиент принимает
+живые события с первой подписки. Сохранённые флаги недоступности учитываются
+в первом снимке по завершении сбора значений. Во время работы сообщение
+`/meta/error` может объявить недоступными только карточки, связанные с этим
+флагом. Очистка флага до первого показания не объявляет новый отказ.
+С момента подготовки сообщения о восстановлении или отказе, ещё до его
+постановки в очередь, более старый снимок не может изменить отметку об уже
+объявленном отказе. Поэтому следующий отказ после восстановления передаётся
+один раз.
+Если во время чтения снимка отправитель принял новое событие, снимок
+пропускает устаревший отказ или прежнее значение этого же параметра.
+Другие показания карточки и повторы, которые не прошли ограничение частоты,
+сохраняют периодическую отправку каждые 30 секунд. При новом отказе
+снимок пропускает все прежние значения этой карточки.
+Фактический отказ по-прежнему удаляет из очереди прежние показания
+только затронутой карточки. Проверка — `tests/test_home_snapshot_consistency.py`.
+
 **Unreachable transition (one `device_state`).** When a catalog device
 crosses from reachable to `DEVICE_UNREACHABLE`, the client emits one
 `device_state` stub (`error_code` only) on the MQTT `/meta/error` down-edge —
@@ -988,7 +1041,7 @@ flag (the window F1/F2 of 1.0.7.12 close on the bridge side). A repeated
 stub is idempotent on the hub (`state_cache.py:413, 455-461` — a repeat is
 not a transition). GPIO retained is unchanged. No extra `callback_state`
 flood. **The sweep is gated (1.0.6.39):** from the MQTT path
-the transition sweep (a full `query_devices()`) runs only for an availability
+the transition sweep runs only for an availability
 topic (`/devices/<id>/meta/error`, `<control>/meta/error`) — a value message,
 the retained storm included, never pays it; the snapshot / reload path always
 sweeps. The auto-provisioner reads the document once per new id (an
@@ -998,7 +1051,7 @@ mtime-keyed cache), not per `/meta/*` message. Validating:
 ## Rate limits (`event_rates.json`)
 
 - capabilities (on_off/range/…): 0.75 s, last_value
-- properties.float: 300 s
+- properties.float: 300 s (cloud alert exceptions below)
 - properties.event: 0.01 s + fast batch 0.1 s
 - batch flush: 1.0 s normal / 0.1 s fast
 
@@ -1011,12 +1064,22 @@ limit is a floor between reports of the SAME reading, not a refresh period;
 `query` answers from the MQTT cache and is unrated, so a card is never stale
 on open.
 
+**Сигналы для уведомлений «Дома».** В облачном профиле сохранённые
+публикации MQTT и периодические снимки не считаются новыми измерениями.
+Изменения комнатной температуры, CO₂ и ЛОС объединяются до очередной обычной
+отправки. Расстояние может передаваться вместе с движением. Для движения
+(`motion`), открытия контакта (`open`), газа (`gas`), дыма (`smoke`) и протечки
+(`water_leak`) в текущем пакете сохраняются отдельно до 32 предшествующих
+переходов, чтобы закрытие до отправки не затёрло открытие. При переполнении
+вытесняется самый старый переход. Ограничения
+профиля Яндекса прежние. Проверка — `tests/test_home_sensor_evidence.py`.
+
 **Capability change-bypass (1.0.6.26).** A live capability report whose
 normalised `state` differs from the value last sent for that key goes out
 even inside the window (a repeat of the same value inside the window stays
 suppressed; the snapshot path still stamps the budget) — otherwise a cadence
 snapshot at T silenced the MQTT echo of a tap landing before T + 0.75 s and
-no `live` frame ever left the board. Properties keep their windows unchanged.
+no `live` frame ever left the board.
 
 **Ceiling, by construction.** A report admitted by the bypass alone is
 scheduled on the **normal 1.0 s flush only** — it never rides the 0.1 s fast
@@ -1060,8 +1123,8 @@ profile so Station graphs get about one point per minute even when the
 broker does not republish a steady reading. In-place document reload with
 added/removed topics also snapshots once. This is a cadence, not a replacement
 for live capability reports (0.75 s). The float `time_rate_s` of 300 s remains
-the floor between *MQTT-driven* reports of the same reading; the history
-snapshot bypasses it. Validating tests (the stub on every snapshot):
+the floor between *MQTT-driven* reports outside the cloud alert exceptions
+above. The history snapshot bypasses it. Validating tests (the stub on every snapshot):
 `opt/sa02m-alice/tests/test_mqtt_reconnect_run.py` `TestUnreachableAcrossSessions`
 (both sessions' connect snapshots through `run()`), `test_state_sender.py`
 `test_emit_cache_snapshot_carries_the_stub_of_every_device_down` (connect +

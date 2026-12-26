@@ -7,11 +7,26 @@ import logging
 import os
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Set
+from collections import deque
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from ..common import constants as C
 
 log = logging.getLogger("sa02m_alice.sender")
+
+_CLOUD_AIR = frozenset(("temperature", "room_temperature", "outdoor_temperature", "co2_level", "co2",
+                        "eco2", "eco2_level", "e_co2", "co2_equivalent",
+                        "voc", "tvoc", "voc_level", "tvoc_level"))
+_CLOUD_DISTANCE = frozenset(("target_distance", "detect_distance"))
+_TARGET_DISTANCE = ("devices.properties.float", "target_distance")
+_CLOUD_FLOATS = _CLOUD_AIR | _CLOUD_DISTANCE
+_CLOUD_EVENTS = frozenset(("motion", "presence", "open", "contact", "gas", "smoke",
+                           "fire", "water_leak", "flood", "flooding"))
+_CLOUD_EDGE_LIMIT = 32
+
+# Absent device = unchanged, None = outage, set = live instances accepted
+# while reading the cache. A suppressed repeat leaves the set empty.
+_SnapshotChanges = Dict[str, Optional[Set[Tuple[str, str]]]]
 
 
 def _load_rates() -> Dict[str, Any]:
@@ -57,6 +72,10 @@ def _instance_of(item: Dict[str, Any]) -> str:
     return str(state.get("instance") or "")
 
 
+def _item_key(item: Dict[str, Any]) -> Tuple[str, str]:
+    return str(item.get("type")), _instance_of(item)
+
+
 class StateSender:
     """Stage1 per-topic rate → Stage2 batch flush → emit callback."""
 
@@ -66,7 +85,10 @@ class StateSender:
         rates: Optional[Dict[str, Any]] = None,
         *,
         clock: Optional[Callable[[], float]] = None,
+        cloud: bool = False,
     ) -> None:
+        self._cloud = cloud
+        self._prior_edges = deque(maxlen=_CLOUD_EDGE_LIMIT)
         self._emit = emit
         self._rates = rates or _load_rates()
         self._clock = clock or time.monotonic
@@ -85,6 +107,8 @@ class StateSender:
         # relabelled `snapshot` by a coincident cache push — the cloud side
         # reads the tag per its own contract (cloud-device-control.md).
         self._pending: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        self._snapshot_changes: Optional[_SnapshotChanges] = None
+        self._snapshot_invalid_distances: Set[str] = set()
         self._fast = False
         # Capability keys admitted ONLY by the change-bypass (their rate window
         # had not elapsed). They wait for the NORMAL flush and never ride the
@@ -108,6 +132,10 @@ class StateSender:
         with self._lock:
             self._stopped = True
             self._pending.clear()
+            self._prior_edges.clear()
+            if self._cloud:
+                self._last_value.clear()
+                self._last_sent.clear()
             self._hold_for_normal.clear()
             self._fast = False
 
@@ -127,12 +155,55 @@ class StateSender:
         """Accept partial device_state devices[] from registry (origin `live`)."""
         self._ingest(devices, bypass_rate=False, origin=C.ORIGIN_LIVE)
 
+    def offer_cache_snapshot(self, read: Callable[[], List[Dict[str, Any]]]) -> None:
+        """Keep newer MQTT reports ahead of a concurrent cache read.
+
+        The cloud watchdog is the sole snapshot reader. Do not hold the
+        sender lock across the catalogue walk. Remember intervening offers
+        even if a fast flush already removed them from the queue. Commit
+        the unaffected entries under the lock, then flush outside the guard.
+        """
+        if not self._cloud:
+            self.offer_snapshot(read())
+            return
+        changed: _SnapshotChanges = {}
+
+        def current(row):
+            did = row["id"]
+            return did not in changed or (changed[did] is not None and not row.get("error_code"))
+
+        with self._lock:
+            self._snapshot_changes = changed
+        try:
+            rows = read()
+            with self._lock:
+                ready = []
+                for row in rows:
+                    if not current(row):
+                        continue
+                    keys = changed.get(row["id"])
+                    if row["id"] in self._snapshot_invalid_distances:
+                        # An invalid sample says nothing about reachability.
+                        keys = (keys or set()) | {_TARGET_DISTANCE}
+                    if keys:
+                        # Keep the history cadence for the card's other readings.
+                        row = dict(row)
+                        for field in ("capabilities", "properties"):
+                            row[field] = [v for v in row[field] if _item_key(v) not in keys]
+                    ready.append(row)
+                self._snapshot_changes = None
+                self.offer_snapshot(ready)
+        finally:
+            with self._lock:
+                self._snapshot_changes = None
+                self._snapshot_invalid_distances.clear()
+
     def offer_snapshot(self, devices: List[Dict[str, Any]]) -> None:
         """Same merge as offer; skip the per-instance rate, still stamp last_sent.
 
-        The stamp is deliberate for properties (a float sits in its 300 s
-        window either way). For capabilities it no longer suppresses a CHANGED
-        value — see the change-bypass in _ingest.
+        Cloud alarm inputs reserve their live budget for actual publications.
+        Other properties still consume the rate window. See _ingest for
+        capability change bypass.
 
         Used after the MQTT retained-settle window and on the history cadence
         (`STATE_SNAPSHOT_S`) so reconnect and graphs both report the cache
@@ -140,6 +211,50 @@ class StateSender:
         Tagged origin `snapshot` on the wire.
         """
         self._ingest(devices, bypass_rate=True, origin=C.ORIGIN_SNAPSHOT)
+
+    def _drop_cloud_pending(self, did: str) -> None:
+        # A snapshot stub is delivered before live data. Earlier values from
+        # the now-disconnected device must not immediately undo that stub.
+        for bucket in self._pending.values():
+            bucket.pop(did, None)
+        self._prior_edges = deque((d for d in self._prior_edges if d["id"] != did),
+                                  maxlen=_CLOUD_EDGE_LIMIT)
+        for key in list(self._last_sent):
+            if key[2:].rsplit(":", 2)[0] == did:
+                self._last_sent.pop(key)
+                self._last_value.pop(key, None)
+                self._hold_for_normal.discard(key)
+
+    def invalidate_distances(self, device_ids: Set[str]) -> None:
+        """Withdraw an invalidated distance without losing earlier motion."""
+        with self._lock:
+            if self._stopped or not self._cloud:
+                return
+            if self._snapshot_changes is not None:
+                self._snapshot_invalid_distances.update(device_ids)
+            for did in device_ids:
+                key = "p:%s:%s:%s" % (did, *_TARGET_DISTANCE)
+                self._last_sent.pop(key, None)
+                self._last_value.pop(key, None)
+                for origin, bucket in self._pending.items():
+                    row = bucket.get(did)
+                    if not row or row.get("error_code"):
+                        continue
+                    props = row["properties"]
+                    distances = [p for p in props if _item_key(p) == _TARGET_DISTANCE]
+                    if not distances:
+                        continue
+                    # Freeze only events that predate this bad sample. A later
+                    # edge must not inherit their distance, or overwrite them.
+                    motion = [p for p in props if origin == C.ORIGIN_LIVE
+                              and _instance_of(p) in ("motion", "presence")
+                              and self._is_event(str(p.get("type")))]
+                    if motion:
+                        self._prior_edges.append({"id": did, "capabilities": [],
+                                                  "properties": motion + distances})
+                    row["properties"] = [p for p in props if p not in distances and p not in motion]
+                    if not row["properties"] and not row["capabilities"]:
+                        del bucket[did]
 
     def _ingest(
         self, devices: List[Dict[str, Any]], *, bypass_rate: bool, origin: str
@@ -155,6 +270,10 @@ class StateSender:
                 did = str(dev["id"])
                 error = str(dev.get("error_code") or "").strip()
                 if error == C.ERR_DEVICE_UNREACHABLE:
+                    if self._snapshot_changes is not None:
+                        self._snapshot_changes[did] = None
+                    if self._cloud:
+                        self._drop_cloud_pending(did)
                     # A down-edge stub has no caps/props; dropping it (the
                     # pre-fix path) left the hub painting last-known °C
                     # until someone opened the widget and queried.
@@ -199,16 +318,35 @@ class StateSender:
                     if not isinstance(prop, dict):
                         continue
                     ptype = str(prop.get("type") or "")
-                    key = "p:%s:%s:%s" % (did, ptype, _instance_of(prop))
+                    inst = _instance_of(prop)
+                    key = "p:%s:%s:%s" % (did, ptype, inst)
                     rate = self._rate_for("property", ptype)
-                    if not bypass_rate:
-                        last = self._last_sent.get(key, 0.0)
-                        if now - last < rate:
+                    event = self._is_event(ptype) and inst in _CLOUD_EVENTS
+                    monitored = self._cloud and (event or (ptype == "devices.properties.float"
+                                                          and inst in _CLOUD_FLOATS))
+                    if monitored and not bypass_rate:
+                        # Only an actual MQTT publication spends this cloud
+                        # budget. Air readings coalesce at normal cadence.
+                        norm = _norm_state(prop)
+                        if inst in _CLOUD_DISTANCE:
+                            rate = 0.1  # a new live target can be at the same distance
+                        if (self._last_value.get(key) == norm
+                                and now - self._last_sent.get(key, 0.0) < rate):
                             continue
-                    self._last_sent[key] = now
+                        self._last_value[key] = norm
+                        if inst in _CLOUD_AIR:
+                            self._hold_for_normal.add(key)
+                    elif not bypass_rate and now - self._last_sent.get(key, 0.0) < rate:
+                        continue
+                    if not (monitored and bypass_rate):
+                        self._last_sent[key] = now
                     allowed_props.append(prop)
                     if self._is_event(ptype):
                         self._fast = True
+                if self._snapshot_changes is not None:
+                    keys = self._snapshot_changes.setdefault(did, set())
+                    if keys is not None:
+                        keys.update(_item_key(item) for item in allowed_caps + allowed_props)
                 if not allowed_caps and not allowed_props:
                     continue
                 merged = pending.setdefault(
@@ -219,23 +357,40 @@ class StateSender:
                 # earlier reading was silently lost from the batch.
                 def _merge(dst_key: str, items: List[Dict[str, Any]]) -> None:
                     by_key = {
-                        (str(x.get("type")), _instance_of(x)): x
+                        _item_key(x): x
                         for x in merged[dst_key]
                         if isinstance(x, dict)
                     }
                     for it in items:
-                        by_key[(str(it.get("type")), _instance_of(it))] = it
+                        by_key[_item_key(it)] = it
                     merged[dst_key] = list(by_key.values())
 
                 _merge("capabilities", allowed_caps)
-                _merge("properties", allowed_props)
+                if self._cloud and not bypass_rate:
+                    # A contact can open and close before the next flush.
+                    # Emit its preceding state separately, in arrival order.
+                    for prop in allowed_props:
+                        inst = _instance_of(prop)
+                        if inst in _CLOUD_EVENTS and self._is_event(str(prop.get("type"))):
+                            earlier = next((p for p in merged["properties"]
+                                            if _instance_of(p) == inst and p.get("type") == prop.get("type")), None)
+                            if earlier and _norm_state(earlier) != _norm_state(prop):
+                                previous = [earlier]
+                                if inst in ("motion", "presence"):
+                                    distance = [p for p in merged["properties"] if _instance_of(p) in _CLOUD_DISTANCE]
+                                    previous.extend(distance)
+                                    merged["properties"] = [p for p in merged["properties"] if p not in distance]
+                                self._prior_edges.append({"id": did, "capabilities": [], "properties": previous})
+                        _merge("properties", [prop])
+                else:
+                    _merge("properties", allowed_props)
 
     def flush_now(self) -> None:
         with self._lock:
             self._flush_unlocked()
 
     def _has_pending(self) -> bool:
-        return any(self._pending.values())
+        return bool(self._prior_edges) or any(self._pending.values())
 
     def _split_fast_lane(self, bucket: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Fast-cadence flush of one origin bucket: take everything EXCEPT the
@@ -244,15 +399,22 @@ class StateSender:
         out: List[Dict[str, Any]] = []
         for did in list(bucket.keys()):
             block = bucket[did]
+            if self._cloud and block.get("error_code") == C.ERR_DEVICE_UNREACHABLE:
+                out.append(bucket.pop(did))
+                continue
             held: List[Dict[str, Any]] = []
             free: List[Dict[str, Any]] = []
             for cap in block.get("capabilities") or []:
                 (held if _cap_key(did, cap) in self._hold_for_normal else free).append(cap)
-            props = list(block.get("properties") or [])
+            held_props = []
+            props = []
+            for prop in block.get("properties") or []:
+                key = "p:%s:%s:%s" % (did, prop.get("type"), _instance_of(prop))
+                (held_props if key in self._hold_for_normal else props).append(prop)
             if free or props:
                 out.append({"id": did, "capabilities": free, "properties": props})
-            if held:
-                bucket[did] = {"id": did, "capabilities": held, "properties": []}
+            if held or held_props:
+                bucket[did] = {"id": did, "capabilities": held, "properties": held_props}
             else:
                 del bucket[did]
         return out
@@ -281,6 +443,9 @@ class StateSender:
         order = [C.ORIGIN_SNAPSHOT, C.ORIGIN_LIVE]
         batches = []
         for origin in order:
+            if origin == C.ORIGIN_LIVE and self._prior_edges:
+                batches.extend((origin, [edge]) for edge in self._prior_edges)
+                self._prior_edges.clear()
             bucket = self._pending.get(origin)
             if not bucket:
                 continue
@@ -329,7 +494,8 @@ class StateSender:
     def _loop(self) -> None:
         while True:
             with self._lock:
-                if self._stopped:
+                # A fast reconnect can restart the sender while this worker sleeps.
+                if self._stopped or self._thread is not threading.current_thread():
                     return
                 delay = self._tick()
             time.sleep(max(0.05, delay))
