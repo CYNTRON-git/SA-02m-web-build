@@ -646,8 +646,13 @@ class AutoProvisioner:
         rec = self._pending.get(mid)
         if rec is None:
             return False
-        rec["controls"].add(control)
         rec["last"] = self._clock()
+        expired_empty = not rec["controls"] and rec["last"] - rec["first"] >= self._settle_s
+        if is_dtv_id(mid) and control not in rec["controls"] and ("settled_controls" in rec or expired_empty):
+            # Collect the new retained burst before selecting the card's properties.
+            rec["first"] = rec["last"]
+            rec.pop("settled_controls", None)
+        rec["controls"].add(control)
         return True
 
     def note(self, topic: str, payload: str) -> Optional[str]:
@@ -677,6 +682,10 @@ class AutoProvisioner:
                 },
             )
             rec["last"] = self._clock()
+            # New metadata may accompany a newly installed YAML row.
+            if "settled_controls" in rec:
+                rec["first"] = rec["last"]
+                rec.pop("settled_controls", None)
             if topic.endswith("/meta/name"):
                 rec["name"] = payload
             return "/devices/%s/controls/+" % mid
@@ -691,8 +700,9 @@ class AutoProvisioner:
                 return None
             if not math.isfinite(cm) or cm < 0:
                 return None
-            # Either tick still owns the record or it has already handed
-            # discovery over to the late-distance path below.
+        if is_dtv_id(mid):
+            # The first control can restart settling while tick reads YAML.
+            # A late distance can also arrive while tick saves the card.
             with self._handoff:
                 if self._record_control(mid, m.group(2)):
                     return None
@@ -715,6 +725,7 @@ class AutoProvisioner:
             mid
             for mid, rec in self._pending.copy().items()
             if (now - rec["first"]) >= self._settle_s
+            and rec.get("settled_controls") != rec["controls"]
         ]
         if not ready:
             return False
@@ -733,7 +744,11 @@ class AutoProvisioner:
                 controls = rec["controls"]
                 if is_dtv_id(mid):
                     with self._handoff:
-                        controls = controls.copy()
+                        # The ready list predates document and YAML I/O. Check
+                        # the window again in the same section as the snapshot.
+                        if self._clock() - rec["first"] < self._settle_s:
+                            continue
+                        controls = rec["controls"].copy()
                     dtv_seen[mid] = controls
                 name = rec.get("name") or None
                 if not may_provision(
@@ -758,6 +773,17 @@ class AutoProvisioner:
             if changed:
                 self._save(doc)
             for mid in ready:
+                if is_dtv_id(mid) and mid not in dtv_seen:
+                    continue  # A restarted window still owns the pending record.
+                if mid in dtv_seen and mid not in self._done and not already_mapped(doc, mid):
+                    # Settling metadata (or distance alone) does not finish discovery.
+                    # Keep the wildcard across CONNACK. Park only the snapshot we
+                    # processed, so new controls arriving during save remain eligible.
+                    with self._handoff:
+                        rec = self._pending.get(mid)
+                        if rec is not None:
+                            rec["settled_controls"] = dtv_seen[mid]
+                    continue
                 needs_distance = _distance_target(doc, mid) is not None
                 with self._handoff:
                     rec = self._pending.pop(mid, None)
