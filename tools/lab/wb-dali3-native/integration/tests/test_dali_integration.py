@@ -118,6 +118,26 @@ class Proofs(unittest.TestCase):
              mock.patch("dali_broker.PrivateBroker",side_effect=AssertionError), self.assertRaisesRegex(d.Denied,"9600"):
             runtime.board_bench(args)
 
+    def test_owner_limits_health_reads_to_mapped_discretes(self):
+        b=board(firmware="1.3.0",lights=[dict(id="light",bus=3,address=7)])
+        session=d.BoardSession(b)
+        session.check=lambda: None
+        session.wire=mock.Mock()
+        session.wire.bit.side_effect=[[1],[0]]
+        self.assertEqual(session.read_discrete(1022,1),[1])
+        self.assertEqual(session.read_discrete(1012,1),[0])
+        self.assertEqual(session.wire.method_calls,[mock.call.bit(1022),mock.call.bit(1012)])
+        session.wire.reset_mock()
+        for fn,addr,n in ((session.read_discrete,1020,1),(session.read_discrete,1011,1),
+                          (session.read_discrete,1022,2),(session.read_discrete,1032,1),
+                          (session.read_input,1052,1),(session.read_input,1022,1)):
+            with self.subTest(fn=fn,addr=addr,n=n):
+                session._active=True
+                with self.assertRaises(d.Denied):
+                    fn(addr,n)
+                self.assertFalse(session._active)
+                self.assertEqual(session.wire.method_calls,[])
+
     def test_standalone_slot_uses_contiguous_offsets_and_never_resets(self):
         for bus in (1,2,3):
             b=board(lights=[dict(id="light",bus=bus,address=7)])
@@ -278,11 +298,12 @@ class VirtualSlave(threading.Thread):
                 self.frames.append((a,lo,hi))
                 self.pending=(lo,hi); self.ans[self.p]=0; pdu=req[:6]
             elif fc==2 and a==1010: pdu=bytes([self.profile.unit,2,1,0])
+            elif fc==2 and a==1020: pdu=bytes([self.profile.unit,2,1,1])
             else:
                 if a == 104 and self.uptime is not None: vs=[0,self.uptime]
                 elif a in (104,200,250,270,290): vs=values(self.profile,a)
                 elif fc==3 and a in (1800,1802,1804):vs=self.single
-                elif fc==4 and a==1050:vs=[1]
+                elif fc==4 and a==1050:vs=[65534]
                 elif fc==3 and a==1432:vs=[self.p]
                 elif fc==4 and 1500<=a<1516:vs=[self.ans[a-1500]]
                 elif fc==3 and a==1400:
@@ -380,7 +401,7 @@ class SAOwnership(unittest.TestCase):
                         since,len_dali=len(sim.requests),len(sim.frames)
                         row=h({"op":"snapshot"})["zones"][0]
                         self.assertEqual((row["quality"],row["can_control"]),("live",True))
-                        self.assertEqual(sim.requests[since:],[(4,104,2),(4,270,2),(4,1050,1),(2,1010,1),(4,104,2)])
+                        self.assertEqual(sim.requests[since:],[(4,104,2),(4,270,2),(2,1020,1),(2,1010,1),(4,104,2)])
                         sim.uptime=0   # The WB changes power epoch; SA and PTY owner do not.
                         since=len(sim.requests)
                         row=h({"op":"snapshot"})["zones"][0]

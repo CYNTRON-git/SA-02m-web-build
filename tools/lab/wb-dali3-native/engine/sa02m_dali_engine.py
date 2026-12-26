@@ -12,6 +12,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 
+# FC02 uses consecutive bits per bus, unlike the per-bus queue register banks.
+DI_POWER = 1020
+DI_OVERHEAT = 1010
+
+
 class DaliError(Exception):
     """Stable failure code; False means this invocation did not attempt DAPC."""
     def __init__(self, code, *, actuation_possible=False):
@@ -210,10 +215,10 @@ class _Exchange:
         return p
 
     def health(self):
-        if self.read("read_input", 1050 + self.bus - 1, 1)[0] != 1:
+        if self.read("read_discrete", DI_POWER + self.bus - 1, 1)[0] != 1:
             self.prior_fault = True
             raise NotAdmitted("bus_not_normal")
-        if self.read("read_discrete", 1010 + self.bus - 1, 1)[0] != 0:
+        if self.read("read_discrete", DI_OVERHEAT + self.bus - 1, 1)[0] != 0:
             self.prior_fault = True
             raise NotAdmitted("overtemperature")
 
