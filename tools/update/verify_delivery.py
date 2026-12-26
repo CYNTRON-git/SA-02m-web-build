@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare Home and MAC/MPLC files in a signed FIT or offline FULL with source bytes."""
+"""Compare Home, Modbus/MQTT bridge and MAC/MPLC files in a signed FIT or offline FULL with source bytes."""
 from __future__ import annotations
 
 import argparse
@@ -30,6 +30,8 @@ _DIRECT = (
     "opt/sa02m-alice/sa02m_alice/client/state_sender.py",
     "opt/sa02m-rules/sa02m_rules/engine.py",
     "opt/sa02m-rules/sa02m_rules/logic_templates.py",
+    "opt/sa02m-modbus-mqtt/bridge_mr02m.py",
+    "opt/sa02m-modbus-mqtt/bridge_dtv_ce.py",
     "opt/sa02m-update/lib/config_archive_policy.py",
     "etc/systemd/system/sa02m-iface-canonical-retry.service",
 )

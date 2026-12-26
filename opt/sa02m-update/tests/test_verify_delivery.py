@@ -33,10 +33,14 @@ HOME = (
     *(CLIENT + name + ".py" for name in ("auto_provision", "device_registry", "main", "state_sender")),
     RULES + "engine.py", RULES + "logic_templates.py",
 )
+BRIDGES = (
+    "opt/sa02m-modbus-mqtt/bridge_mr02m.py",
+    "opt/sa02m-modbus-mqtt/bridge_dtv_ce.py",
+)
 PIN = "usr/local/sbin/sa02m-mplc-identity.py"
 DESTINATIONS = {
     **{src: "/" + src for src in (
-        *HOME, PIN, "usr/local/sbin/sa02m-net-identity.py",
+        *HOME, *BRIDGES, PIN, "usr/local/sbin/sa02m-net-identity.py",
         "etc/systemd/system/sa02m-iface-canonical-retry.service",
         "opt/sa02m-update/lib/validate_package.py", "opt/sa02m-update/lib/config_archive_policy.py",
     )},
@@ -144,7 +148,7 @@ class TestFitDelivery(unittest.TestCase):
                 self.assertIn(src, str(failure.exception))
 
     def test_signed_manifest_cannot_stand_in_for_missing_bytes(self):
-        for src in (*HOME, PIN):
+        for src in (*HOME, *BRIDGES, PIN):
             with self.subTest(src=src):
                 self.prepare(omit=src)
                 self.seal()
@@ -258,6 +262,22 @@ class TestFullDelivery(unittest.TestCase):
         self.root = self.base / "full"
         make_full(self.root)
 
+    @contextlib.contextmanager
+    def missing_file(self, src):
+        path = self.root / DESTINATIONS[src].lstrip("/")
+        backup = path.rename(self.base / path.name)
+        try:
+            yield
+        finally:
+            backup.rename(path)
+
+    def test_full_rejects_a_missing_bridge_module(self):
+        for src in BRIDGES:
+            with self.subTest(src=src), self.missing_file(src):
+                with self.assertRaises(ValueError) as failure:
+                    delivery.verify_full_root(self.root)
+                self.assertIn(DESTINATIONS[src], str(failure.exception))
+
     def test_full_compares_each_installed_file(self):
         self.assertCountEqual(delivery.verify_full_root(self.root), DESTINATIONS.values())
         for dst in DESTINATIONS.values():
@@ -306,10 +326,12 @@ class TestFullDelivery(unittest.TestCase):
         return image
 
     def test_full_raw_rejects_a_missing_inode_even_when_debugfs_exits_zero(self):
-        (self.root / HOME[0]).unlink()
-        image = self.make_image()
-        with self.assertRaisesRegex(ValueError, "auto_provision"):
-            delivery.verify_full_image(image)
+        for src in (HOME[0], *BRIDGES):
+            with self.subTest(src=src), self.missing_file(src):
+                image = self.make_image()
+                with self.assertRaises(ValueError) as failure:
+                    delivery.verify_full_image(image)
+                self.assertIn(DESTINATIONS[src], str(failure.exception))
 
     def test_full_raw_reads_ext4_at_the_mbr_offset_without_modifying_the_image(self):
         image = self.make_image()
@@ -318,8 +340,11 @@ class TestFullDelivery(unittest.TestCase):
         self.assertEqual(image.read_bytes(), data)
         reference = self.base / "reference"
         pack.overlay_workdir_files(list(DESTINATIONS), reference)
-        with changed_byte(reference / PIN), self.assertRaisesRegex(ValueError, "sa02m-mplc-identity"):
-            delivery.verify_full_image(image, reference)
+        for src in (PIN, *BRIDGES):
+            with self.subTest(src=src), changed_byte(reference / src):
+                with self.assertRaises(ValueError) as failure:
+                    delivery.verify_full_image(image, reference)
+                self.assertIn(src, str(failure.exception))
         for field, value in ((510, 0), (470, 1), (474, 1), (474, len(data) // 512)):
             with self.subTest(field=field, value=value):
                 raw = bytearray(data)
