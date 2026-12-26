@@ -403,7 +403,8 @@ class StateSender:
     def _loop(self) -> None:
         while True:
             with self._lock:
-                if self._stopped:
+                # A fast reconnect can restart the sender while this worker sleeps.
+                if self._stopped or self._thread is not threading.current_thread():
                     return
                 delay = self._tick()
             time.sleep(max(0.05, delay))

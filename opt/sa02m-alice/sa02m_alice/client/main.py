@@ -539,6 +539,7 @@ def run(profile: str = C.PROFILE_YANDEX) -> int:
         topics = set(registry.subscribe_topics())
         if provisioner is not None:
             topics |= set(WATCH_TOPICS)
+            topics |= provisioner.dtv_discovery_topics()
         return topics
 
     def publish(topic: str, payload: str) -> None:

@@ -20,6 +20,7 @@ import logging
 import math
 import os
 import re
+import threading
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -601,7 +602,21 @@ class AutoProvisioner:
         self._pending: Dict[str, Dict[str, Any]] = {}
         self._done: Set[str] = set()
         self._awaiting_distance: Set[str] = set()
+        self._handoff = threading.Lock()
         self._mapped_cache: Optional[Tuple[Tuple[int, int], Set[str]]] = None
+
+    def dtv_discovery_topics(self) -> Set[str]:
+        """Restore unfinished DTV discovery when the broker lost the session."""
+        # A CONNACK must not see a gap between settling a card and waiting
+        # for its first distance. Repeated metadata is already gated by _done.
+        with self._handoff:
+            pending = self._pending.copy()
+            waiting = self._awaiting_distance.copy()
+        topics = {"/devices/%s/controls/+" % mid for mid in pending
+                  if is_dtv_id(mid) and mid not in waiting}
+        topics.update("/devices/%s/controls/%s" % (mid, control)
+                      for mid in waiting for control in _DTV_DISTANCE)
+        return topics
 
     def _document_stamp(self) -> Optional[Tuple[int, int]]:
         try:
@@ -626,6 +641,14 @@ class AutoProvisioner:
         ids = {mid for mid in mapped_mqtt_ids(doc) if _distance_target(doc, mid) is None}
         self._mapped_cache = (stamp, ids) if stamp is not None else None
         return mid in ids
+
+    def _record_control(self, mid: str, control: str) -> bool:
+        rec = self._pending.get(mid)
+        if rec is None:
+            return False
+        rec["controls"].add(control)
+        rec["last"] = self._clock()
+        return True
 
     def note(self, topic: str, payload: str) -> Optional[str]:
         """Record a discovery message. Returns an extra topic to subscribe, or None."""
@@ -668,6 +691,11 @@ class AutoProvisioner:
                 return None
             if not math.isfinite(cm) or cm < 0:
                 return None
+            # Either tick still owns the record or it has already handed
+            # discovery over to the late-distance path below.
+            with self._handoff:
+                if self._record_control(mid, m.group(2)):
+                    return None
         # A retained distance may arrive after the initial settle window.
         if (mid not in self._pending and (mid in self._awaiting_distance or mid not in self._done)
                 and ((is_mtd_id(mid) and m.group(2) == "target_distance")
@@ -675,11 +703,7 @@ class AutoProvisioner:
                 and not self._is_mapped(mid)):
             self._pending[mid] = {"controls": set(), "first": self._clock(),
                                   "last": self._clock(), "name": ""}
-        if mid not in self._pending:
-            return None
-        rec = self._pending[mid]
-        rec["controls"].add(m.group(2))
-        rec["last"] = self._clock()
+        self._record_control(mid, m.group(2))
         return None
 
     def tick(self) -> bool:
@@ -689,7 +713,7 @@ class AutoProvisioner:
         now = self._clock()
         ready = [
             mid
-            for mid, rec in self._pending.items()
+            for mid, rec in self._pending.copy().items()
             if (now - rec["first"]) >= self._settle_s
         ]
         if not ready:
@@ -701,11 +725,16 @@ class AutoProvisioner:
             doc = copy.deepcopy(self._load())
             yids = set(self._yaml_ids() or ())
             changed = False
+            dtv_seen = {}
             for mid in ready:
                 rec = self._pending.get(mid)
                 if rec is None:
                     continue
                 controls = rec["controls"]
+                if is_dtv_id(mid):
+                    with self._handoff:
+                        controls = controls.copy()
+                    dtv_seen[mid] = controls
                 name = rec.get("name") or None
                 if not may_provision(
                     mid, controls or None, meta_name=name, yaml_ids=yids
@@ -729,11 +758,20 @@ class AutoProvisioner:
             if changed:
                 self._save(doc)
             for mid in ready:
-                self._pending.pop(mid, None)
-                if _distance_target(doc, mid) is None:
-                    self._awaiting_distance.discard(mid)
-                    self._done.add(mid)
-                elif is_dtv_id(mid):
-                    self._awaiting_distance.add(mid)
-                    self._done.add(mid)
+                needs_distance = _distance_target(doc, mid) is not None
+                with self._handoff:
+                    rec = self._pending.pop(mid, None)
+                    if not needs_distance:
+                        self._awaiting_distance.discard(mid)
+                        self._done.add(mid)
+                    elif is_dtv_id(mid):
+                        self._awaiting_distance.add(mid)
+                        self._done.add(mid)
+                        # A single publication during save may be the only
+                        # distance reading. Retry just that new evidence.
+                        if rec is not None and mid in dtv_seen:
+                            late = (rec["controls"] - dtv_seen[mid]).intersection(_DTV_DISTANCE)
+                            if late:
+                                rec["controls"] = late
+                                self._pending[mid] = rec
         return changed
