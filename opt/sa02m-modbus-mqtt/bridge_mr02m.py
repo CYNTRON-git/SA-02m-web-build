@@ -272,6 +272,8 @@ class MR02mPoller(DevicePoller):
         # establish ADC age and may hold a genuinely constant signal.
         self._ai_legacy_wait: dict[int, tuple | None] = {}
         self._ai_expected_type: dict[int, tuple[int, int | None]] = {}
+        # A coherent status can advance even when the accompanying type is corrupt.
+        self._ai_generation_floor: dict[int, int] = {}
         self._ai_event_floor: dict[int, float] = {}
         # DI channels in «Кнопка» mode (holding 630+): press counters polled.
         self._di_button: set[int] = set()
@@ -399,6 +401,7 @@ class MR02mPoller(DevicePoller):
             self._ai_apply_required = False
             self._ai_fifo_since.clear()
             self._ai_expected_type.clear()
+            self._ai_generation_floor.clear()
             self._ai_legacy_wait = dict.fromkeys(range(1, self._ai + 1))
             for ch in range(1, self._ai + 1):
                 if ch not in self._ai_unconfirmed and self._ch_enabled("ai", ch):
@@ -1079,21 +1082,26 @@ class MR02mPoller(DevicePoller):
             elif self._ai_mirror_type_from_parent(dev_st) and parent_code != dev_st:
                 self._ai_read_failed(i)
                 return
-        if i in self._ai_expected_type:
-            expected, confirmed = self._ai_expected_type[i]
-            if confirmed is not None and generation != confirmed:
-                # A newer configuration may supersede a write before its
-                # first valid sample, including when the input was OFF.
-                step = _ai_generation_step(confirmed, generation) if generation else 0
-                if (not 0 < step < _MR_AI_GENERATION_MAX // 2
-                        or (generation < confirmed and self._ai_mode != "published")):
-                    self._ai_read_failed(i)
-                    return
-                self._ai_expected_type[i] = (dev_st, generation)
-                self._ai_legacy_wait[i] = None
-            elif dev_st != expected:
+        expected, confirmed = self._ai_expected_type.get(i, (None, None))
+        previous = self._ai_generation_floor.get(i, confirmed)
+        if previous is not None and generation != previous:
+            step = _ai_generation_step(previous, generation) if generation else 0
+            if (not 0 < step < _MR_AI_GENERATION_MAX // 2
+                    or (generation < previous and self._ai_mode != "published")):
                 self._ai_read_failed(i)
                 return
+            # Keep delayed older observations out even after the first good sample.
+            self._ai_generation_floor[i] = generation
+        if dev_st not in AI_SENSOR_TYPES:
+            self._ai_read_failed(i)
+            return
+        if confirmed is not None and generation != confirmed:
+            # A valid newer configuration can supersede even an OFF command.
+            self._ai_expected_type[i] = (dev_st, generation)
+            self._ai_legacy_wait[i] = None
+        elif expected is not None and dev_st != expected:
+            self._ai_read_failed(i)
+            return
         # OFF is a valid configuration even when I573 must stay clear.
         # Record it after resolving a mirrored N leg and checking the generation.
         # A write fence still rejects delayed replies from an earlier generation.
@@ -1112,8 +1120,7 @@ class MR02mPoller(DevicePoller):
                 return
         v_off = (value_ch - 1) * MR02M_AI_CHANNEL_STRIDE
         raw_reg = block[v_off + 3]
-        if (raw_reg is None or dev_st not in AI_SENSOR_TYPES
-                or (dev_st == 42 and raw_reg not in (0, 1))):
+        if raw_reg is None or (dev_st == 42 and raw_reg not in (0, 1)):
             self._ai_read_failed(i)
             return
         lower, upper = self._s16_word(regs[5]), self._s16_word(regs[6])
@@ -1389,6 +1396,10 @@ class MR02mPoller(DevicePoller):
             # old MQTT value or publish the firmware's interim numeric zero.
             DeviceLiveCache.set_sensor_type(self.device_id, ch, code)
             self._ai_expected_type[ch] = (code, generation)
+            if generation is None:
+                self._ai_generation_floor.pop(ch, None)
+            else:
+                self._ai_generation_floor[ch] = generation
             # A read-only startup check must preserve the previous span:
             # identical type codes can still describe different scales.
             if targets is None or code == 0:

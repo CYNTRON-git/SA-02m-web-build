@@ -752,6 +752,80 @@ class TestReenable(ProtocolCase):
                     self.assertEqual(p.pub.values, [("ai_1", "12.0"), ("ai_1", "8.0")])
                     self.assertEqual(p.pub.units, [("ai_1", "V"), ("ai_1", "mA")])
 
+    def test_unknown_type_cannot_pin_a_generation_or_revive_an_old_confirmation(self):
+        for version, initial, current in ((TRANSITION, 5, 7), (PUBLISHED, 5, 7),
+                                          (PUBLISHED, 65533, 1)):
+            with self.subTest(version=version, initial=initial):
+                mask = CAP | 1 if version == PUBLISHED else 0
+                p = self.poller(measurement(version, ai_words(35, 1200), status=st(initial, mask)))
+                p._poll_ai_ao()
+                port = RingPort(initial, st(initial, mask))
+                port.registers[400] = 35
+                p.get_port.return_value = port
+                p._writeback_ai_type(1, 37)
+                confirmed = initial + 1
+                self.assertEqual(port.completed, confirmed)
+                self.assertEqual(port.writes, [(400, 37)])
+
+                def observe(generation, code, raw):
+                    words = ai_words(code, raw, 0, 2000 if code == 39 else 0)
+                    p.get_port.return_value = measurement(version, words, status=st(generation, mask))
+                    p._poll_ai_ao()
+
+                observe(current, 65535, 0)
+                self.assertEqual(p.pub.errors[-1], ("ai_1", "r"))
+                self.assertEqual(p._ai_expected_type[1], (37, confirmed))
+                # Even two changing values cannot revive the previously confirmed type.
+                observe(confirmed, 37, 700)
+                observe(confirmed, 37, 800)
+                self.assertEqual(p.pub.values, [("ai_1", "12.0")])
+                self.assertEqual(p.pub.units, [("ai_1", "V")])
+                if version == TRANSITION:
+                    observe(current, 39, 1200)
+                    self.assertEqual(p.pub.values, [("ai_1", "12.0")])
+                observe(current, 39, 800)
+                self.assertEqual(p.pub.errors[-1], ("ai_1", ""))
+                self.assertEqual(p.pub.values, [("ai_1", "12.0"), ("ai_1", "8.0")])
+                self.assertEqual(p.pub.units, [("ai_1", "V"), ("ai_1", "mA")])
+                observe(confirmed, 37, 900)
+                observe(confirmed, 37, 1000)
+                self.assertEqual(p.pub.errors[-1], ("ai_1", "r"))
+                self.assertEqual(p.pub.values, [("ai_1", "12.0"), ("ai_1", "8.0")])
+                self.assertEqual(p.pub.units, [("ai_1", "V"), ("ai_1", "mA")])
+                p._persist_ai_sensor_types.assert_called_once_with({1: 37})
+
+    def test_generation_fence_survives_a_good_sample_until_reboot(self):
+        for version in (TRANSITION, PUBLISHED):
+            with self.subTest(version=version):
+                mask = CAP | 1 if version == PUBLISHED else 0
+                p = self.poller(measurement(version, ai_words(35, 1200)))
+                p._poll_ai_ao()
+                port = RingPort(5, st(5, mask))
+                port.registers[400] = 35
+                p.get_port.return_value = port
+                p._writeback_ai_type(1, 39)
+
+                def observe(generation, code, raw):
+                    p.get_port.return_value = measurement(
+                        version, ai_words(code, raw, 0, 2000), status=st(generation, mask))
+                    p._poll_ai_ao()
+
+                if version == TRANSITION:
+                    observe(6, 39, 1200)
+                observe(6, 39, 800)
+                self.assertEqual(p.pub.values[-1], ("ai_1", "8.0"))
+                self.assertNotIn(1, p._ai_expected_type)
+                observe(7, 65535, 0)
+                observe(6, 39, 1000)
+                self.assertEqual(p.pub.errors[-1], ("ai_1", "r"))
+                self.assertEqual(p.pub.values[-1], ("ai_1", "8.0"))
+                p.fmb_firmware_invalidate()
+                if version == TRANSITION:
+                    observe(1, 39, 0)
+                observe(1, 39, 900)
+                self.assertEqual(p.pub.values[-1], ("ai_1", "9.0"))
+                self.assertEqual(p.pub.errors[-1], ("ai_1", ""))
+
     def test_later_ready_generation_can_supersede_off_before_poll_ever_saw_zero(self):
         for version, initial, next_gen in ((TRANSITION, 5, 7), (PUBLISHED, 5, 7),
                                            (PUBLISHED, 65533, 1)):
