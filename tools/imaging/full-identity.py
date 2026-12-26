@@ -37,9 +37,16 @@ def contents(root, commit):
             "etc/systemd/system/sa02m-iface-canonical-retry.service",
         "/opt/sa02m-update/lib/validate_package.py": "opt/sa02m-update/lib/validate_package.py",
     }
-    for name in ("firmware_repo.py", "runner.py"):
-        src = "opt/sa02m-flasher/sa02m_flasher/" + name
-        files["/" + src] = src
+    for directory, names in (
+        ("opt/sa02m-flasher/sa02m_flasher", ("firmware_repo.py", "runner.py")),
+        ("opt/sa02m-alice/sa02m_alice/client",
+         ("auto_provision.py", "device_registry.py", "main.py", "state_sender.py")),
+        ("opt/sa02m-rules/sa02m_rules", ("engine.py", "logic_templates.py")),
+        ("opt/sa02m-modbus-mqtt", ("bridge_dtv_ce.py", "bridge_mr02m.py")),
+    ):
+        for name in names:
+            src = f"{directory}/{name}"
+            files["/" + src] = src
     for rel in ("VERSION", "index.html", "login.html", "static/js/app.js", "static/js/devices.js",
                 "static/js/mqtt.js", "static/js/flasher.js"):
         files["/var/www/network_config/" + rel] = "www/network_config/" + rel
