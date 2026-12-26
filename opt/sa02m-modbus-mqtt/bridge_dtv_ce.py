@@ -212,7 +212,9 @@ class DTVPoller(_DtvCeMixin, DevicePoller):
         # (BUGLOG 2026-07-21 16:40).
         # Clamped to >=0.5 s: a sub-0.5 value recreates the COM1 CRC storm
         self._poll_insurance_s = max(0.5, float(cfg.get("poll_insurance_s", 30)))
-        self._t_sensors       = 0.0
+        # The monotonic clock has an arbitrary origin. Always run the
+        # initial classic read before the normal sensor interval applies.
+        self._t_sensors       = float("-inf")
         self._t_insurance     = 0.0
         self._t_presence      = 0.0
         self._t_diag          = 0.0
@@ -816,7 +818,8 @@ class CE02M3Poller(_DtvCeMixin, DevicePoller):
         self._poll_energy_s = float(cfg.get("poll_energy_s", 60))
         self._poll_diag_s   = float(cfg.get("poll_diag_s",  120))
         self._poll_uptime_s = float(cfg.get("poll_uptime_s", 5))
-        self._t_power        = 0.0
+        # Detect a missing measuring chip during warmup even at boot.
+        self._t_power        = float("-inf")
         self._t_energy       = 0.0
         self._t_diag         = 0.0
         self._t_uptime       = 0.0

@@ -18,6 +18,9 @@ Run dev-side:  python -m unittest discover opt/sa02m-modbus-mqtt/tests
 """
 from __future__ import annotations
 
+from collections import deque
+from unittest.mock import patch
+
 import random
 import sys
 import types
@@ -55,6 +58,8 @@ except ImportError:
     sys.modules["paho.mqtt.client"] = _paho_client
 
 import modbus_mqtt_bridge as bridge  # noqa: E402
+import bridge_mr02m as mr  # noqa: E402
+from bridge_serial import FMB_EVT_INPUT  # noqa: E402
 
 
 class FakePub:
@@ -448,6 +453,381 @@ class TestGarbageFrames(unittest.TestCase):
             out = mgr._parse_event_records(9, buf, 6, len(buf), n_events)
             if out is not None:
                 self.assertLessEqual(len(out), n_events)
+
+
+# MR event and classic publication must share the same configuration boundary.
+CAP = 0x8000
+
+
+class Recorder(FakePub):
+    def __init__(self):
+        self.values = []
+        self.errors = []
+        self.units = []
+
+    def device_online(self, *a, **k):
+        pass
+
+    def pub_control(self, dev, name, value, **opts):
+        self.values.append((name, value))
+
+    def pub_error(self, dev, name, error):
+        self.errors.append((name, error))
+
+    def pub_control_units(self, dev, name, units):
+        self.units.append((name, units))
+
+
+def ai_words(code, raw, lo=0, hi=3000):
+    return [code, 0, 0, raw, 0, lo, hi]
+
+
+def st(gen=5, ready=CAP | 1, flags=1, completed=None):
+    return [0xA101, flags, gen, gen if completed is None else completed, ready]
+
+
+class FakePort:
+    def __init__(self, reads, classic=(), faults=((0, 0), (0, 0)), version=(1, 0, 13, 12)):
+        self.max_read_regs = 42
+        self.stat = deque(reads)
+        self.fault = deque(faults)
+        self.version = version
+        self.classic = deque(classic)
+        self.calls = []
+
+    @staticmethod
+    def _result(value):
+        if isinstance(value, Exception):
+            raise value
+        return list(value)
+
+    def read_input_registers(self, addr, start, count, **kw):
+        self.calls.append((4, start, count))
+        if start == 569 and count == 5:
+            return self._result(self.stat.popleft())
+        if start == 107 and count == 2:
+            return self._result(self.fault.popleft())
+        if start == 320 and count == 4:
+            return self._result(self.version)
+        if start == 400:
+            result = self._result(self.classic.popleft())
+            if len(result) != count:
+                raise AssertionError("unexpected block count")
+            return result
+        raise AssertionError(f"unexpected FC04 {addr} {start} {count}")
+
+    def read_holding_registers(self, addr, start, count, **kw):
+        self.calls.append((3, start, count))
+        if start == 400:
+            result = self._result(self.classic.popleft())
+            if len(result) != count:
+                raise AssertionError("unexpected block count")
+            return result
+        raise AssertionError(f"unexpected FC03 {addr} {start} {count}")
+
+
+class TestPoll(unittest.TestCase):
+    def setUp(self):
+        self.pub = Recorder()
+        self.p = mr.MR02mPoller({"id": "mr-host-fixture", "type": "mr02m", "address": 12}, self.pub)
+        self.p._mod_type = 12
+        self.p._ai = self.p._fmb_ai = 1
+        self.p.log_poll_fail = lambda *a: None
+
+    def run_poll(self, wire):
+        with patch.object(self.p, "get_port", return_value=wire):
+            self.p._poll_ai_ao()
+
+    def send_event(self, raw, source=1, t=1e10):
+        self.p.fmb_dispatch_observed(
+            FMB_EVT_INPUT, 403 + 7 * (source - 1), raw, query_started_at=t, context=0
+        )
+
+    def test_config_receipt_does_not_publish_zero_or_relabel_legacy_retained(self):
+        self.p._ai_types[1] = 35
+        self.p._publish_confirmed_ai({1: 40})
+        self.assertEqual(self.pub.values, [])
+        self.assertEqual(self.pub.units, [])
+        self.assertEqual(self.pub.errors, [("ai_1", "r")])
+        self.send_event(2400)
+        self.assertEqual(self.pub.values, [])
+
+    def test_real_config_write_at_wrap_and_later_first_publication(self):
+        class CfgPort:
+            generation = 65534
+            st = 35
+            sends = []
+
+            def read_holding_registers(self, addr, start, count, **kw):
+                if start == 569 and count == 4:
+                    return st(self.generation, 0)[:4]
+                if start == 270 and count == 2:
+                    return [100, 200]
+                if start == 400:
+                    return ai_words(self.st, 0)[:count]
+                raise AssertionError(f"unexpected holding {start}/{count}")
+
+            def read_input_registers(self, addr, start, count, **kw):
+                if start == 105 and count == 2:
+                    return [500, 2]  # same fixture boot
+                raise AssertionError(f"unexpected input {start}/{count}")
+
+            def write_register(self, addr, start, value, **kw):
+                self.sends.append((addr, start, value))
+                self.generation = 1
+                self.st = value
+
+        port = CfgPort()
+        with (
+            patch.object(self.p, "get_port", return_value=port),
+            patch.object(self.p, "_persist_ai_sensor_types") as persist,
+            patch.object(mr.DeviceLiveCache, "flush_file"),
+        ):
+            self.p._apply_ai_types({1: 40})
+        self.assertEqual(port.sends, [(12, 400, 40)])
+        persist.assert_called_once_with({1: 40})
+        self.assertEqual(self.pub.values, [])
+        self.run_poll(FakePort([st(1, CAP), st(1, CAP)], [ai_words(40, 0, 400, 2000)]))
+        self.assertEqual(self.pub.values, [])
+        self.run_poll(FakePort([st(1), st(1)], [ai_words(40, 1200, 400, 2000)]))
+        self.assertEqual(self.pub.values, [("ai_1", "12.0")])
+
+    def test_bit_false_then_zero_true_publishes_only_real_zero(self):
+        self.p._publish_confirmed_ai({1: 35})
+        self.run_poll(FakePort([st(ready=CAP), st(ready=CAP)], [ai_words(35, 0)]))
+        self.assertEqual(self.pub.values, [])
+        self.assertEqual(self.pub.units, [])
+        self.run_poll(FakePort([st(), st()], [ai_words(35, 0)]))
+        self.assertEqual(self.pub.values, [("ai_1", "0.0")])
+        self.assertEqual(self.pub.errors[-1], ("ai_1", ""))
+
+    def test_real_classic_read_in_both_guards_then_no_naked_event_even_after_empty(self):
+        f = FakePort([st(), st()], [ai_words(40, 1200, 400, 2000)])
+        self.run_poll(f)
+        self.assertEqual(f.calls, [(4, 569, 5), (4, 107, 2), (4, 400, 7), (4, 107, 2), (4, 569, 5)])
+        self.assertEqual(self.pub.values, [("ai_1", "12.0")])
+        self.p.fmb_empty_observed(query_started_at=1e10, context=0)
+        self.send_event(2400, t=1e10 + 1)
+        self.assertEqual(self.pub.values, [("ai_1", "12.0")])
+
+    def test_mismatched_generation_or_pending_rejects(self):
+        self.run_poll(FakePort([st(5), st(6)], [ai_words(40, 1200, 400, 2000)]))
+        self.run_poll(FakePort([st(flags=3, gen=6, completed=5)], [ai_words(40, 1200, 400, 2000)]))
+        self.assertEqual(self.pub.values, [])
+        self.assertEqual(self.pub.errors[-1], ("ai_1", "r"))
+
+    def test_late_fault_and_cleared_publication_bit_both_block(self):
+        self.run_poll(FakePort([st(), st()], [ai_words(40, 1200, 400, 2000)], faults=((0, 0), (0, 1))))
+        self.run_poll(FakePort([st(), st(ready=CAP)], [ai_words(40, 1200, 400, 2000)]))
+        self.assertEqual(self.pub.values, [])
+
+    def test_mirrored_channel_checks_parent_publication_and_parent_alarm(self):
+        self.p._ai = self.p._fmb_ai = 2
+        classic = ai_words(41, 250) + ai_words(41, 0)
+        self.run_poll(FakePort([st(ready=CAP | 2), st(ready=CAP | 2)], [classic]))
+        self.assertEqual(self.pub.values, [])
+        self.run_poll(FakePort([st(ready=CAP | 3), st(ready=CAP | 3)], [classic], faults=((1, 0), (1, 0))))
+        self.assertEqual(self.pub.values, [])
+        self.run_poll(FakePort([st(ready=CAP | 3), st(ready=CAP | 3)], [classic]))
+        self.assertEqual(self.pub.values, [("ai_1", "25.0"), ("ai_2", "25.0")])
+
+    def test_different_bit_mask_prevents_partial_guard_even_when_selected_bit_unchanged(self):
+        self.p._ai = self.p._fmb_ai = 2
+        classic = ai_words(40, 1200, 400, 2000) + ai_words(35, 250)
+        self.run_poll(FakePort([st(ready=CAP | 1), st(ready=CAP | 3)], [classic]))
+        self.assertEqual(self.pub.values, [])
+
+    def test_manual_current_span_raw_and_inverted_unipolar_span_not_published(self):
+        self.run_poll(FakePort([st(), st()], [ai_words(40, 122, 2000, 400)]))
+        self.assertEqual(self.pub.values, [])
+        self.run_poll(FakePort([st(), st()], [ai_words(40, 122, 0, 3000)]))
+        self.assertEqual(self.pub.values, [("ai_1", "122")])
+        self.assertEqual(self.pub.units, [("ai_1", "raw")])
+
+    def test_point_timeout_is_not_capability_probe_and_new_missing_cap_blocks(self):
+        self.run_poll(FakePort([IOError("timeout")], [ai_words(40, 0, 400, 2000)]))
+        self.run_poll(FakePort([st(ready=0)], [ai_words(40, 0, 400, 2000)]))
+        self.run_poll(FakePort([IOError("Modbus exception 2 on FC04")], [ai_words(40, 0, 400, 2000)]))
+        self.assertEqual(self.pub.values, [])
+        self.assertIsNone(self.p._ai_published_capability)
+
+    def test_boot_invalidate_clears_air_type_cache_and_keeps_legacy_fmb_closed(self):
+        self.run_poll(FakePort([st(), st()], [ai_words(40, 1200, 400, 2000)]))
+        self.p.fmb_firmware_invalidate()
+        self.send_event(2400)
+        self.assertEqual(self.pub.values, [("ai_1", "12.0")])
+        self.assertEqual(self.p._ai_types, {})
+
+    def test_sticky_capability_rejects_legacy_downgrade_and_reserved_bit(self):
+        self.run_poll(FakePort([st(), st()], [ai_words(40, 1200, 400, 2000)]))
+        self.run_poll(FakePort([st(ready=0)], [ai_words(40, 0, 400, 2000)], version=(1, 0, 13, 11)))
+        self.run_poll(FakePort([st(ready=CAP | 0x1000 | 1)], [ai_words(40, 0, 400, 2000)]))
+        self.assertEqual(self.pub.values, [("ai_1", "12.0")])
+
+    def test_legacy_keeps_classic_then_real_empty_releases_fmb_not_time(self):
+        self.run_poll(
+            FakePort([st(ready=0), st(ready=0)], [ai_words(40, 1200, 400, 2000)], version=(1, 0, 13, 11))
+        )
+        floor = self.p._ai_read_floor[1]
+        with patch.object(mr.time, "monotonic", return_value=floor + 3600):
+            self.p.fmb_query_context()
+        self.p.fmb_empty_observed(query_started_at=floor, context=0)
+        self.send_event(1600, t=floor + 3601)
+        self.assertEqual(self.pub.values, [("ai_1", "12.0")])
+        self.p.fmb_empty_observed(query_started_at=floor + 3602, context=0)
+        self.send_event(1600, t=floor + 3603)
+        self.assertEqual(self.pub.values, [("ai_1", "12.0"), ("ai_1", "16.0")])
+
+    def test_older_cap_exception_version_checked_only_legacy(self):
+        err = IOError("Modbus exception 2 on FC04")
+        self.run_poll(FakePort([err, err], [ai_words(35, 100)], version=(1, 0, 11, 6)))
+        self.assertEqual(self.pub.values, [("ai_1", "1.0")])
+
+
+class TestApplyRing(unittest.TestCase):
+    def setUp(self):
+        self.p = mr.MR02mPoller({"id": "mr-epoch", "type": "mr02m", "address": 12}, Recorder())
+
+    def test_completed_before_wrap_and_after_wrap(self):
+        op = mr._AiApply(self.p)
+        cases = deque(
+            [st(65534, 0)[:4]] * 2 + [st(1, 0, flags=3, completed=65534)[:4]] * 2 + [st(1, 0)[:4]] * 2
+        )
+        op.read = lambda *a: tuple(cases.popleft())
+        self.assertEqual(op.status(), (1, 65534, 65534))
+        self.assertEqual(op.status(), (3, 1, 65534))
+        self.assertEqual(op.status(), (1, 1, 1))
+
+    def test_actual_apply_function_writes_at_wrap(self):
+        op = mr._AiApply(self.p)
+        op.idle = lambda g: g
+        op.status = lambda: (3, 1, 65534)
+        op.observe = lambda a, b, g: g
+        log = []
+
+        class Port:
+            def write_register(self, *a, **kw):
+                log.append(a)
+
+        with patch.object(self.p, "get_port", return_value=Port()):
+            self.assertEqual(op.apply({1: 40}, [1], 65534), 1)
+        self.assertEqual(log, [(12, 400, 40)])
+
+    def test_generation_roll_back_skip_zero_reserved_and_completed_ahead(self):
+        for previous, following in [
+            ((40, 40), st(39, 0)[:4]),
+            ((40, 40), st(42, 0)[:4]),
+            ((40, 40), st(0, 0)[:4]),
+            ((40, 40), st(65535, 0)[:4]),
+            ((40, 40), st(41, 0, completed=42)[:4]),
+        ]:
+            op = mr._AiApply(self.p)
+            op.last = previous
+            op.read = lambda *a: tuple(following)
+            with self.assertRaises(OSError):
+                op.status()
+
+
+class MatrixPort(FakePort):
+    """A classic FC04 trace replayed at both APP revisions, chunked like ttyS."""
+
+    def __init__(self, count, suffix, block, *, published=True, faults=((0, 0), (0, 0)), lost=None):
+        status = st(ready=(CAP | ((1 << count) - 1 if published else 0)) if suffix == 12 else 0)
+        super().__init__([status, status], faults=faults, version=(1, 0, 13, suffix))
+        self.max_read_regs = 24
+        self.block, self.lost = block, lost
+
+    def read_input_registers(self, addr, start, count, **kw):
+        if start == self.lost:
+            raise IOError("RTU disconnected")
+        if 400 <= start < 484:
+            self.calls.append((4, start, count))
+            return self.block[start - 400 : start - 400 + count]
+        return super().read_input_registers(addr, start, count, **kw)
+
+
+class TestMrAiMatrix(unittest.TestCase):
+    def setUp(self):
+        self.pub = Recorder()
+        self.p = mr.MR02mPoller({"id": "mr-matrix", "type": "mr02m", "address": 12}, self.pub)
+        self.p.log_poll_fail = lambda *args: None
+
+    def poll(self, suffix, words, **kwargs):
+        count = self.p._ai
+        port = MatrixPort(count, suffix, words * count, **kwargs)
+        with patch.object(self.p, "get_port", return_value=port), patch.object(mr.time, "sleep"):
+            self.p._poll_ai_ao()
+        return port.calls
+
+    def test_same_trace_at_each_version_and_layout(self):
+        for module, count in ((7, 12), (12, 6), (6, 6)):
+            for suffix in (11, 12):
+                with self.subTest(module=module, suffix=suffix):
+                    self.setUp()
+                    self.p._mod_type = module
+                    self.p._ai = self.p._fmb_ai = count
+                    calls = self.poll(suffix, ai_words(35, 1200))
+                    self.assertEqual(len(self.pub.values), count)
+                    self.assertEqual(
+                        [c for c in calls if 400 <= c[1] < 484],
+                        [(4, 400 + off, 21) for off in range(0, 7 * count, 21)],
+                    )
+                    self.pub.values.clear()
+                    self.pub.units.clear()
+                    self.p._publish_confirmed_ai(dict.fromkeys(range(1, count + 1), 39))
+                    self.p.fmb_dispatch(FMB_EVT_INPUT, 403, 1200)
+                    # A stale voltage value and zero placeholder must not acquire mA.
+                    for _ in range(2):
+                        self.poll(suffix, ai_words(39, 1200 if suffix == 11 else 0, 0, 2000), published=False)
+                    self.assertEqual((self.pub.values, self.pub.units), ([], []))
+                    for word in (0, 1):
+                        fault = (1 << (count - 1), 0) if word == 0 else (0, 1 << (count - 1))
+                        for faults in ((fault, (0, 0)), ((0, 0), fault)):
+                            self.poll(suffix, ai_words(39, 800, 0, 2000), faults=faults)
+                            self.assertNotIn((f"ai_{count}", "8.0"), self.pub.values)
+                    self.pub.values.clear()
+                    self.poll(suffix, ai_words(39, 800, 0, 2000), lost=421)
+                    self.assertFalse(self.pub.values)
+                    self.poll(suffix, ai_words(39, 800, 0, 2000))
+                    self.assertEqual(self.pub.values, [(f"ai_{ch}", "8.0") for ch in range(1, count + 1)])
+                    self.assertEqual(self.pub.units, [(f"ai_{ch}", "mA") for ch in range(1, count + 1)])
+                    self.pub.values.clear()
+                    self.poll(suffix, ai_words(39, 0, 0, 2000))
+                    self.assertEqual(self.pub.values, [(f"ai_{ch}", "0.0") for ch in range(1, count + 1)])
+                    self.p.fmb_firmware_invalidate()
+                    self.pub.values.clear()
+                    self.p.fmb_dispatch(FMB_EVT_INPUT, 403, 1200)
+                    self.poll(suffix, ai_words(39, 0, 0, 2000), published=False)
+                    self.assertEqual(self.pub.values, [])
+                    self.poll(suffix, ai_words(39, 400, 0, 2000))
+                    self.assertEqual(len(self.pub.values), count)
+
+    def test_external_legacy_retype_and_scale_change_need_observed_raw_transition(self):
+        self.p._mod_type, self.p._ai = 12, 1
+        self.poll(11, ai_words(35, 1200))
+        self.poll(11, ai_words(39, 1200, 0, 2000))
+        self.poll(11, ai_words(39, 1200, 0, 2000))
+        self.assertEqual(self.pub.units, [("ai_1", "V")])
+        self.poll(11, ai_words(39, 0, 0, 2000))
+        self.poll(11, ai_words(39, 0, 0, 3000))
+        self.assertEqual(self.pub.units, [("ai_1", "V"), ("ai_1", "mA")])
+        self.poll(11, ai_words(39, 600, 0, 3000))
+        self.assertEqual(self.pub.values, [("ai_1", "12.0"), ("ai_1", "0.0"), ("ai_1", "600")])
+
+    def test_invalid_legacy_app_or_missing_apply_contract_is_not_an_old_board(self):
+        self.p._mod_type, self.p._ai = 12, 1
+        for version, status in [((0, 1, 2, 3), st(ready=0)), ((1, 0, 13, 11), [0] * 5)]:
+            port = FakePort([status, status], [ai_words(35, 0)], version=version)
+            with patch.object(self.p, "get_port", return_value=port):
+                self.p._poll_ai_ao()
+        self.assertFalse(self.pub.values)
+
+    def test_short_or_wrong_type_block_cannot_complete_a_write(self):
+        self.p._mod_type, self.p._ai = 12, 1
+        self.p._publish_confirmed_ai({1: 39})
+        for block in (ai_words(35, 1200), ai_words(39, 1, 0, 2000)[:-1], ai_words(39, False, 0, 2000)):
+            self.poll(12, block)
+        self.assertEqual((self.pub.values, self.pub.units), ([], []))
 
 
 if __name__ == "__main__":
