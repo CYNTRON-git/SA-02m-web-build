@@ -6,6 +6,7 @@ from unittest import mock
 from test_fmb_event_parsers import CAP, FakePort, Recorder, ai_words, mr, st
 from test_mr02m_ai_register_truth import FakeModule
 from test_mr_ai_apply_boundary import Module
+from bridge_device import PortCycleScheduler
 from bridge_serial import FMB_EVT_INPUT, ScanHold
 
 
@@ -445,3 +446,281 @@ class TestGenerationWrap(ProtocolCase):
         self.assertEqual(p._ai_unconfirmed, {1, 2})
         self.assertEqual(dict(p.pub.errors), {"ai_1": "w", "ai_2": "w"})
         self.assertEqual(p.pub.values, [])
+
+
+class LateModule(Module):
+    """Miss discovery once, then interrupt a selected startup transaction."""
+    def __init__(self, interrupt, *, lost_ack=False):
+        super().__init__()
+        self.registers[403] = 1250
+        self.discoveries = 0
+        self.interrupt = interrupt
+        self.lost_ack = lost_ack
+
+    def read_input_registers(self, addr, reg, count, **options):
+        if (reg, count) == (0, 1):
+            self.discoveries += 1
+            if self.discoveries == 1:
+                raise TimeoutError("module starting")
+            return [6]
+        return super().read_input_registers(addr, reg, count, **options)
+
+    def write_register(self, addr, reg, code, **options):
+        if reg == self.interrupt:
+            self.interrupt = None
+            raise ScanHold()
+        super().write_register(addr, reg, code, **options)
+        self.finish()
+
+
+class TestLateInitialization(ProtocolCase):
+    def late_setup(self, port, code):
+        pub = Recorder()
+        pub.control_names = mock.Mock(return_value=["ai_1", "ai_2"])
+        pub.clear_control_errors = mock.Mock()
+        pub.subscribe_writeback = mock.Mock()
+        p = mr.MR02mPoller({"id": "late-mr", "address": 6, "module_type": 6,
+                            "channels": {"ai": [{"ch": 1, "sensor_type": code}]}}, pub)
+        p.get_port = mock.Mock(return_value=port)
+        p._wb_submit = mock.Mock()
+        p.setup()
+        self.assertIsNone(p._mod_type)
+        self.assertEqual(port.discoveries, 1)
+        scheduler = PortCycleScheduler("fixture", 115200, [p])
+        return p, scheduler
+
+    @mock.patch.object(mr.time, "monotonic", return_value=1.0)
+    def test_scan_hold_during_late_init_keeps_poll_and_commands_closed_until_retry(self, clock):
+        port = LateModule(400)
+        p, scheduler = self.late_setup(port, 37)
+        with self.assertRaises(ScanHold):
+            scheduler._classic_slice(0.1, True)
+        self.assertEqual(port.discoveries, 2)
+        self.assertEqual(port.writes, [])
+        callbacks = {c.args[1]: c.args[2] for c in p.pub.subscribe_writeback.call_args_list}
+        callbacks["ai_type_1"](None, None, mock.Mock(payload=b"38", retain=False))
+        # The scheduler runs fast IO before the next slow discovery attempt.
+        clock.return_value = 2.0
+        scheduler._classic_slice(0.1, True)
+        self.assertEqual((port.writes, [v for n, v in p.pub.values if n == "ai_1"]),
+                         ([(400, 37)], []))
+        p._wb_submit.assert_not_called()
+        self.assertEqual(port.discoveries, 3)
+        self.assertNotIn(1, p._ai_unconfirmed)
+        self.assertEqual(p.pub.subscribe_writeback.call_count, len(callbacks))
+        clock.return_value = 3.0
+        scheduler._classic_slice(0.1, True)
+        self.assertEqual(port.writes, [(400, 37)])
+        self.assertEqual([v for n, v in p.pub.values if n == "ai_1"], ["1.25"])
+        self.assertEqual(p._ai_types[1], 37)
+
+    @mock.patch.object(mr.time, "monotonic", return_value=1.0)
+    def test_late_init_never_replays_a_partial_or_unacknowledged_pair(self, clock):
+        for lost_ack in (False, True):
+            with self.subTest(lost_ack=lost_ack):
+                clock.return_value = 1.0
+                port = LateModule(407, lost_ack=lost_ack)
+                p, scheduler = self.late_setup(port, 41)
+                scheduler._classic_slice(0.1, True)
+                self.assertEqual(port.writes, [(400, 41)])
+                port.finish()
+                for now in (2.0, 3.0):
+                    clock.return_value = now
+                    scheduler._classic_slice(0.1, True)
+                self.assertEqual(port.discoveries, 2)
+                self.assertEqual(port.writes, [(400, 41)])
+                self.assertEqual(p._ai_unconfirmed, {1, 2})
+                for name in ("ai_1", "ai_2"):
+                    self.assertEqual(dict(p.pub.errors)[name], "w")
+                    self.assertNotIn(name, dict(p.pub.values))
+
+
+class CommandStatusPort(Module):
+    """A command targets a board reporting missing H569 or a changing map."""
+    def __init__(self, version, responses):
+        super().__init__()
+        self.registers[400] = 35
+        self.version = version
+        self.responses = list(responses)
+        self.trace = []
+
+    def read_holding_registers(self, addr, reg, count, **options):
+        if (reg, count) == (569, 4):
+            self.trace.append((HOLDING_STATUS, options.get("deadline")))
+            response = self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
+            return FakePort._result(response)
+        return super().read_holding_registers(addr, reg, count, **options)
+
+    def read_input_registers(self, addr, reg, count, **options):
+        if (reg, count) == (320, 4):
+            self.trace.append((APP, options.get("deadline")))
+            return FakePort._result(self.version)
+        return super().read_input_registers(addr, reg, count, **options)
+
+    def write_register(self, addr, reg, code, **options):
+        self.trace.append(((6, reg, code), options.get("deadline")))
+        super().write_register(addr, reg, code, **options)
+
+
+class TestCommandStatus(ProtocolCase):
+    old = (1, 0, 12, 27)
+
+    def issue(self, port, startup, previous=None):
+        p = self.poller(port)
+        if previous:
+            status = [0] * 5 if previous == self.old else None
+            p.get_port.return_value = measurement(previous, ai_words(35, 1200), status=status)
+            p._poll_ai_ao()
+            self.assertEqual(p.pub.values, [("ai_1", "12.0")])
+            p.pub.values.clear()
+            p.get_port.return_value = port
+        if startup:
+            p._channels = {"ai": [{"ch": 1, "sensor_type": 39}]}
+            p._apply_configured_ai_sensor_types()
+        else:
+            p._writeback_ai_type(1, 39)
+        self.assertEqual(p.pub.values, [])
+        self.assertIn(("ai_1", "w"), p.pub.errors)
+        p._persist_ai_sensor_types.assert_not_called()
+
+    def test_missing_status_cannot_downgrade_a_modern_or_previously_identified_module(self):
+        for startup in (False, True):
+            for response in ([0] * 4, IOError("Modbus exception 2 on FC03")):
+                cases = [(None, app) for app in ((1, 0, 9, 0), (1, 0, 12, 28), EARLY,
+                                                 TRANSITION, PUBLISHED, EARLY[:-1], TimeoutError())]
+                for app in (EARLY, TRANSITION, PUBLISHED):
+                    cases.extend(((app, app), (app, self.old)))
+                for previous, version in cases:
+                    with self.subTest(startup=startup, response=response, previous=previous, version=version):
+                        port = CommandStatusPort(version, [response])
+                        self.issue(port, startup, previous)
+                        self.assertEqual(port.writes, [])
+
+    def test_only_stable_absence_on_verified_old_app_allows_one_unconfirmed_write(self):
+        for startup in (False, True):
+            for response in ([0] * 4, IOError("Modbus exception 2 on FC03")):
+                for previous in (None, self.old):
+                    with self.subTest(startup=startup, response=response, previous=previous):
+                        port = CommandStatusPort(self.old, [response])
+                        self.issue(port, startup, previous)
+                        self.assertEqual(port.writes, [(400, 39)])
+                        self.assertEqual([item for item, _ in port.trace],
+                                         [HOLDING_STATUS] * 2 + [APP] + [HOLDING_STATUS] * 2 + [(6, 400, 39)])
+                        deadlines = {deadline for _, deadline in port.trace}
+                        self.assertNotIn(None, deadlines)
+                        self.assertEqual(len(deadlines), 1)
+
+    def test_changed_status_during_legacy_admission_refuses_both_writers(self):
+        zeros, absent, ready = [0] * 4, IOError("Modbus exception 2 on FC03"), st()[:4]
+        for startup in (False, True):
+            for responses in ((zeros, absent), (absent, zeros), (ready, absent),
+                              (zeros, zeros, absent), (absent, absent, ready)):
+                with self.subTest(startup=startup, responses=responses):
+                    port = CommandStatusPort(self.old, responses)
+                    self.issue(port, startup)
+                    self.assertEqual(port.writes, [])
+
+
+class TestReenable(ProtocolCase):
+    def test_first_sample_cannot_come_from_an_older_or_ambiguous_generation(self):
+        for version in (TRANSITION, PUBLISHED):
+            for target in (37, 39):
+                with self.subTest(version=version, target=target):
+                    p = self.poller(measurement(version, ai_words(35, 1200)))
+                    p._poll_ai_ao()
+                    port = RingPort(5, st(5))
+                    port.registers[400] = 35
+                    p.get_port.return_value = port
+                    p._writeback_ai_type(1, target)
+                    self.assertEqual(port.completed, 6)
+                    self.assertEqual(port.writes, [(400, target)])
+                    p._persist_ai_sensor_types.assert_called_once_with({1: target})
+
+                    def observe(generation, code, raw, *, published=True):
+                        mask = CAP | int(published) if version == PUBLISHED else 0
+                        words = ai_words(code, raw, 0, 2000 if code == 39 else 0)
+                        p.get_port.return_value = measurement(version, words, status=st(generation, mask))
+                        p._poll_ai_ao()
+
+                    # Old and half-ring replies are ambiguous even with the expected type.
+                    for generation in (4, 6 + 32767):
+                        observe(generation, 39, 0)
+                        observe(generation, 39, 800)
+                        self.assertEqual(p.pub.values, [("ai_1", "12.0")])
+                        self.assertEqual(p.pub.units, [("ai_1", "V")])
+                    if target == 37:
+                        # The intermediate configuration never provides a fresh sample.
+                        for _ in range(2):
+                            observe(6, 37, 1200 if version == TRANSITION else 0, published=False)
+                        observe(6, 39, 100)
+                        observe(6, 39, 800)
+                    current = 7 if target == 37 else 6
+                    observe(current, 39, 1200 if version == TRANSITION else 0, published=False)
+                    self.assertEqual(p.pub.values, [("ai_1", "12.0")])
+                    self.assertEqual(p.pub.units, [("ai_1", "V")])
+                    observe(current, 39, 800)
+                    self.assertEqual(p.pub.values, [("ai_1", "12.0"), ("ai_1", "8.0")])
+                    self.assertEqual(p.pub.units, [("ai_1", "V"), ("ai_1", "mA")])
+
+    def test_later_ready_generation_can_supersede_off_before_poll_ever_saw_zero(self):
+        for version, initial, next_gen in ((TRANSITION, 5, 7), (PUBLISHED, 5, 7),
+                                           (PUBLISHED, 65533, 1)):
+            with self.subTest(version=version, initial=initial):
+                ready = CAP | 1 if version == PUBLISHED else 0
+                p = self.poller(measurement(version, ai_words(35, 1200), status=st(initial, ready)))
+                p._poll_ai_ao()
+                port = RingPort(initial, st(initial, ready))
+                port.registers[400] = 35
+                p.get_port.return_value = port
+                p._writeback_ai_type(1, 0)
+                self.assertEqual(port.completed, initial + 1)
+                self.assertEqual(port.writes, [(400, 0)])
+                p._persist_ai_sensor_types.assert_called_once_with({1: 0})
+
+                def observe(generation, raw, mask):
+                    p.get_port.return_value = measurement(
+                        version, ai_words(39, raw, 0, 2000), status=st(generation, mask))
+                    p._poll_ai_ao()
+
+                for generation in (initial, initial + 1):
+                    observe(generation, 100, ready)
+                    observe(generation, 1200, ready)
+                if version == TRANSITION:
+                    observe(next_gen, 1200, 0)
+                else:
+                    observe(next_gen, 0, CAP)
+                self.assertEqual(p.pub.values, [("ai_1", "12.0")])
+                self.assertEqual(p.pub.units, [("ai_1", "V")])
+                observe(next_gen, 800, ready)
+                self.assertEqual(p.pub.values, [("ai_1", "12.0"), ("ai_1", "8.0")])
+                self.assertEqual(p.pub.units, [("ai_1", "V"), ("ai_1", "mA")])
+
+    def test_observed_off_has_no_sample_and_allows_later_external_reenable(self):
+        for version in (TRANSITION, PUBLISHED):
+            with self.subTest(version=version):
+                p = self.poller(measurement(version, ai_words(35, 1200)))
+                p._poll_ai_ao()
+                port = RingPort(5, st(5))
+                port.registers[400] = 35
+                p.get_port.return_value = port
+                p._writeback_ai_type(1, 0)
+                self.assertEqual(port.writes, [(400, 0)])
+                self.assertEqual(port.completed, 6)
+                p._persist_ai_sensor_types.assert_called_once_with({1: 0})
+
+                def read(generation, code, raw, published):
+                    ready = CAP | int(published) if version == PUBLISHED else 0
+                    words = ai_words(code, raw, 0, 2000)
+                    p.get_port.return_value = measurement(version, words, status=st(generation, ready))
+                    p._poll_ai_ao()
+
+                read(6, 39, 1100, True)
+                read(6, 39, 1200, True)
+                read(6, 0, 0, False)
+                read(7, 39, 1200, False)
+                self.assertEqual(p.pub.values, [("ai_1", "12.0")])
+                self.assertEqual(p.pub.units, [("ai_1", "V")])
+                read(7, 39, 800, True)
+                self.assertEqual(p.pub.values, [("ai_1", "12.0"), ("ai_1", "8.0")])
+                self.assertEqual(p.pub.units, [("ai_1", "V"), ("ai_1", "mA")])
+                self.assertEqual(p.pub.errors[-1], ("ai_1", ""))

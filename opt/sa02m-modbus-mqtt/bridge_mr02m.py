@@ -57,6 +57,7 @@ _MR_AI_APPLY_START = 569
 _MR_AI_PUBLISHED_CAP = 0x8000
 _MR_AI_PUBLISHED_RESERVED = 0x7000
 _MR_AI_MIN_APP = (1, 0, 9, 1)
+_MR_AI_APPLY_MIN_APP = (1, 0, 12, 28)
 _MR_AI_TRANSITION_APP = (1, 0, 13, 11)
 _MR_AI_PUBLISHED_MIN_APP = (1, 0, 13, 12)
 _MR_AI_GENERATION_MAX = 65534
@@ -108,6 +109,7 @@ class _AiApply:
         self.deadline = time.monotonic() + 12.0
         self.exchanges = 128
         self.last = None
+        self.absent = None
         self.boot = None
         self.attempted = False
 
@@ -154,12 +156,23 @@ class _AiApply:
             except OSError as exc:
                 if self.last is not None or str(exc) != "Modbus exception 2 on FC03":
                     raise
-                words = (0, 0, 0, 0)
-            if words == (0, 0, 0, 0) and self.last is None:
+                words = ()
+            if words in ((), (0,) * 4):
+                if self.last is not None or (self.absent is not None and self.absent != words):
+                    raise IOError("AI application status changed")
+                self.absent = words
                 if words == previous:
+                    with self.poller._ai_state_lock:
+                        if self.poller._ai_apply_required:
+                            raise IOError("AI application status lost")
                     return None
             else:
                 flags, accepted, completed = _ai_status_words(words)
+                with self.poller._ai_state_lock:
+                    self.check()
+                    self.poller._ai_apply_required = True
+                if self.absent is not None:
+                    raise IOError("AI application status changed")
                 if self.last:
                     accepted_step = _ai_generation_step(self.last[0], accepted)
                     completed_step = _ai_generation_step(self.last[1], completed)
@@ -189,9 +202,10 @@ class _AiApply:
         return MR02M_AI_HOLDING_BASE + (ch - 1) * MR02M_AI_CHANNEL_STRIDE
 
     def apply(self, changes, affected, generation):
-        if generation is not None:
-            if self.idle(generation) != generation:
-                raise IOError("AI type generation unavailable")
+        # Also recheck the same kind of absence on older firmware. A mixed
+        # reply sequence must never authorize an unverified write.
+        if self.idle(generation) != generation:
+            raise IOError("AI type generation unavailable")
         for ch, code in changes.items():
             self.exchange(self.poller.get_port().write_register, self.reg(ch), code)
             # ScanHold is raised before sending. A lost ACK is a transport
@@ -250,13 +264,14 @@ class MR02mPoller(DevicePoller):
         self._ai_read_floor: dict[int, float] = {}
         # Only a verified device response selects a publication path.
         self._ai_mode: str | None = None
+        self._ai_apply_required = False
         self._ai_fifo_since: dict[int, float] = {}
         # .11 can echo a new type while I403 still contains the old raw
         # number. After such a transition wait for a *change* between two
         # coherent classic reads with the same type and span. This cannot
         # establish ADC age and may hold a genuinely constant signal.
         self._ai_legacy_wait: dict[int, tuple | None] = {}
-        self._ai_expected_type: dict[int, int] = {}
+        self._ai_expected_type: dict[int, tuple[int, int | None]] = {}
         self._ai_event_floor: dict[int, float] = {}
         # DI channels in «Кнопка» mode (holding 630+): press counters polled.
         self._di_button: set[int] = set()
@@ -381,6 +396,7 @@ class MR02mPoller(DevicePoller):
             self._ai_event_floor.clear()
             self._ai_fifo_waiting.clear()
             self._ai_mode = None
+            self._ai_apply_required = False
             self._ai_fifo_since.clear()
             self._ai_expected_type.clear()
             self._ai_legacy_wait = dict.fromkeys(range(1, self._ai + 1))
@@ -611,6 +627,10 @@ class MR02mPoller(DevicePoller):
                 self.log.warning("MR profile mismatch, polling without control writes")
             return True
         except ScanHold:
+            # A late discovery is retried by the slow slice. The fast slice
+            # runs first, so it must not see a partially initialized layout.
+            self._mod_type = None
+            self._do = self._di = self._ao = self._ai = 0
             raise
         except Exception as e:
             self.log_poll_fail("init_module", e)
@@ -941,15 +961,19 @@ class MR02mPoller(DevicePoller):
             mode = _ai_mode_without_bitmap(version)
             if mode == "fc03" and self._ai_mode == "transition":
                 raise IOError("MR AI publication protocol changed without reboot")
-            if version >= (1, 0, 12, 28):
+            if version >= _MR_AI_APPLY_MIN_APP:
                 if before is None:
                     status = self._ai_holding_status()
                 if status == (0,) * 4:
                     raise IOError("MR AI configuration status unavailable for this APP")
+        generation = None
         if status is not None and status != (0,) * 4:
             flags, accepted, completed = _ai_status_words(status)
             if flags != 1 or accepted != completed:
                 raise IOError("MR AI configuration not settled")
+            generation = completed
+        elif self._ai_apply_required:
+            raise IOError("MR AI application status lost")
         if mode == "fc03":
             block = self._read_ai_holding_block()
             valid = None
@@ -964,7 +988,7 @@ class MR02mPoller(DevicePoller):
             raise IOError("MR AI holding generation changed during read")
         if before != self._ai_probe(_MR_AI_APPLY_START, 5):
             raise IOError("MR AI publication context changed during read")
-        return block, mode, valid
+        return block, mode, valid, generation
 
     def _poll_ai_ao(self) -> None:
         # AI first, then AO — on 6AI6AO the first AO frame often
@@ -977,7 +1001,7 @@ class MR02mPoller(DevicePoller):
                 self._observe_startup_ai(startup, epoch)
             started = time.monotonic()
             try:
-                block, mode, valid = self._read_ai_observation()
+                block, mode, valid, generation = self._read_ai_observation()
             except ScanHold:
                 raise
             except (OSError, RuntimeError) as exc:
@@ -987,6 +1011,8 @@ class MR02mPoller(DevicePoller):
                 if epoch == self._ai_epoch:
                     if block is not None:
                         self._ai_mode = mode
+                        if generation is not None:
+                            self._ai_apply_required = True
                     for i in range(1, self._ai + 1):
                         if (i in self._ai_unconfirmed or not self._ch_enabled("ai", i)
                                 or started < self._ai_event_floor.get(i, float("-inf"))
@@ -995,7 +1021,7 @@ class MR02mPoller(DevicePoller):
                         if block is None:
                             self._ai_read_failed(i)
                         else:
-                            self._publish_ai_observation(i, block, valid)
+                            self._publish_ai_observation(i, block, valid, generation)
 
         if self._ao > 0:
             if self._ai > 0 and MODBUS_POST_AI_BLOCK_GAP_S > 0:
@@ -1033,7 +1059,7 @@ class MR02mPoller(DevicePoller):
         if ch not in self._ai_unconfirmed:
             self.pub.pub_error(self.device_id, f"ai_{ch}", "r")
 
-    def _publish_ai_observation(self, i, block, valid_mask=None):
+    def _publish_ai_observation(self, i, block, valid_mask=None, generation=None):
         off = (i - 1) * MR02M_AI_CHANNEL_STRIDE
         regs = block[off:off + MR02M_AI_CHANNEL_STRIDE]
         if any(r is None for r in regs):
@@ -1053,15 +1079,29 @@ class MR02mPoller(DevicePoller):
             elif self._ai_mirror_type_from_parent(dev_st) and parent_code != dev_st:
                 self._ai_read_failed(i)
                 return
-        # A disabled channel has a type, but never sets its published bit.
-        # Resolve mirrors first. Do not relabel an outstanding different type.
-        if dev_st == 0 and self._ai_mode in ("published", "transition"):
-            if self._ai_expected_type.get(i, 0) == 0:
-                self._ai_expected_type.pop(i, None)
+        if i in self._ai_expected_type:
+            expected, confirmed = self._ai_expected_type[i]
+            if confirmed is not None and generation != confirmed:
+                # A newer configuration may supersede a write before its
+                # first valid sample, including when the input was OFF.
+                step = _ai_generation_step(confirmed, generation) if generation else 0
+                if (not 0 < step < _MR_AI_GENERATION_MAX // 2
+                        or (generation < confirmed and self._ai_mode != "published")):
+                    self._ai_read_failed(i)
+                    return
+                self._ai_expected_type[i] = (dev_st, generation)
                 self._ai_legacy_wait[i] = None
-                self._ai_types[i] = 0
-                self._ai_spans.pop(i, None)
-                DeviceLiveCache.set_sensor_type(self.device_id, i, 0)
+            elif dev_st != expected:
+                self._ai_read_failed(i)
+                return
+        # OFF is a valid configuration even when I573 must stay clear.
+        # Record it after resolving a mirrored N leg and checking the generation.
+        # A write fence still rejects delayed replies from an earlier generation.
+        if dev_st == 0 and self._ai_mode in ("published", "transition"):
+            self._ai_legacy_wait[i] = None
+            self._ai_types[i] = 0
+            self._ai_spans.pop(i, None)
+            DeviceLiveCache.set_sensor_type(self.device_id, i, 0)
             self._ai_read_failed(i)
             return
         value_ch = self._ai_sample_source(i, dev_st)
@@ -1078,9 +1118,6 @@ class MR02mPoller(DevicePoller):
             return
         lower, upper = self._s16_word(regs[5]), self._s16_word(regs[6])
         if valid_mask is not None and dev_st in AI_NATIVE_LIMITS and dev_st not in (36, 37) and upper < lower:
-            self._ai_read_failed(i)
-            return
-        if i in self._ai_expected_type and self._ai_expected_type[i] != dev_st:
             self._ai_read_failed(i)
             return
         span = ai_custom_limits(dev_st, lower, upper)
@@ -1333,7 +1370,7 @@ class MR02mPoller(DevicePoller):
         if targets:
             self._apply_ai_types(dict.fromkeys(targets, code))
 
-    def _publish_confirmed_ai(self, observed, targets=None, *, samples=None):
+    def _publish_confirmed_ai(self, observed, targets=None, *, samples=None, generation=None):
         # The legacy write already read the entire channel between matching
         # READY generations. Reuse the normal decoder, including the P leg.
         block = None
@@ -1351,17 +1388,17 @@ class MR02mPoller(DevicePoller):
             # This verifies the configuration only. Do not relabel a retained
             # old MQTT value or publish the firmware's interim numeric zero.
             DeviceLiveCache.set_sensor_type(self.device_id, ch, code)
-            self._ai_expected_type[ch] = code
+            self._ai_expected_type[ch] = (code, generation)
             # A read-only startup check must preserve the previous span:
             # identical type codes can still describe different scales.
-            if targets is None:
+            if targets is None or code == 0:
                 self._ai_legacy_wait[ch] = None
                 self._ai_types.pop(ch, None)
                 self._ai_spans.pop(ch, None)
             self._ai_event_floor.pop(ch, None)
             if self._ch_enabled("ai", ch):
                 if block is not None:
-                    self._publish_ai_observation(ch, block)
+                    self._publish_ai_observation(ch, block, generation=generation)
                 else:
                     self._ai_read_failed(ch)
 
@@ -1381,7 +1418,7 @@ class MR02mPoller(DevicePoller):
                     return
                 operation.check()
                 self._ai_unconfirmed.difference_update(targets)
-                self._publish_confirmed_ai(observed, targets)
+                self._publish_confirmed_ai(observed, targets, generation=status[1])
                 self._ai_startup_observe.difference_update(targets)
         except ScanHold:
             raise
@@ -1412,6 +1449,12 @@ class MR02mPoller(DevicePoller):
             generation = operation.idle()
             if generation is not None:
                 operation.check_boot()
+            else:
+                # Absence of H569 alone cannot distinguish a legacy module
+                # from a modern module that lost its application status.
+                version = operation.read(320, 4, input_regs=True)
+                if _ai_mode_without_bitmap(version) != "fc03" or version >= _MR_AI_APPLY_MIN_APP:
+                    raise IOError("MR AI configuration status unavailable for this APP")
             current = {ch: operation.read(operation.reg(ch), 1)[0] for ch in desired}
             changes = {ch: code for ch, code in desired.items() if not startup or current[ch] != code}
             if startup and generation is None:
@@ -1444,7 +1487,7 @@ class MR02mPoller(DevicePoller):
                 self._ai_startup_observe.difference_update(affected)
                 self._ai_unconfirmed.update(affected)
                 classic = self._ai_mode == "fc03"
-            if classic:
+            if classic and generation is not None:
                 # An upgrade can happen between polls without a reboot event.
                 # Never authorize immediate FC03 publication on cached APP data.
                 version = operation.read(320, 4, input_regs=True)
@@ -1473,7 +1516,8 @@ class MR02mPoller(DevicePoller):
                     raise IOError("AI operation superseded during write")
                 self._ai_epoch += 1
                 self._ai_unconfirmed.difference_update(affected)
-                self._publish_confirmed_ai(observed, samples=samples if classic else None)
+                self._publish_confirmed_ai(observed, samples=samples if classic else None,
+                                           generation=operation.last[1])
                 if not startup:
                     self._persist_ai_sensor_types(observed)
                     receipt = uuid.uuid4().hex
