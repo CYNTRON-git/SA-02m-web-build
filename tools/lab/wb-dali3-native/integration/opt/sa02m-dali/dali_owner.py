@@ -22,7 +22,7 @@ import termios
 import time
 import threading
 
-from sa02m_dali_engine import Epoch
+from sa02m_dali_engine import DI_OVERHEAT, DI_POWER, Epoch
 
 
 _COORDINATOR_UID = 0  # production peer, never configured from input
@@ -470,15 +470,14 @@ class BoardSession:
                 raise Denied("gateway serial disagrees with local lease")
             first = min(eligible)
             count = max(eligible) - first + 1
-            power = self.wire.words(4, 1050 + first - 1, count, deadline=stop)
-            thermal = self.wire.bits(1010 + first - 1, count, deadline=stop)
+            power = self.wire.bits(DI_POWER + first - 1, count, deadline=stop)
+            thermal = self.wire.bits(DI_OVERHEAT + first - 1, count, deadline=stop)
             self._attest_uptime(deadline=stop)
             self.check()
             if time.monotonic() >= stop:
                 raise Denied("Home health batch exceeded budget")
-            if (len(power) != count or len(thermal) != count
-                    or any(type(p) is not int or p not in (0, 1, 2, 3) for p in power)
-                    or any(type(t) is not int or t not in (0, 1) for t in thermal)):
+            if any(len(bits) != count or any(type(bit) is not int or bit not in (0, 1) for bit in bits)
+                   for bits in (power, thermal)):
                 raise Denied("malformed DALI health registers")
             normal = frozenset(b for b in eligible if power[b-first] == 1 and thermal[b-first] == 0)
             self._dali_faulted.update(eligible - normal)
@@ -523,14 +522,6 @@ class BoardSession:
                                      count, lambda a, n: (a, n) in ((1400, 32), (1432, 1)))
 
     def read_input(self, address, count):
-        self.check()
-        if type(count) is int and count == 1 and any(
-                type(address) is int and address == 1050 + bus - 1 for bus, _ in self._targets):
-            try:
-                return self.wire.words(4, address, count)
-            except BaseException:
-                self.invalidate()
-                raise
         return self._restricted_read(lambda a, n: self.wire.words(4, a, n), address,
                                      count, lambda a, n: 1500 <= a < 1516 and n == 1)
 
@@ -538,8 +529,9 @@ class BoardSession:
         self.check()
         try:
             if not (type(address) is int and type(count) is int and count == 1 and
-                    any(address == 1010 + bus - 1 for bus, _ in self._targets)):
-                raise Denied("outside DALI thermal status allowlist")
+                    any(address in (DI_POWER + bus - 1, DI_OVERHEAT + bus - 1)
+                        for bus, _ in self._targets)):
+                raise Denied("outside DALI health status allowlist")
             return self.wire.bit(address)
         except BaseException:
             self.invalidate()

@@ -154,16 +154,15 @@ class QueueLab:
         self._range(address, quantity)
         if 1010 <= address and address + quantity <= 1013:
             values = [self.buses[1 + i - 1010].thermal for i in range(address, address + quantity)]
-            self._record("fc02", register=address, values=values.copy())
-            return values
-        raise LabRefusal(f"no discrete region DI{address}/{quantity}")
+        elif 1020 <= address and address + quantity <= 1023:
+            values = [self.buses[1 + i - 1020].power_state for i in range(address, address + quantity)]
+        else:
+            raise LabRefusal(f"no discrete region DI{address}/{quantity}")
+        self._record("fc02", register=address, values=values.copy())
+        return values
 
     def read_input(self, address, quantity):
         self._range(address, quantity)
-        if 1050 <= address and address + quantity <= 1053:
-            values = [self.buses[1 + i - 1050].power_state for i in range(address, address + quantity)]
-            self._record("fc04", register=address, values=values.copy())
-            return values
         for bus, item in self.buses.items():
             i = address - (1000 * bus + 500)
             if 0 <= i and i + quantity <= 16:

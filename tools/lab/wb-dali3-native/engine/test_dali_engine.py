@@ -67,8 +67,6 @@ class Gateway:
         answer = self.visit("I", a, n)
         if answer is not None:
             return answer
-        if n == 1 and 1050 <= a <= 1052:
-            return [self.power[a-1049]]
         for bus, (_, _, rx) in self.all_bases.items():
             if n == 1 and rx <= a < rx+16:
                 return [self.answers[bus][a-rx]]
@@ -80,6 +78,8 @@ class Gateway:
             return answer
         if n == 1 and 1010 <= a <= 1012:
             return [self.heat[a-1009]]
+        if n == 1 and 1020 <= a <= 1022:
+            return [self.power[a-1019]]
         raise AssertionError(("forbidden D read", a, n))
 
     def finish(self, bus, slot, answer):
@@ -254,9 +254,60 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(len(g.writes), 2)
         self.code("requalification_required", e.set_level, 1, 5, 110)
 
+    def test_wb_dali3_130_power_and_heat_bracket_each_frame(self):
+        # Captured health values on all three buses. The queue and lamp are synthetic.
+        for bus, power, thermal in ((1, 1020, 1010), (2, 1021, 1011), (3, 1022, 1012)):
+            with self.subTest(bus=bus):
+                g, _, e = self.make()
+                def snapshot(kind, addr, n):
+                    if kind == "I" and 1050 <= addr <= 1052:
+                        return [65534]
+                g.on_access = snapshot
+                self.assertEqual(e.requalify(bus, 5), 73)
+                self.assertEqual(e.set_level(bus, 5, 84), 84)
+                checks = [("D", power, 1), ("D", thermal, 1)]
+                self.assertFalse(any(k == "I" and 1050 <= a <= 1052 for k, a, _ in g.ops))
+                first, command, readback = g.writes
+                self.assertEqual([op for op in g.ops if op[0] in ("D", "W")],
+                                 checks + [("W", *first)] + checks +
+                                 checks + [("W", *command)] + checks +
+                                 checks + [("W", *readback)] + checks)
+
+    def test_discrete_adapter_with_boolean_bits(self):
+        g, _, e = self.make()
+        g.power[2], g.heat[2] = True, False
+        self.assertEqual(e.requalify(2, 5), 73)
+        g.power[2] = False
+        self.code("bus_not_normal", e.set_level, 2, 5, 80)
+        self.assertEqual(len(g.writes), 1)
+
+    def test_power_unreadable_never_falls_back_to_plausible_input_word(self):
+        for reply, code in ((TimeoutError(), "io_read_failed"), ([], "malformed_register_reply"),
+                            ([1, 1], "malformed_register_reply"), ([65534], "malformed_discrete_reply"),
+                            (["1"], "malformed_discrete_reply"), ([1.0], "malformed_discrete_reply"),
+                            ([0], "bus_not_normal")):
+            with self.subTest(reply=reply):
+                g, _, e = self.make()
+                e.requalify(3, 5)
+                g.ops.clear()
+                def faulty(kind, addr, n):
+                    if (kind, addr) == ("I", 1052):
+                        return [1]
+                    if (kind, addr) == ("D", 1022):
+                        if isinstance(reply, Exception):
+                            raise reply
+                        return reply
+                g.on_access = faulty
+                self.code(code, e.set_level, 3, 5, 80)
+                self.assertEqual(g.ops, [("D", 1022, 1)])
+                self.assertFalse(e.can_set_cached(3, 5))
+                g.on_access = None
+                self.code("new_generation_required", e.requalify, 3, 5)
+                self.assertEqual(len(g.writes), 1)
+
     def test_thermal_and_non_normal_power_new_generation_mandatory(self):
-        for kind, v, code in (("power", 0, "bus_not_normal"), ("power", 2, "bus_not_normal"),
-                              ("power", 3, "bus_not_normal"), ("power", 99, "bus_not_normal"),
+        for kind, v, code in (("power", 0, "bus_not_normal"), ("power", 2, "malformed_discrete_reply"),
+                              ("power", 3, "malformed_discrete_reply"), ("power", 99, "malformed_discrete_reply"),
                               ("heat", 1, "overtemperature")):
             with self.subTest(kind=kind, v=v):
                 g, _, e = self.make()

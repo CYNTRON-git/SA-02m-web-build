@@ -46,6 +46,8 @@ class ModelChecks(unittest.TestCase):
     def test_fc_banks_are_not_interchangeable(self):
         for callback, p in ((self.m.read_input, (1432, 1)), (self.m.read_holding, (1500, 1)),
                             (self.m.read_input, (1010, 1)), (self.m.read_holding, (1050, 1)),
+                            (self.m.read_input, (1050, 1)), (self.m.read_input, (1020, 1)),
+                            (self.m.read_holding, (1020, 1)), (self.m.read_discrete, (1022, 2)),
                             (self.m.read_discrete, (1050, 1)), (self.m.read_input, (1515, 2)),
                             (self.m.read_holding, (1432, 2))):
             with self.subTest(p=p), self.assertRaises(LabRefusal):
@@ -53,7 +55,7 @@ class ModelChecks(unittest.TestCase):
         self.m.buses[2].thermal = 1
         self.m.buses[3].power_state = 0
         self.assertEqual(self.m.read_discrete(1010, 3), [0, 1, 0])
-        self.assertEqual(self.m.read_input(1050, 3), [1, 1, 0])
+        self.assertEqual(self.m.read_discrete(1020, 3), [1, 1, 0])
 
     def test_pilot_never_resets_or_submits_single_or_other_scope(self):
         denied = [(1432, [0]), (1432, [0, 0]), (1800, [0x13A0, 0x2000]), (1430, [0x13A0, 0x2000]),

@@ -21,7 +21,7 @@ DEFINITIONS = [
     {"light":"entry", "name":"Entry", "room_id":"r1", "default_on_percent":10},
     {"light":"hall", "name":"Hall", "room_id":"r2", "default_on_percent":90},
 ]
-GATEWAY_HEALTH_REQUESTS = [(4,104,2),(4,270,2),(4,1050,3),(2,1010,3),(4,104,2)]
+GATEWAY_HEALTH_REQUESTS = [(4,104,2),(4,270,2),(2,1020,3),(2,1010,3),(4,104,2)]
 
 
 def as_words(x):
@@ -54,11 +54,15 @@ class WireModel:
             text = {200:BOARD.model,250:BOARD.firmware,290:BOARD.signature}[reg]
             return [*text.encode(), *([0] * (n - len(text)))]
         if fc == 4 and 1050 <= reg < 1053:
-            return self.power[reg-1050:reg-1050+n]
+            return [65534]*n
         raise AssertionError((fc,reg,n))
 
     def bits(self, reg, n, *, deadline=None):
         self.health.append((2,reg,n,deadline))
+        if 1020 <= reg < 1023:
+            return self.power[reg-1020:reg-1020+n]
+        if not 1010 <= reg < 1013:
+            raise AssertionError((reg,n))
         if self.reset_after_thermal_read:
             self.uptime = 0
         return self.thermal[reg-1010:reg-1010+n]
@@ -197,7 +201,7 @@ class HomeHealthTests(unittest.TestCase):
         self.assertEqual(h.s.count,1)
 
     def test_power_or_thermal_fault_revokes_only_observed_bus_until_new_epoch(self):
-        for attr,value in (("power",2),("thermal",1)):
+        for attr,value in (("power",0),("thermal",1)):
             with self.subTest(attr=attr):
                 h=HomeFixture()
                 h.warm("entry","hall")
@@ -213,6 +217,20 @@ class HomeHealthTests(unittest.TestCase):
                 self.assertEqual(h.send(before["Hall"]),{"status":"rejected"})
                 self.assertEqual(h.s.count,2)
                 self.assertEqual(h.send(after["Entry"])["status"],"observed")
+
+    def test_malformed_power_denies_whole_batch_until_new_lease(self):
+        for power in ([1,1], [1,1,2], [1,1,65534], [1,1,"1"], [1,1,True]):
+            with self.subTest(power=power):
+                h=HomeFixture()
+                h.warm("entry","hall")
+                h.s.gw.power=power
+                cards=h.snap()
+                self.assertTrue(h.s._home_fenced)
+                self.assert_card(cards["Entry"],"cached",False)
+                self.assert_card(cards["Hall"],"cached",False)
+                h.s.gw.power=[1,1,1]
+                self.assertEqual(h.snap(),cards)
+                self.assertEqual(h.s.count,2)
 
     def test_busy_owner_yields_no_read_or_grant_without_revoking_current_sample(self):
         h=HomeFixture()
@@ -247,7 +265,7 @@ class HomeHealthTests(unittest.TestCase):
 
 
 @contextlib.contextmanager
-def virtual_serial(s, *, missing=False, corrupt_discretes=False):
+def virtual_serial(s, *, missing=False, corrupt_register=None):
     """Real Wire/CRC on anonymous PTY; only replies from this test thread."""
     master,slave=pty.openpty()
     own.configure_uart(slave,BOARD)
@@ -272,9 +290,10 @@ def virtual_serial(s, *, missing=False, corrupt_discretes=False):
                     if missing:
                         continue
                     if fc==2:
-                        payload=bytes((1,128 if corrupt_discretes else 0))
+                        bits = 7 if reg == 1020 else 0
+                        payload=bytes((1,bits | 128 if reg == corrupt_register else bits))
                     else:
-                        words={104:as_words(42),270:as_words(BOARD.serial),1050:[1,1,1]}[reg]
+                        words={104:as_words(42),270:as_words(BOARD.serial)}[reg]
                         payload=bytes((2*n,))+struct.pack(f">{n}H",*words)
                     os.write(master,own.crc16ad(bytes((unit,fc))+payload))
         except BaseException as exc:
@@ -324,14 +343,16 @@ class RealWireSnapshotTests(unittest.TestCase):
         self.assertTrue(h.s._home_fenced)
         self.assertEqual(h.s.count,2)
 
-    def test_bad_thermal_reserved_bits_fail_no_queue_or_retry(self):
-        h=HomeFixture()
-        h.warm("entry","hall")
-        with virtual_serial(h.s,corrupt_discretes=True) as calls:
-            self.assertFalse(h.snap()["Entry"]["can_control"])
-            self.assertFalse(h.snap()["Hall"]["can_control"])
-            self.assertEqual(calls,GATEWAY_HEALTH_REQUESTS[:4])
-        self.assertEqual(h.s.count,2)
+    def test_bad_health_reserved_bits_fail_no_queue_or_retry(self):
+        for reg, count in ((1020,3),(1010,4)):
+            with self.subTest(reg=reg):
+                h=HomeFixture()
+                h.warm("entry","hall")
+                with virtual_serial(h.s,corrupt_register=reg) as calls:
+                    self.assertFalse(h.snap()["Entry"]["can_control"])
+                    self.assertFalse(h.snap()["Hall"]["can_control"])
+                    self.assertEqual(calls,GATEWAY_HEALTH_REQUESTS[:count])
+                self.assertEqual(h.s.count,2)
 
 
 if __name__=="__main__":

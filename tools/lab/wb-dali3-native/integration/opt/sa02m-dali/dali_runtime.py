@@ -50,9 +50,9 @@ class SimSession:
         return buses
     def read_discrete(self, r, n):
         if n == 1 and 1010 <= r <= 1012: return [0]
+        if n == 1 and 1020 <= r <= 1022: return [1]
         raise Denied("bad simulated bit")
     def read_input(self, r, n):
-        if n == 1 and 1050 <= r <= 1052: return [1]
         bus, off = divmod(r - 1500, 1000)
         if n == 1 and 0 <= bus < 3 and off < 16: return [self.answers[bus][off]]
         raise Denied("bad simulated input")
