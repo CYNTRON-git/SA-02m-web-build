@@ -220,6 +220,7 @@ class TestMrFmbOrdering(unittest.TestCase):
     def test_di_and_legacy_three_argument_dispatch_survive(self):
         self.p._fmb_di = 1
         self.p._fmb_ai = 1
+        self.p._ai_mode = "fc03"  # The direct observation below models the pre-.11 protocol.
         self.p._publish_ai_observation(1, [0] * 7)
         self.burst([empty()])
         self.p._writeback_do(1, True)

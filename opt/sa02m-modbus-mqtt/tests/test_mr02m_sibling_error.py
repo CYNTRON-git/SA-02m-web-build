@@ -169,11 +169,14 @@ class TestSiblingBlockReadDoesNotStampR(unittest.TestCase):
         self.assertEqual(pub.device_errors, [])
 
     def test_ai_hole_stamps_only_that_channel(self):
+        from test_mr02m_ai_register_truth import FakeModule
         p, pub = _poller(do=0, di=0, ao=0, ai=2)
+        p.get_port = mock.Mock(return_value=FakeModule({}))
         hole = [None] * 7
         ok = [1, 0, 0, 250, 0, 0, 0]
         p._read_ai_holding_block = mock.Mock(return_value=hole + ok)
         p._poll_ai_ao()
+        p._read_ai_holding_block.assert_called_once_with()
         stamped = [e for e in pub.errors if e[2] == "r"]
         self.assertEqual([e[1] for e in stamped], ["ai_1"])
         self.assertIn(("mr02m-COM4-11", "ai_2", ""), pub.errors)

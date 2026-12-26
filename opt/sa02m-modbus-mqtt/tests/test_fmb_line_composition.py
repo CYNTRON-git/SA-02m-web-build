@@ -140,6 +140,12 @@ class TestFmbLineComposition(unittest.TestCase):
                     # Keep the post-handshake insurance poll from supplying the
                     # values under test. Only received FC46 records may do so.
                     poller.poll_io = mock.Mock()
+                    # The legacy DTV's HR320 probe uses the device transport,
+                    # independently of the event manager's mocked serial line.
+                    if poller.device_id == "sens":
+                        poller.get_port = mock.Mock()
+                        poller.get_port.return_value.read_holding_registers.side_effect = (
+                            TimeoutError("no firmware version on fixture"))
                     if poller.device_id == "ce":
                         poller._fw_version = (1, 0, 6, 13)
                 manager.configure_all()

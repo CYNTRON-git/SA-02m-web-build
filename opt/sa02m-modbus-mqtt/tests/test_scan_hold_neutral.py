@@ -220,7 +220,9 @@ class TestStatefulPause(unittest.TestCase):
         return p, port
 
     def test_ai_pause_no_channel_error_no_retry_or_next_chunk(self):
+        from test_mr02m_ai_register_truth import FakeModule
         p, port = self.mr_poller(serial.ScanHold)
+        port.read_input_registers.side_effect = FakeModule({}).read_input_registers
         p._ai = 2
         with self.assertRaises(serial.ScanHold):
             p._poll_ai_ao()
@@ -230,12 +232,15 @@ class TestStatefulPause(unittest.TestCase):
         self.assertEqual(p._fail_count, 0)
 
     def test_ai_real_timeout_still_marks_missing_channels(self):
-        p, _ = self.mr_poller(TimeoutError)
+        from test_mr02m_ai_register_truth import FakeModule
+        p, port = self.mr_poller(TimeoutError)
+        port.read_input_registers.side_effect = FakeModule({}).read_input_registers
         p._ai = 1
         with mock.patch.object(mr.time, "sleep"):
             p._poll_ai_ao()
         p.pub.pub_error.assert_called_with(p.device_id, "ai_1", "r")
         self.assertEqual(p._fail_count, mr.MR02M_AI_READ_RETRIES)
+        self.assertEqual(port.read_holding_registers.call_count, mr.MR02M_AI_READ_RETRIES)
 
     def test_ao_pause_stops_retries(self):
         p, port = self.mr_poller(serial.ScanHold)

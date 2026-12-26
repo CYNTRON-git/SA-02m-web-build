@@ -570,6 +570,8 @@ class TestPoll(unittest.TestCase):
             def read_input_registers(self, addr, start, count, **kw):
                 if start == 105 and count == 2:
                     return [500, 2]  # same fixture boot
+                if start == 569 and count == 5:
+                    return st(self.generation, CAP)
                 raise AssertionError(f"unexpected input {start}/{count}")
 
             def write_register(self, addr, start, value, **kw):
