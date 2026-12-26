@@ -88,37 +88,83 @@ class AdmissionTests(unittest.TestCase):
         self.assertNotIn("applicability", raw)
 
     def test_homekit_source_graph_refuses_extra_top_level_module_or_dropin(self):
-        repo = HERE.parents[1]
-        folder = repo / "vendor-src/admission/homekit"
-        review = {"product_files_sha256":sha(folder/"product-files.json"), "package_files_sha256":sha(folder/"package-files.json"),
-                  "builder_inputs_sha256":sha(folder/"candidate.json"), "extra_source_files":{}}
+        # Isolate each change from unrelated drift in the historical release evidence.
+        sources = (
+            "opt/sa02m-homekit/sa02m_homekit/bridge.py",
+            "opt/sa02m-homekit/requirements.lock",
+            "opt/sa02m-alice/sa02m_alice/client/auto_provision.py",
+            "opt/sa02m-alice/sa02m_alice/client/converters.py",
+            "opt/sa02m-alice/sa02m_alice/client/device_registry.py",
+            "opt/sa02m-alice/sa02m_alice/client/main.py",
+            "opt/sa02m-alice/sa02m_alice/client/state_sender.py",
+            "opt/sa02m-alice/sa02m_alice/config/bridge_roster.py",
+            "opt/sa02m-alice/sa02m_alice/config/__init__.py",
+            "opt/sa02m-rules/sa02m_rules/capability_binding.py",
+            "opt/sa02m-rules/sa02m_rules/engine.py",
+            "opt/sa02m-rules/sa02m_rules/logic_templates.py",
+            "opt/sa02m-modbus-mqtt/bridge_dtv_ce.py",
+            "opt/sa02m-modbus-mqtt/bridge_mr02m.py",
+            "opt/sa02m-spodes/sa02m_spodes/__init__.py",
+            "etc/systemd/system/sa02m-homekit.service",
+            "scripts/06c-homekit.sh",
+        )
+        extra = "etc/sa02m-homekit/sa02m-homekit.conf"
         with tempfile.TemporaryDirectory() as place:
-            root=Path(place)
+            root = Path(place)
+            folder = root / "synthetic"
+            wheelhouse = root / "wheelhouse"
+
+            def write(path, data):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                return {"sha256":sha(path), "bytes":len(data)}
+
+            def manifest(name, data):
+                return write(folder / name, json.dumps(data).encode())["sha256"]
+
+            product = {name:write(root / name, ("fixture " + name).encode()) for name in sources}
+            write(root / homekit_review.ALICE_MARKER, b"# auto-created for unittest discovery\n")
+            recipes = homekit_review.INSTALL_RECIPES
+            profiles = {key:{name:write(root / name, (key + name).encode())["sha256"] for name in recipes}
+                        for key in ("capture_1164445", "qualified_51d45e")}
+            wheel = "fixture-1.0-py3-none-any.whl"
+            entry = write(wheelhouse / wheel, b"synthetic wheel")
+            review = {
+                "product_files_sha256":manifest("product-files.json", product),
+                "package_files_sha256":manifest("package-files.json", {"wheels":{wheel:entry}}),
+                "builder_inputs_sha256":manifest("candidate.json", {"fixture":True}),
+                "extra_source_files":{extra:write(root / extra, b"synthetic config")["sha256"]},
+                "installation_profiles":profiles,
+            }
+
+            def verify():
+                inv = Inventory()
+                inv.hk = {"fixture":"1.0"}
+                inv.hk_hashes = {"fixture":{entry["sha256"]}}
+                homekit_review.verify_graph(inv, root, folder, review, wheelhouse)
+
+            verify()
             for relative in homekit_review.SOURCE_ROOTS:
-                shutil.copytree(repo/relative, root/relative)
-            injected=root/"opt/sa02m-homekit/sitecustomize.py"
-            injected.touch()
-            with self.assertRaisesRegex(ValueError,"module membership changed"):
-                homekit_review.verify_graph(Inventory(), root, folder, review, root/"wheelhouse")
-            injected.unlink()
+                injected = root / relative / "sitecustomize.py"
+                injected.touch()
+                with self.subTest(root=relative), self.assertRaisesRegex(ValueError, "module membership changed"):
+                    verify()
+                injected.unlink()
             override = root/"etc/systemd/system/sa02m-homekit.service.d"
             override.mkdir(parents=True)
             with self.assertRaisesRegex(ValueError,"service drop-in"):
-                homekit_review.verify_graph(Inventory(), root, folder, review, root/"wheelhouse")
+                verify()
             override.rmdir()
-            for name in json.loads((folder / "product-files.json").read_bytes()):
-                if not (root / name).exists():
-                    (root / name).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(repo / name, root / name)
-            for name in ("opt/sa02m-rules/sa02m_rules/capability_binding.py",
-                         "opt/sa02m-alice/sa02m_alice/config/bridge_roster.py",
-                         "opt/sa02m-alice/sa02m_alice/config/__init__.py"):
+            for name in (*sources, homekit_review.ALICE_MARKER, extra):
                 path = root / name
                 original = path.read_bytes()
-                path.write_bytes(original + b"\n")
-                with self.assertRaisesRegex(ValueError, "HomeKit review input changed: HomeKit source " + name):
-                    homekit_review.verify_graph(Inventory(), root, folder, review, root/"wheelhouse")
+                path.write_bytes(b"!" + original[1:])  # Same size, different digest.
+                with self.subTest(source=name):
+                    with self.assertRaises(ValueError) as error:
+                        verify()
+                    self.assertEqual(str(error.exception), "HomeKit review input changed: HomeKit source " + name)
                 path.write_bytes(original)
+            verify()
 
     def test_homekit_requires_one_complete_installer_profile(self):
         with tempfile.TemporaryDirectory() as place:
