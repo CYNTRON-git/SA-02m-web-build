@@ -196,6 +196,22 @@ def _mode_values(parameters, names, fw, read, overrides):
     return values
 
 
+def configured_serial(cfg):
+    serial = cfg.get("wb_serial")
+    if serial is not None and (type(serial) is not int or not 0 < serial < 0xffffffff):
+        raise ValueError("invalid WB serial")
+    return serial
+
+
+def check_serial(words, expected):
+    hi, lo = words
+    if any(type(w) is not int or not 0 <= w <= 65535 for w in (hi, lo)):
+        raise ValueError("invalid WB serial words")
+    serial = hi << 16 | lo
+    if serial in (0, 0xffffffff) or (expected is not None and expected != serial):
+        raise ValueError("WB serial mismatch")
+
+
 class Profile:
     """Resolve one controller's actual identity and mode before choosing its read plan."""
 
@@ -203,9 +219,7 @@ class Profile:
         self.key = key
         self.hw = doc.get("wb", {}).get("hw") or []
         self.parameters = doc["device"].get("parameters", [])
-        self.serial = cfg.get("wb_serial")
-        if self.serial is not None and (type(self.serial) is not int or not 0 < self.serial < 0xffffffff):
-            raise ValueError("invalid WB serial")
+        self.serial = configured_serial(cfg)
         self.overrides = cfg.get("wb_virtual", {})
         if not isinstance(self.overrides, dict):
             raise ValueError("invalid WB virtual parameters")
@@ -221,7 +235,7 @@ class Profile:
                 time.sleep(delay)
             self.last = time.monotonic()
 
-    def resolve(self, poller, channels, *, writing=False):
+    def resolve(self, poller, channels, *, writing=False, serial_words=None):
         def read(kind, start, count):
             # Identity and selector reads must not independently restore
             # availability, especially if another unit has taken this address.
@@ -241,10 +255,9 @@ class Profile:
             if writing and select_profile(model, fw, index()) != self.key:
                 raise ValueError("WB profile not unique for this firmware")
         if self.serial is not None or writing:
-            hi, lo = read("input", 270, 2)
-            serial = hi << 16 | lo
-            if serial in (0, 0xffffffff) or (self.serial is not None and self.serial != serial):
-                raise ValueError("WB serial mismatch")
+            if writing or serial_words is None:
+                serial_words = read("input", 270, 2)
+            check_serial(serial_words, self.serial)
             if writing and (not self.hw or not fw or self.serial is None):
                 raise ValueError("WB write requires a scanned identity")
         names = parameter_names(channels)

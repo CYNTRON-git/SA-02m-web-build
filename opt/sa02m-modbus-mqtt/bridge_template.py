@@ -173,6 +173,8 @@ class TemplatePoller(DevicePoller):
         self._template_name = str(cfg.get("template", "")).strip()
         self._device_name = ""
         self._wb = None
+        self._dali_serial = None
+        self._serial_channel = None
         self._setup_writes: list[tuple[int, int]] = []
         self._channels: list[TemplateChannel] = []
         self._event_channels: dict[tuple[int, int], TemplateChannel] = {}
@@ -248,7 +250,18 @@ class TemplatePoller(DevicePoller):
                 f"template {self._template_name!r} yielded no supported channels")
 
         self._grouping = self._parse_grouping(device)
-        self._units = _build_read_units(self._channels, *self._grouping)
+        if device.get("device_type") in ("wb-dali", "wb-dali3-diag"):
+            self._dali_serial = wb_profile.configured_serial(self.cfg)
+        if self._dali_serial is not None:
+            serial, = (ch for ch in self._channels if ch.name == "serial")
+            if (serial.reg_type, serial.address, serial.fmt, serial.word_order) != (
+                    "input", 270, "u32", "big_endian"):
+                raise TemplateParseError("invalid WB-DALI serial channel")
+            self._serial_channel = serial
+        self._units = self._read_plan(self._channels)
+        if self._serial_channel is not None:
+            # An event carries no serial and can arrive between checked passes.
+            return
         selected = self.cfg.get("fmb_event_channels", [])
         if self.bus.transport == "rtu" and self.cfg.get("fast_modbus", True) is True:
             if not isinstance(selected, list) or not all(isinstance(name, str) for name in selected):
@@ -393,11 +406,21 @@ class TemplatePoller(DevicePoller):
                         self.pub.pub_control_meta(self.device_id, ch.name, key, str(ch.wb[key]))
         self._setup_writeback()
 
-    def _refresh_profile(self, now):
+    def _read_plan(self, channels):
+        if self._serial_channel is not None:
+            channels = [ch for ch in channels if ch is not self._serial_channel]
+        return _build_read_units(channels, *self._grouping)
+
+    def _reject_receiver(self):
+        self._classic_ok_count = 0
+        self._fail_count = max(self._fail_count, self._fail_threshold - 1)
+        self.mark_fail()
+
+    def _refresh_profile(self, now, serial_words=None):
         if now < self._wb.next_refresh:
             return
         try:
-            active = self._wb.resolve(self, self._channels)
+            active = self._wb.resolve(self, self._channels, serial_words=serial_words)
         except ScanHold:
             raise
         except (OSError, ValueError, TypeError, KeyError, IndexError, RuntimeError) as error:
@@ -406,12 +429,10 @@ class TemplatePoller(DevicePoller):
             active = ()
         if not active:
             # A valid Modbus reply alone cannot validate this receiver.
-            self._classic_ok_count = 0
-            self._fail_count = max(self._fail_count, self._fail_threshold - 1)
-            self.mark_fail()
+            self._reject_receiver()
         if active != self._wb.active:
             self._flag_stale(set(self._wb.active or ()) - set(active))
-            self._units = _build_read_units(active, *self._grouping)
+            self._units = self._read_plan(active)
             self._wb.active = active
             self._probing = False
             self._probe_ch = None
@@ -425,12 +446,33 @@ class TemplatePoller(DevicePoller):
         if now - self._t_poll < self._poll_s:
             self._confirm_pending_event(now)
             return
+        serial_words = None
+        if self._serial_channel is not None:
+            # The normal read wrapper marks a receiver online before decoding.
+            # Use the pass's own serial sample for the guard and publication.
+            try:
+                serial_words = self.get_port().read_input_registers(self.address, 270, 2)
+                wb_profile.check_serial(serial_words, self._dali_serial)
+            except ScanHold:
+                raise
+            except (OSError, ValueError, TypeError, KeyError, IndexError, RuntimeError) as error:
+                self.log_poll_fail("WB-DALI identity", error)
+                if self._wb:
+                    self._wb.next_refresh = 0
+                self._reject_receiver()
+                self._flag_stale(self._channels)
+                self._t_poll = now
+                DeviceLiveCache.flush_file(self.device_id)
+                return
         if self._wb:
-            self._refresh_profile(now)
+            self._refresh_profile(now, serial_words)
             if not self._units:
                 self._t_poll = now
                 DeviceLiveCache.flush_file(self.device_id)
                 return
+        if self._serial_channel is not None:
+            self.mark_ok()
+            self._publish_value(self._serial_channel, serial_words, now)
         order = self._pass_order()
         self._answered_now = False
         failed: list[_ReadUnit] = []

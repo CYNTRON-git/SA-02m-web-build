@@ -907,6 +907,9 @@ def _wb_row(ser, addr, baudrate, stopbits, fast_serial, sig_words):
         stem = selected
         label = label or profiles[selected]["title"].split(" · ")[0]
         row.update(wb_serial=serial_number, wb_model=observed, wb_fw=fw)
+    elif stem == "wb-dali3-diag":
+        # Both scan dialogs persist wb_serial even when H250 is unavailable.
+        row["wb_serial"] = serial_number
     elif not stem:
         row["identity_error"] = "WB firmware or profile is ambiguous"
         return row

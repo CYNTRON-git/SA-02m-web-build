@@ -8,6 +8,105 @@ from test_template_poller import FakeSerial, _poller, _write_template
 
 
 class WbRuntime(unittest.TestCase):
+    def test_dali_scan_retains_the_confirmed_serial_without_firmware(self):
+        import mqtt_bus_scan as scan
+        model = list(map(ord, "WB-DALI".ljust(20, "\0")))
+        signature = list(map(ord, "dali3G15".ljust(12, "\0")))
+        with patch.object(scan, "read_holding", side_effect=[model, None]), \
+                patch.object(scan, "read_input", return_value=[7, 0x6dbe]):
+            row = scan._wb_row(None, 146, 9600, 2, 486846, signature)
+        self.assertEqual(row["template"], "wb-dali3-diag")
+        self.assertEqual(row.get("wb_serial"), 486846)
+
+    def test_dali_rejects_replacement_during_cached_profile(self):
+        from test_template_poller import TEMPLATES_DIR, bridge
+
+        for key in ("wb-dali", "wb-dali3-diag"):
+            with self.subTest(key=key), patch.object(bridge.DeviceLiveCache, "flush_file"):
+                p, pub = _poller(key, TEMPLATES_DIR, wb_serial=486846, poll_s=2)
+                regs = {270: 7, 271: 0x6dbe}
+                for base, text in ((200, "WB-DALI"), (250, "1.3.0")):
+                    regs.update({base+i: ord(c) for i, c in enumerate(text)})
+                with patch.object(p, "get_port", return_value=FakeSerial(regs)), \
+                        patch.object(p, "_monotonic", return_value=100) as clock:
+                    p.poll_io()
+                    self.assertTrue(p._online)
+                    pub.reset_mock()
+                    regs[271] += 1
+                    clock.return_value += 2
+                    p.poll_io()
+                    self.assertEqual(pub.pub_control.call_count, 0)
+                    pub.device_online.assert_called_once_with(p.device_id, False)
+
+    def test_dali_binds_every_pass_before_availability_or_publication(self):
+        from test_template_poller import TEMPLATES_DIR, bridge
+        from bridge_serial import FMB_EVT_DISCRETE, ScanHold
+
+        for key, count in (("wb-dali", 76), ("wb-dali3-diag", 16)):
+            with self.subTest(key=key), patch.object(bridge.DeviceLiveCache, "flush_file"):
+                p, pub = _poller(key, TEMPLATES_DIR, wb_serial=486846, poll_s=2,
+                                 fmb_event_channels=["bus_1_powered"])
+                regs = {270: 7, 271: 0x6dbe, 4020: 305}
+                for base, text in ((200, "WB-DALI"), (250, "1.3.0")):
+                    regs.update({base+i: ord(c) for i, c in enumerate(text)})
+                port = FakeSerial(regs)
+                tick = 100
+                with patch.object(p, "get_port", return_value=port), \
+                        patch.object(p, "_monotonic", side_effect=lambda: tick), \
+                        patch.object(port, "read_input_registers", wraps=port.read_input_registers) as read:
+                    p.poll_io()
+                    self.assertEqual(pub.pub_control.call_count, count)
+                    self.assertEqual(sum(c.args[1:] == (270, 2) for c in read.call_args_list), 1)
+                    self.assertFalse(p.fmb_event_ranges())
+                    self.assertTrue(p._online)
+                    pub.reset_mock()
+                    read.reset_mock()
+                    tick += 1
+                    p.poll_io()
+                    read.assert_not_called()
+                    tick += 1
+                    for bad in ([7, 0x6dbf], [0x6dbe, 7], [0, 0], [65535, 65535], [7], OSError()):
+                        read.side_effect = [bad]
+                        p.poll_io()
+                        read.assert_called_once_with(p.address, 270, 2)
+                        p.fmb_dispatch(FMB_EVT_DISCRETE, 1020, 1)
+                        pub.pub_control.assert_not_called()
+                        self.assertFalse(p._online)
+                        self.assertFalse(p.classic_ready_for_fmb())
+                        self.assertFalse(bridge.DeviceLiveCache.observations_snapshot()[p.device_id][0])
+                        self.assertFalse(any(c.args[1] for c in pub.device_online.call_args_list))
+                        stale = {c.args[1] for c in pub.pub_error.call_args_list if c.args[2] == "r"}
+                        self.assertEqual(stale, {ch.name for ch in p._channels})
+                        pub.reset_mock()
+                        read.reset_mock()
+                        tick += 2
+                    read.side_effect = ScanHold()
+                    with self.assertRaises(ScanHold):
+                        p.poll_io()
+                    pub.pub_control.assert_not_called()
+                    pub.device_online.assert_not_called()
+                    read.side_effect = None
+                    read.reset_mock()
+                    p.poll_io()
+                    pub.device_online.assert_called_once_with(p.device_id, True)
+                    self.assertEqual(pub.pub_control.call_count, count)
+                    pub.pub_control.assert_any_call(p.device_id, "serial", "486846")
+                    self.assertEqual(sum(c.args[1:] == (270, 2) for c in read.call_args_list), 1)
+                    self.assertFalse(port.writes)
+
+    def test_dali_diagnostic_manual_entry_needs_no_profile_or_serial(self):
+        from test_template_poller import TEMPLATES_DIR, bridge
+        p, pub = _poller("wb-dali3-diag", TEMPLATES_DIR)
+        port = FakeSerial({270: 7, 271: 0x6dbe})
+        with patch.object(bridge.DeviceLiveCache, "flush_file"), \
+                patch.object(p, "get_port", return_value=port), \
+                patch.object(port, "read_holding_registers", side_effect=AssertionError) as holding:
+            p.poll_io()
+        holding.assert_not_called()
+        self.assertEqual(pub.pub_control.call_count, 16)
+        pub.pub_control.assert_any_call(p.device_id, "serial", "486846")
+        self.assertFalse(port.writes)
+
     def poller(self, channels, **device):
         with tempfile.TemporaryDirectory() as path:
             _write_template(Path(path), "wb-test", dict(
