@@ -21,7 +21,7 @@
     "opt/sa02m-modbus-mqtt/bridge_led.py": "a9069d834efab9c126883e9d1115562e8b1861e30c5f671c04cdc3c028e1b078",
     "opt/sa02m-modbus-mqtt/bridge_meta.py": "c022c6ab58d1159faf5ed12afe2ceed4b68de8709c5655963dd875fa093d62c7",
     "opt/sa02m-modbus-mqtt/bridge_mqtt.py": "e2f1f1e29dbf4595265bd9d149514c04f49cc5cc333c177de2c4f05121c0bc13",
-    "opt/sa02m-modbus-mqtt/bridge_mr02m.py": "0ac7a7152f0e835b9268b61db7ea5f4530d6b8e27905e4f9887847d8af0947cf",
+    "opt/sa02m-modbus-mqtt/bridge_mr02m.py": "1c7ca48f95b16c13c96a6e3dcfe33deba69bc7631ac52981614723691b93a703",
     "opt/sa02m-modbus-mqtt/bridge_mr02m_map.py": "04dc11dac7083f9630c1a6a8487fc2dccb3c3663f4c7c2ea2d65bf31f8b6c6b7",
     "opt/sa02m-modbus-mqtt/bridge_probe.py": "d98331b30956e7a64c4c88a72e534acec7fbf4eb29470eb9584a82c14104b6a9",
     "opt/sa02m-modbus-mqtt/bridge_roster.py": "6acc1f48aae586706cff334120a4e0c40cf1a34d517d527df4c1a61011be8a2c",
@@ -130,5 +130,5 @@
     "tools/wb_profiles/products.json": "7476a870ba3033f32e2c95ba18991d874baf944749c70f859ff57d62f43d6ecf",
     "tools/wb_profiles/selection.json": "f70b288a2efebf364d2b55bf1959731d2a9314305a449c8458d726238e02e912"
   },
-  "version": "1.0.0.4"
+  "version": "1.0.0.5"
 }

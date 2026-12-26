@@ -1515,10 +1515,9 @@ class MR02mPoller(DevicePoller):
                 if epoch != self._ai_epoch:
                     raise IOError("AI operation superseded during write")
                 self._ai_epoch += 1
-                self._ai_unconfirmed.difference_update(affected)
-                self._publish_confirmed_ai(observed, samples=samples if classic else None,
-                                           generation=operation.last[1])
                 if not startup:
+                    # Keep every affected channel quarantined until the MQTT
+                    # command is saved and acknowledged. Polls cannot retry it.
                     self._persist_ai_sensor_types(observed)
                     receipt = uuid.uuid4().hex
                     for ch, code in observed.items():
@@ -1526,6 +1525,9 @@ class MR02mPoller(DevicePoller):
                         if entry is not None:
                             entry["sensor_type"] = code
                         DeviceLiveCache.confirm_sensor_type(self.device_id, ch, code, receipt)
+                self._ai_unconfirmed.difference_update(affected)
+                self._publish_confirmed_ai(observed, samples=samples if classic else None,
+                                           generation=operation.last[1])
             self.log.info("AI type application confirmed %s", observed)
         except ScanHold:
             if startup and not operation.attempted:

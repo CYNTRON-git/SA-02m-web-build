@@ -622,6 +622,96 @@ class TestCommandStatus(ProtocolCase):
 
 
 class TestReenable(ProtocolCase):
+    def test_split_pair_yaml_failure_recovers_only_the_saved_channels(self):
+        confirmations = mr.DeviceLiveCache._sensor_type_confirmations
+        for version in (TRANSITION, PUBLISHED):
+            with self.subTest(version=version), mock.patch.dict(confirmations, clear=True):
+                port = RingPort(5, st(5))
+                port.registers.update({400: 41, 407: 0})
+                p = self.poller(port, channels=2)
+                persist = p._persist_ai_sensor_types
+
+                def poll(raw_p, raw_n, ready):
+                    words = (ai_words(port.registers[400], raw_p, 0, 2000)
+                             + ai_words(port.registers[407], raw_n))
+                    mask = CAP | ready if version == PUBLISHED else 0
+                    wire = measurement(version, words, status=st(port.completed, mask))
+                    wire.write_register = mock.Mock()
+                    p.get_port.return_value = wire
+                    p._poll_ai_ao()
+                    wire.write_register.assert_not_called()
+                    p.get_port.return_value = port
+
+                poll(250, 0, 3)
+                self.assertEqual(p.pub.values, [("ai_1", "25.0"), ("ai_2", "25.0")])
+                p.pub.values.clear()
+                p.pub.errors.clear()
+                persist.side_effect = OSError("read-only configuration")
+                p._writeback_ai_type(1, 39)
+                persist.assert_called_once_with({1: 39, 2: 0})
+                persist.side_effect = None
+                poll(700, 0, 1)
+                self.assertEqual(dict(p.pub.errors), {"ai_1": "w", "ai_2": "w"})
+                self.assertNotIn(p.device_id, confirmations)
+
+                # The module has already split the pair. Retrying P now saves P alone.
+                p._writeback_ai_type(1, 39)
+                poll(700, 0, 0)
+                self.assertEqual(p.pub.values, [])
+                poll(800, 0, 1)
+                self.assertEqual(p.pub.values, [("ai_1", "8.0")])
+                self.assertEqual([e for ch, e in p.pub.errors if ch == "ai_2"], ["w"])
+                receipts = confirmations[p.device_id]
+                self.assertEqual(set(receipts), {"ai_1"})
+                self.assertEqual(receipts["ai_1"]["code"], 39)
+                p_receipt = receipts["ai_1"]["receipt"]
+                self.assertTrue(p_receipt)
+
+                p._writeback_ai_type(2, 35)
+                poll(800, 900, 1)
+                self.assertEqual(dict(p.pub.errors), {"ai_1": "", "ai_2": "r"})
+                self.assertNotIn("ai_2", dict(p.pub.values))
+                poll(850, 1000, 3)
+                self.assertEqual(dict(p.pub.values), {"ai_1": "8.5", "ai_2": "10.0"})
+                self.assertEqual(dict(p.pub.units), {"ai_1": "mA", "ai_2": "V"})
+                self.assertEqual(dict(p.pub.errors), {"ai_1": "", "ai_2": ""})
+                self.assertEqual(receipts["ai_2"]["code"], 35)
+                self.assertEqual(receipts["ai_1"]["receipt"], p_receipt)
+                self.assertTrue(receipts["ai_2"]["receipt"])
+                self.assertNotEqual(receipts["ai_2"]["receipt"], p_receipt)
+                self.assertEqual(port.writes, [(400, 39), (400, 39), (407, 35)])
+                self.assertEqual(persist.call_args_list, [
+                    mock.call({1: 39, 2: 0}), mock.call({1: 39}), mock.call({2: 35})])
+
+    def test_later_type_before_first_ever_poll_keeps_the_original_command_receipt(self):
+        for version in (TRANSITION, PUBLISHED):
+            for target in (0, 37):
+                with self.subTest(version=version, target=target):
+                    port = RingPort(5, st(5))
+                    p = self.poller(port)
+                    p._writeback_ai_type(1, target)
+                    self.assertEqual(port.writes, [(400, target)])
+                    self.assertEqual(port.completed, 6)
+                    confirmations = mr.DeviceLiveCache._sensor_type_confirmations
+                    original = confirmations[p.device_id]["ai_1"].copy()
+                    self.assertEqual(original["code"], target)
+                    self.assertTrue(original["receipt"])
+
+                    # Another master changes the type before any measurement poll.
+                    ready = CAP | 1 if version == PUBLISHED else 0
+                    for raw in ((700, 800) if version == TRANSITION else (800,)):
+                        self.assertEqual((p.pub.values, p.pub.units), ([], []))
+                        wire = measurement(version, ai_words(39, raw, 0, 2000), status=st(7, ready))
+                        wire.write_register = mock.Mock()
+                        p.get_port.return_value = wire
+                        p._poll_ai_ao()
+                        wire.write_register.assert_not_called()
+                    self.assertEqual(p.pub.values, [("ai_1", "8.0")])
+                    self.assertEqual(p.pub.units, [("ai_1", "mA")])
+                    self.assertEqual(mr.DeviceLiveCache.get_sensor_type(p.device_id, 1), 39)
+                    self.assertEqual(confirmations[p.device_id]["ai_1"], original)
+                    p._persist_ai_sensor_types.assert_called_once_with({1: target})
+
     def test_first_sample_cannot_come_from_an_older_or_ambiguous_generation(self):
         for version in (TRANSITION, PUBLISHED):
             for target in (37, 39):

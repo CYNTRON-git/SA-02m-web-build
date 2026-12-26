@@ -122,6 +122,55 @@ class TestMrRecovery(unittest.TestCase):
         self.assertEqual(self.broker.sent(AI1 + "/meta/error")[-1], "w")
         self.assertEqual(self.broker.sent(AI1), ["12.0"])
 
+    def check_yaml_failure(self, version):
+        self.module.version = version
+        self.p._poll_ai_ao()
+        persist = self.p._persist_ai_sensor_types
+        persist.side_effect = OSError("read-only configuration")
+        self.p._writeback_ai_type(1, 39)
+        self.assertEqual(self.module.code, 39)
+        persist.assert_called_once_with({1: 39})
+        errors = self.broker.sent(AI1 + "/meta/error")
+        self.assertEqual(errors[-1], "w")
+
+        persist.side_effect = None
+        self.module.ready = True
+        for raw in (800, 900):
+            self.module.raw = raw
+            self.p._poll_ai_ao()
+            self.assertEqual(self.broker.sent(AI1 + "/meta/error"), errors)
+            self.assertEqual(CACHE._errors[DEVICE]["ai_1"], "w")
+        self.assertEqual(self.module.writes, [(400, 39)])
+        persist.assert_called_once_with({1: 39})
+        self.assertNotIn("ai_1", CACHE._sensor_type_confirmations.get(DEVICE, {}))
+        self.assertEqual(self.broker.sent(AI1), ["12.0"])
+
+        self.p._writeback_ai_type(1, 39)
+        self.assertEqual(persist.call_args_list, [mock.call({1: 39})] * 2)
+        self.assertEqual(self.module.writes, [(400, 39)] * 2)
+        confirmation = CACHE._sensor_type_confirmations[DEVICE]["ai_1"]
+        self.assertEqual(confirmation["code"], 39)
+        self.assertTrue(confirmation["receipt"])
+        self.assertEqual(self.broker.sent(AI1 + "/meta/error")[-1], "r")
+        self.p._poll_ai_ao()
+        self.assertEqual(self.broker.sent(AI1 + "/meta/error")[-1], "r")
+        self.assertEqual(self.broker.sent(AI1), ["12.0"])
+        self.assertEqual(self.broker.sent(AI1 + "/meta/units"), ["V"])
+        self.module.ready, self.module.raw = True, 1100
+        self.p._poll_ai_ao()
+        self.assertEqual(self.broker.sent(AI1), ["12.0", "11.0"])
+        self.assertEqual(self.broker.sent(AI1 + "/meta/units"), ["V", "mA"])
+        self.assertEqual(self.broker.sent(AI1 + "/meta/error")[-1], "")
+        self.assertNotIn("ai_1", CACHE._errors[DEVICE])
+        self.assertEqual(self.module.writes, [(400, 39)] * 2)
+        self.assertEqual(persist.call_count, 2)
+
+    def test_transition_yaml_failure_requires_explicit_recovery(self):
+        self.check_yaml_failure(11)
+
+    def test_published_yaml_failure_requires_explicit_recovery(self):
+        self.check_yaml_failure(12)
+
     def test_first_valid_sample_after_retype_bypasses_numeric_dedup_once(self):
         self.p._poll_ai_ao()
         self.p._writeback_ai_type(1, 39)
