@@ -1029,7 +1029,9 @@ class MR02mPoller(DevicePoller):
         self._ai_fifo_waiting.add(ch)
         self._ai_read_floor.pop(ch, None)
         self._ai_fifo_since.pop(ch, None)
-        self.pub.pub_error(self.device_id, f"ai_{ch}", "r")
+        # Loss of a read cannot resolve an unacknowledged write.
+        if ch not in self._ai_unconfirmed:
+            self.pub.pub_error(self.device_id, f"ai_{ch}", "r")
 
     def _publish_ai_observation(self, i, block, valid_mask=None):
         off = (i - 1) * MR02M_AI_CHANNEL_STRIDE
@@ -1051,6 +1053,17 @@ class MR02mPoller(DevicePoller):
             elif self._ai_mirror_type_from_parent(dev_st) and parent_code != dev_st:
                 self._ai_read_failed(i)
                 return
+        # A disabled channel has a type, but never sets its published bit.
+        # Resolve mirrors first. Do not relabel an outstanding different type.
+        if dev_st == 0 and self._ai_mode in ("published", "transition"):
+            if self._ai_expected_type.get(i, 0) == 0:
+                self._ai_expected_type.pop(i, None)
+                self._ai_legacy_wait[i] = None
+                self._ai_types[i] = 0
+                self._ai_spans.pop(i, None)
+                DeviceLiveCache.set_sensor_type(self.device_id, i, 0)
+            self._ai_read_failed(i)
+            return
         value_ch = self._ai_sample_source(i, dev_st)
         if valid_mask is not None:
             need = (1 << (i - 1)) | (1 << (value_ch - 1))
@@ -1088,10 +1101,12 @@ class MR02mPoller(DevicePoller):
             self._ai_types[i] = dev_st
             self._ai_spans[i] = span
             self._publish_ai_scale(i, dev_st)
+        # Republish once on recovery even if the formatted number is unchanged.
+        force = changed or i not in self._ai_read_floor
         self._ai_read_floor[i] = time.monotonic()
         if self._ai_mode == "fc03" and i in self._ai_fifo_waiting:
             self._ai_fifo_since.setdefault(i, self._ai_read_floor[i])
-        self._publish_ai_sample(i, dev_st, raw_reg, force=changed)
+        self._publish_ai_sample(i, dev_st, raw_reg, force=force)
 
     def _publish_ai_sample(self, ch, code, raw, *, force=False):
         _, _, scale = AI_SENSOR_TYPES.get(code, _TEMP)
@@ -1365,8 +1380,8 @@ class MR02mPoller(DevicePoller):
                 if epoch != self._ai_epoch:
                     return
                 operation.check()
-                self._publish_confirmed_ai(observed, targets)
                 self._ai_unconfirmed.difference_update(targets)
+                self._publish_confirmed_ai(observed, targets)
                 self._ai_startup_observe.difference_update(targets)
         except ScanHold:
             raise
