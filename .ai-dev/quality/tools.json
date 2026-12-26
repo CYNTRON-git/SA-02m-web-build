@@ -808,7 +808,7 @@
       "run": "bash .ai-dev/quality/checks/pytest-suite.sh py-unit-update opt/sa02m-update cryptography",
       "beat": "build",
       "covers": [
-        "tools/update/prepare_site.py", "tools/update/fit_package.py", "tools/update/site.html.in", "etc/sa02m-web-update-check.sh", "etc/sa02m-web-update-apply.sh",
+        "tools/update/prepare_site.py", "tools/update/fit_package.py", "tools/update/verify_delivery.py", "tools/update/site.html.in", "etc/sa02m-web-update-check.sh", "etc/sa02m-web-update-apply.sh",
         "opt/sa02m-update/",
         ".ai-dev/quality/checks/pytest-suite.sh",
         "scripts/pack-offline-update.py",
