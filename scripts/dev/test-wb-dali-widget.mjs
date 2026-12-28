@@ -45,6 +45,7 @@ try {
     const errors = [], posts = [], polls = [], gates = [];
     const capabilities = {ok: true, device: device.id, enabled: false, busy: false, reason: 'disabled', gears};
     let response = {}, pollResponse = {}, interrupted = false;
+    let postRefusal = null, pollRefusal = null;
     function job(body, changes) {
       const level = Number(body.level ?? 95);
       const result = {level, minimum: 3, maximum: 254};
@@ -73,12 +74,12 @@ try {
         if (req.headers()['x-sa02m-csrf'] !== csrf || url.search ||
             req.headers()['content-type'] !== 'application/x-www-form-urlencoded') errors.push('POST headers');
         if (interrupted) return route.abort();
-        return route.fulfill({json: job(body, response)});
+        return route.fulfill({json: postRefusal || job(body, response)});
       }
       const query = Object.fromEntries(url.searchParams);
       if (query.job) {
         polls.push(query);
-        return route.fulfill({json: job(posts.at(-1), pollResponse)});
+        return route.fulfill({json: pollRefusal || job(posts.at(-1), pollResponse)});
       }
       gates.push(query);
       return route.fulfill({json: capabilities});
@@ -247,6 +248,94 @@ try {
     await page.clock.fastForward(5100);
     assert.equal(await input.isDisabled(),true);
     assert.equal(polls.length,2);
+    // The COM1 lease outlives telemetry. A CGI timeout on the confirmed
+    // DA1/0 job must not end the operation or dispatch another POST.
+    capabilities.device = device.id;
+    const fresh = async () => {
+      live.observed_at += 100;
+      live.ts += 100;
+      await mount();
+      await ready();
+    };
+    const poll = async ms => {
+      const reply = page.waitForResponse(r => new URL(r.url()).searchParams.has('job'));
+      await page.clock.fastForward(ms);
+      await (await reply).finished();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    };
+    await fresh();
+    const start = posts.length;
+    const firstPoll = polls.length;
+    await refresh.click();
+    await page.waitForTimeout(50);
+    const query = {device:device.id, job:posts.at(-1).request};
+    assert.equal(posts.at(-1).short,'0');
+    assert.equal(posts.at(-1).bus,'1');
+    await mount({source:'mqtt', observed_at:null, ts:live.ts + 20},false);
+    pollRefusal = {ok:false, error:'unavailable'};
+    await poll(30000);
+    assert.equal(await host.locator('section').getAttribute('aria-busy'),'true');
+    assert.equal(await host.locator('button:enabled,input:enabled').count(),0);
+    await poll(5200);
+    pollRefusal = null;
+    pollResponse = {result:{minimum:3,maximum:254,level:0}};
+    await poll(20000);
+    assert.deepEqual(polls.slice(firstPoll),[query,query,query]);
+    assert.equal(posts.length,start+1);
+    assert.equal(await host.locator('section').getAttribute('aria-busy'),'false');
+    const gateCount = gates.length;
+    await mount(); // Replaying the pre-lease sample cannot authorize an action.
+    await page.waitForTimeout(50);
+    assert.equal(gates.length,gateCount);
+    assert.equal(await refresh.isDisabled(),true);
+    await fresh();
+    assert.equal(await input.inputValue(),'0');
+    assert.equal(await off.isEnabled(),true);
+    // A failed job is terminal even when its error uses the same spelling.
+    pollResponse = {state:'failed',error:'unavailable'};
+    await refresh.click();
+    await page.waitForTimeout(50);
+    await poll(5200);
+    await ready();
+    assert.equal(await input.isDisabled(),true);
+    // No running acknowledgement: neither a refused POST nor an interrupted
+    // POST followed by a refusal grants permission to keep polling.
+    postRefusal = {ok:false,error:'unavailable'};
+    await mutation(refresh);
+    assert.equal(polls.length,firstPoll+4);
+    interrupted = true;
+    pollRefusal = postRefusal;
+    await refresh.click();
+    await page.waitForTimeout(50);
+    await poll(5200);
+    await ready();
+    assert.equal(await input.isDisabled(),true);
+    assert.equal(polls.length,firstPoll+5);
+    assert.equal(posts.length,start+4);
+    interrupted = false;
+    postRefusal = null;
+    await fresh();
+    await refresh.click();
+    await page.waitForTimeout(50);
+    await poll(5200);
+    await page.clock.fastForward(390100);
+    assert.equal(await host.locator('section').getAttribute('aria-busy'),'false');
+    assert.equal(polls.length,firstPoll+6);
+    assert.equal(posts.length,start+5);
+    pollRefusal = null;
+    // On recovery a 12-second-old snapshot has only three seconds left.
+    live.observed_at += 400;
+    live.ts = live.observed_at + 12;
+    await mount();
+    await ready();
+    assert.equal(await input.isDisabled(),true);
+    await page.clock.fastForward(1900);
+    await mount();
+    await page.clock.fastForward(1600);
+    assert.equal(await refresh.isDisabled(),true);
+    await page.clock.fastForward(2000); // Next five-second admission slot.
+    live.ts = live.observed_at + 1;
+    await fresh();
     await page.evaluate(() => {window.withCsrfHeaders = h => h;});
     const noToken = posts.length;
     await refresh.click();

@@ -251,10 +251,14 @@ function widget(host, key, device) {
     // An interrupted POST is ambiguous. Recover exclusively by the same job ID.
     const matches = reply => reply?.ok === true && !reply.error && reply.device === id &&
       reply.job === job && reply.op === op && sameGear(reply, row.gear);
-    let data;
+    let data, confirmed = false;
     try { data = await request(null, body); } catch { data = null; }
-    while (current() && !pending.rejected && Date.now() < deadline &&
-        (data === null || (matches(data) && data.state === 'running'))) {
+    while (current() && !pending.rejected && Date.now() < deadline) {
+      // Only a matching running job makes a later status GET retryable.
+      // The CGI's bare timeout envelope is distinct from a failed job.
+      if (matches(data) && data.state === 'running') confirmed = true;
+      else if (data !== null && !(confirmed && data?.ok === false &&
+          data.error === 'unavailable' && Object.keys(data).length === 2)) break;
       await new Promise(resolve => setTimeout(resolve, pollMs));
       if (!current() || pending.rejected || Date.now() >= deadline) break;
       try { data = await request({device: id, job}); } catch { data = null; }
@@ -289,14 +293,17 @@ function widget(host, key, device) {
     // must not renew its lease even if the two hosts' clocks are far apart.
     const observed = live?.observed_at ?? live?.ts;
     const age = live?.age_s ?? live?.age ?? (live?.ts != null ? live.ts - observed : 0);
-    if (observed !== lastObservation) {
-      lastObservation = observed;
-      observationUntil = now + liveMs;
-    }
     const ok = online === true && live?.ok === true && live.device === id &&
       live.source === 'cache' && sn != null && !live.errors?.serial && !mismatch &&
       Number.isFinite(observed) && Number.isFinite(age) && age >= 0 && age < liveMs / 1000;
-    liveUntil = ok ? Math.min(observationUntil, now + liveMs - age * 1000) : 0;
+    // A fallback MQTT sample during the COM lease cannot reset the clock
+    // for the last cache observation. Its original age counts on every replay.
+    if (ok) {
+      const until = now + liveMs - age * 1000;
+      observationUntil = observed === lastObservation ? Math.min(observationUntil, until) : until;
+      lastObservation = observed;
+    }
+    liveUntil = ok ? observationUntil : 0;
     if (liveUntil <= now) {
       sequence++;
       checking = false;
