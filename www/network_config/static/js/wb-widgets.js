@@ -567,9 +567,13 @@ export function createWbWidgets(onChange, staleSeconds = 30) {
     publish();
     let posted = false;
     try {
-      const [configNow, live, device] = await Promise.all([
-        config(), sample(row), lamps.draft(row.id, gear, label), readHome(row),
-      ]);
+      // Do not age the observation behind slower Home CGI work on the ARM.
+      // The device document also checks for duplicate receivers under lock.
+      const device = await lamps.draft(row.id, gear, label);
+      if (!current()) return;
+      const configNow = await config();
+      if (!current()) return;
+      const live = await sample(row);
       if (!current()) return;
       const entry = configNow.get(row.id);
       if (!entry || binding(entry) !== row.binding) {

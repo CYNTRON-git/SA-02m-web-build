@@ -4305,7 +4305,7 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
     const generation = wbGeneration;
     try {
       if (!wbWidgets) {
-        const { createWbWidgets } = await import("./wb-widgets.js?v=1.0.8.11&r=gears2");
+        const { createWbWidgets } = await import("./wb-widgets.js?v=1.0.8.11&r=gears3");
         if (generation !== wbGeneration || !timer) return;
         if (!wbWidgets) wbWidgets = createWbWidgets((list) => ensureCards(list, true), STALE_BORDER_S);
       }
