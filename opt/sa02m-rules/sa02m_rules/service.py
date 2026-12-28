@@ -41,7 +41,7 @@ if _HERE not in sys.path:
 from sa02m_rules.device_index import (  # noqa: F401
     DeviceIndex, cap_short, devices_path, load_index, load_mqtt_index, state_key)
 from sa02m_rules.engine import Engine, non_finite
-from sa02m_rules import capability_binding
+from sa02m_rules import capability_binding, wb
 from sa02m_rules.store import CAP_RE, DEFAULT_PATH, ID_RE, load
 
 MQTT_HOST = os.environ.get("SA02M_MQTT_HOST", "127.0.0.1")
@@ -62,7 +62,8 @@ RUN_CONTROL = "run"
 #: MQTT `+` cannot match a prefix, so every `/on` in the house arrives here and
 #: `_scene_command` drops all but ours at the length + prefix check. Commands
 #: are rare (a voice phrase, a button), and the inbox is bounded either way.
-SUBSCRIPTIONS = ("/devices/+/controls/+", "/devices/+/controls/+/on")
+SUBSCRIPTIONS = ("/devices/+/controls/+", "/devices/+/controls/+/on",
+                 "/devices/+/controls/+/meta/error", "/devices/+/meta/error")
 
 #: Engine availability (contract cloud-scenarios.md §MQTT mirror): ONE
 #: retained device-level flag for the whole engine, because MQTT allows one
@@ -132,6 +133,13 @@ class RulesApp:
         self._alice_mtime = 0.0
         self._alice_path = ALICE_DEVICES
         self._index = DeviceIndex()
+        blocker = self._index.write_blocker
+        self._wb = blocker if isinstance(blocker, wb.Guard) else None
+        self._wb_sources = {}
+        self._wb_binding_keys = set()
+        self._wb_errors = set()
+        self._wb_refused = set()
+        self._wb_pending = {}
         self._inbox: "queue.Queue[tuple]" = queue.Queue(maxsize=INBOX_MAX)
         self._dropped = 0
         self._failed = 0
@@ -155,6 +163,7 @@ class RulesApp:
         self.engine.set_caps_provider(self.caps_of)
         self.engine.set_alias_provider(lambda device, name: self._index.alias(device, name))
         self.engine.set_target_check(self.check_target)
+        self._bind_wb()
         try:
             self._last_mtime = os.path.getmtime(self.path)
         except OSError:
@@ -170,6 +179,72 @@ class RulesApp:
             return
         self._index = load_index(self._alice_path, write_blocker=blocker)
         self._alice_mtime = mtime
+        if hasattr(self, "engine"):
+            self._bind_wb()
+
+    def _bind_wb(self):
+        if not self._wb:
+            return
+        sources, buttons, aliases = {}, {}, {}
+        for topic in self._wb.channels:
+            mid, _, tag = topic[len("/devices/"):].rpartition("/controls/")
+            pair = mid, tag
+            identity = self._wb.identities[mid]
+            mapped = self._index.topic_keys.get(topic, ())
+            info = wb.button(tag)
+            if info:
+                buttons[pair] = info
+                aliases.setdefault((mid, info[0]), set()).update(did for did, _ in mapped)
+            sources[pair] = (topic, (identity, tuple(mapped)))
+            for key in mapped:
+                sources[key] = (topic, (identity, self._index.bindings.get(key)))
+        for key, source in self._wb_sources.items():
+            if source != sources.get(key):
+                self.engine.forget_state(*key)
+                self._wb_pending.pop(source[0], None)
+        self._wb_sources = sources
+        self.engine.wb_buttons = buttons
+        self.engine.wb_aliases = aliases
+        # Lost bindings are still WB until explicitly reassigned. An absent
+        # document must neither satisfy != nor turn an alias into a raw write.
+        current = set()
+        for topic, keys in self._index.topic_keys.items():
+            if self._wb.owns(topic):
+                current.update(keys)
+            else:
+                self._wb_binding_keys.difference_update(keys)
+        self._wb_binding_keys.update(current)
+        self.engine.wb_keys = self._wb_binding_keys.union(sources)
+        self.engine.wb_ids = self._wb.ids
+
+    def _wb_error(self, parts, raw):
+        self.reload_index()
+        if not self._wb or parts[1] not in self._wb.ids:
+            return
+        device = "/devices/" + parts[1]
+        source = "/" + "/".join(parts[:-2])
+        if source != device and source not in self._wb.channels and source not in self._wb_errors:
+            return
+        if "w" in raw:
+            if self._first_time(self._wb_refused, source):
+                LOG.warning("WB output write not confirmed for %s", source)
+        else:
+            self._wb_refused.discard(source)
+        if "r" in raw:
+            self._wb_errors.add(source)
+            for key, (topic, _) in self._wb_sources.items():
+                if source == topic or (source == device and topic.startswith(device + "/controls/")):
+                    self.engine.forget_state(*key)
+                    self._wb_pending.pop(topic, None)
+        elif source in self._wb_errors:
+            self._wb_errors.remove(source)
+            # The bridge publishes the recovered value before clearing "r".
+            for topic in tuple(self._wb_pending):
+                if topic.startswith(device + "/controls/") and not self._wb_blocked(topic):
+                    self._apply_message(topic, self._wb_pending.pop(topic))
+
+    def _wb_blocked(self, topic):
+        return topic in self._wb_errors or topic.partition("/controls/")[0] in self._wb_errors
 
     def mqtt_topic(self, device: str, cap: str) -> str:
         short = cap_short(cap)
@@ -190,7 +265,10 @@ class RulesApp:
         if device in self._index.devices:
             topic, reason = self._index.resolve(device, short, instance)
             return (topic, "") if topic else (None, reason)
-        if instance:
+        # A raw local WB topic has no saved receiver identity. Third-party
+        # MQTT targets outside the local roster keep the legacy path.
+        if (instance or (device, short) in self._wb_binding_keys
+                or (self._wb and device in self._wb.ids)):
             return None, "unknown_target"
         topic = "/devices/%s/controls/%s" % (device, short)
         reason = self._index.write_blocker(topic)
@@ -236,6 +314,8 @@ class RulesApp:
         )
         binding = self._index.bindings.get((device, key))
         if binding is not None:
+            if self._wb and self._wb.incompatible(binding):
+                return "WB binding changed"
             payload, error = capability_binding.write(binding, value)
             if error == "converter unavailable":
                 # A torn install (no /opt/sa02m-alice): say so, not «bad value».
@@ -245,8 +325,17 @@ class RulesApp:
         reason = self._index.write_blocker(topic)
         if reason:
             return reason.replace("_", " ")
-        self._publish(topic + "/on", payload, retain=False)
-        self.state.setdefault(device, {})[key] = value
+        is_wb = self._wb and self._wb.owns(topic)
+        if is_wb:
+            if not binding or "wb_binding" not in binding:
+                return "WB binding required"
+            reason = "read error" if self._wb_blocked(topic) else self._wb.command(topic, payload)
+            if reason:
+                return reason
+        if not self._publish(topic + "/on", payload, retain=False) and is_wb:
+            return "publish refused"
+        if not is_wb:
+            self.state.setdefault(device, {})[key] = value
         return None
 
     def pub_state(self, device: str, cap: str, value: Any) -> None:
@@ -262,14 +351,16 @@ class RulesApp:
         self._publish(topic, payload, retain=True)
         self.state.setdefault(device, {})[short] = value
 
-    def _publish(self, topic: str, payload: str, retain: bool) -> None:
+    def _publish(self, topic: str, payload: str, retain: bool) -> bool:
         # A publish must never escape on_boot()/tick(): one stored row with
         # a topic paho refuses (a wildcard) would otherwise exit the process
         # into Restart=on-failure and re-fire on every boot (verdict A2).
         try:
-            self.client.publish(topic, payload, qos=1, retain=retain)
+            result = self.client.publish(topic, payload, qos=1, retain=retain)
+            return getattr(result, "rc", 0) == 0
         except Exception as exc:
             LOG.warning("publish %s refused: %s", topic, exc)
+            return False
 
     def on_message(self, _c: Any, _u: Any, msg: Any) -> None:
         """paho network thread: enqueue only (see module docstring)."""
@@ -383,6 +474,10 @@ class RulesApp:
             execute(raw, retain, self.engine, self.reload)
             return
         parts = topic.strip("/").split("/")
+        if (parts[0] == "devices" and parts[-2:] == ["meta", "error"]
+                and (len(parts) == 4 or (len(parts) == 6 and parts[2] == "controls"))):
+            self._wb_error(parts, raw)
+            return
         # devices / <id> / controls / <name> / on   — a command, ours only
         if len(parts) == 5:
             self._scene_command(parts, raw, retain=retain)
@@ -391,6 +486,20 @@ class RulesApp:
         if len(parts) != 4 or parts[0] != "devices" or parts[2] != "controls":
             return
         state_topic = "/" + "/".join(parts)
+        self.reload()
+        if self._wb and parts[1] in self._wb.ids:
+            if state_topic not in self._wb.channels:
+                return
+            if self._wb_blocked(state_topic):
+                if not retain:
+                    self._wb_pending[state_topic] = raw
+                return
+            if retain:
+                # A broker reconnect may replay a counter above the last
+                # observed one. That is a new baseline, never a press.
+                self.engine.forget_state(parts[1], parts[3])
+                for key in self._index.topic_keys.get(state_topic, ()):
+                    self.engine.forget_state(*key)
         # Every (device, key) the document binds to this topic: a capability
         # by its type and/or `type|instance`, a property by its instance.
         mapped = self._index.topic_keys.get(state_topic)
@@ -410,7 +519,6 @@ class RulesApp:
             for device, key in mapped or ():
                 self.engine.forget_state(device, key)
             return
-        self.reload()
         # The raw (MQTT device, control) path carries button counters, the
         # di_N edge classifier and raw-named state triggers: a topic the
         # document binds only as a PROPERTY (a DI as an `open`/`button`
@@ -420,7 +528,8 @@ class RulesApp:
         # MQTT alias. Writing raw then typed there fabricates a change on
         # every report (0 -> not_detected, or active-low 0 -> True).
         if (parts[1], parts[3]) not in (mapped or ()):
-            if mapped and any(k in self._index.cap_topics for k in mapped):
+            if (mapped and (parts[1], parts[3]) not in self.engine.wb_buttons
+                    and any(k in self._index.cap_topics for k in mapped)):
                 self.engine.alias_state(parts[1], parts[3], value)
             else:
                 self.engine.on_state(parts[1], parts[3], value)

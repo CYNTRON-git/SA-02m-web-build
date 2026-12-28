@@ -340,6 +340,7 @@ const SH_KINDS = {
   switch:      { kindOf: 'cap',   type: 'devices.types.switch' },
   temperature: { kindOf: 'float', instance: 'temperature', unit: 'unit.temperature.celsius', scale: 1,       type: 'devices.types.sensor.climate' },
   humidity:    { kindOf: 'float', instance: 'humidity',    unit: 'unit.percent',             scale: 1,       type: 'devices.types.sensor.climate' },
+  illumination: { kindOf: 'float', instance: 'illumination', unit: 'unit.illumination.lux', type: 'devices.types.sensor.illumination' },
   pressure:    { kindOf: 'float', instance: 'pressure',    unit: 'unit.pressure.mmhg',       scale: 7.50062, type: 'devices.types.sensor.climate' },
   co2:         { kindOf: 'float', instance: 'co2_level',   unit: 'unit.ppm',                 scale: 1,       type: 'devices.types.sensor.climate' },
   tvoc:        { kindOf: 'float', instance: 'tvoc',        unit: 'unit.density.mcg_m3',      scale: 1000,    type: 'devices.types.sensor.climate' },
@@ -376,6 +377,7 @@ const SH_KINDS = {
   // is rgb only — the strip's `white` is a separate PWM channel and its
   // `temperature` is an NTC in °C, so neither is a colour temperature.
   brightness:  { kindOf: 'range', instance: 'brightness', range: { min: 0, max: 255, precision: 1 }, type: 'devices.types.light' },
+  wb_brightness: { kindOf: 'range', instance: 'brightness', unit: 'unit.percent', range: { min: 0, max: 100, precision: 1 }, type: 'devices.types.light' },
   triac_fan: { kindOf: 'range', instance: 'fan_speed', unit: 'unit.percent', range: { min: 40, max: 100, precision: 1 }, rangeScale: 0.1, cloudOnly: true, type: 'devices.types.ventilation.fan' },
   triac_brightness: { kindOf: 'range', instance: 'brightness', unit: 'unit.percent', range: { min: 0, max: 100, precision: 1 }, rangeScale: 0.1, type: 'devices.types.light' },
   color:       { kindOf: 'color', instance: 'rgb', type: 'devices.types.light' },
@@ -392,6 +394,7 @@ const SH_KIND_LABELS = {
   switch: 'Переключатель',
   temperature: 'Температура',
   humidity: 'Влажность',
+  illumination: 'Освещённость',
   pressure: 'Давление',
   co2: 'Углекислый газ',
   tvoc: 'Летучие вещества',
@@ -412,6 +415,7 @@ const SH_KIND_LABELS = {
   unit_status: 'Статус установки (текст)',
   alarm: 'Авария',
   brightness: 'Яркость',
+  wb_brightness: 'Яркость',
   triac_fan: 'Вытяжка 4TO6DI, %',
   triac_brightness: 'Яркость 4TO6DI, %',
   color: 'Цвет',
@@ -448,6 +452,9 @@ function shKindForItem(item) {
   if (item.type === 'devices.capabilities.on_off') return item.writable === false ? 'state_ro' : 'switch';
   const inst = shItemInstance(item);
   const isRange = item.type === 'devices.capabilities.range';
+  if (isRange && inst === 'brightness' && item.range_scale == null &&
+      item.parameters.unit === 'unit.percent' && item.parameters.range?.min === 0 &&
+      item.parameters.range.max === 100) return 'wb_brightness';
   const wantEvent = item.type === 'devices.properties.event';
   const keys = Object.keys(SH_KINDS);
   for (let i = 0; i < keys.length; i++) {
@@ -493,6 +500,7 @@ function shMakeManagedItem(kind, topic, inverted) {
     // Brightness is 0…255 with no unit. Every older range kind has one, and
     // omitting the key keeps those documents byte-identical.
     if (spec.unit) parameters.unit = spec.unit;
+    if (kind === 'wb_brightness' && shTopicMeta[topic]?.wbStep === 0.1) parameters.range.precision = 0.1;
     const item = {
       type: 'devices.capabilities.range',
       mqtt: topic,
@@ -581,6 +589,9 @@ let shTopicList = [];
 let shInvDevices = [];
 let shInvOk = false;
 let shTopicMeta = {};
+// Remember aliases across a failed refresh so manual input cannot bypass a
+// missing or disabled channel on a previously identified module.
+const shWbIds = new Set();
 // True once the operator picks a device type by hand — the first row's kind
 // stops auto-filling it, so an edited device is never silently retyped.
 let shDtypeTouched = false;
@@ -593,7 +604,7 @@ function shRowsHost() { return $('sh-rows'); }
 function shRowKindOptions(selected) {
   return Object.keys(SH_KINDS).map(function (k) {
     return '<option value="' + escAttr(k) + '"' + (k === selected ? ' selected' : '') + '>' +
-      escHtml(SH_KIND_LABELS[k] || k) + '</option>';
+      escHtml(k === 'wb_brightness' ? uiT('Яркость') + ' WB, %' : SH_KIND_LABELS[k] || k) + '</option>';
   }).join('');
 }
 
@@ -611,10 +622,16 @@ function shBindLabel(topic) {
   if (!topic) return uiT('Выбрать канал…');
   const meta = shTopicMeta[topic];
   if (!meta) return topic + ' · ' + uiT('неизвестный топик');
+  // Keep the channel number visible even when a long module name is clipped.
+  if (meta.wb) return [meta.chLabel, meta.devShort, meta.devTitle].filter(Boolean).join(' · ');
   const parts = [meta.devTitle];
   if (meta.devShort) parts.push(meta.devShort);
   parts.push(meta.chLabel);
   return parts.join(' · ');
+}
+
+function shBindAriaLabel(topic) {
+  return uiT('Выбрать канал') + (topic ? ' · ' + shBindLabel(topic) : '');
 }
 
 function shBindButtonHtml(topic) {
@@ -622,7 +639,7 @@ function shBindButtonHtml(topic) {
   return '<input type="hidden" class="sh-row-topic" value="' + escAttr(topic || '') + '">' +
     '<button type="button" class="btn btn-sm sh-row-bind' + (topic ? '' : ' is-empty') +
     (known ? '' : ' is-unknown') + '" data-act="pick"' +
-    ' aria-label="' + escAttr(uiT('Выбрать канал')) + '"' +
+    ' aria-label="' + escAttr(shBindAriaLabel(topic)) + '"' +
     ' title="' + escAttr(topic || uiT('Выбрать канал')) + '">' +
     escHtml(shBindLabel(topic)) + '</button>';
 }
@@ -636,6 +653,7 @@ function shSyncBindButton(row) {
   if (!input || !btn) return;
   const topic = input.value || '';
   btn.textContent = shBindLabel(topic);
+  btn.setAttribute('aria-label', shBindAriaLabel(topic));
   btn.title = topic || uiT('Выбрать канал');
   btn.classList.toggle('is-empty', !topic);
   btn.classList.toggle('is-unknown', !!topic && !shTopicMeta[topic]);
@@ -974,7 +992,7 @@ function shCollectRows() {
     const kind = (kindSel && kindSel.value) || '';
     const topic = (topicSel && topicSel.value) || '';
     if (!topic) return { rows: [], error: uiT('Укажите MQTT-топик для каждого показания') };
-    if (!shAcceptsChannel(row, shTopicMeta[topic])) return { rows: [], error: uiT('Только чтение') + ' · ' + topic };
+    if (!shAcceptsChannel(row, topic, false)) return { rows: [], error: shChannelError(topic) + ' · ' + topic };
     const pair = shRowPair(kind, row._shRawItem);
     if (seen[pair]) {
       return { rows: [], error: uiT('Два показания одного вида в одном устройстве — выберите разные') };
@@ -987,6 +1005,8 @@ function shCollectRows() {
       inverted: inverted && !!(SH_KINDS[kind] && SH_KINDS[kind].kindOf === 'cap'),
       rawItem: row._shRawItem,
       origKind: row._shOrigKind,
+      picked: row._shPickedTopic === topic,
+      binding: row._shPickedBinding,
     });
   }
   if (!out.length) return { rows: [], error: uiT('Нужно хотя бы одно показание') };
@@ -999,6 +1019,8 @@ function shCollectRows() {
 function shRowItem(row) {
   if (row.rawItem && row.origKind === row.kind) {
     const item = JSON.parse(JSON.stringify(row.rawItem));
+    if (row.kind === 'wb_brightness' && item.mqtt !== row.topic && shTopicMeta[row.topic]?.wb)
+      item.parameters.range.precision = shTopicMeta[row.topic].wbStep;
     item.mqtt = row.topic;
     // The checkbox owns the flag on an on/off item: set it when ticked, drop it
     // when not, so unticking really clears it instead of keeping the old value.
@@ -1054,9 +1076,28 @@ let shPickRow = null;      // the row being (re)bound
 let shPickOpenDev = '';    // the one expanded device id
 let shPickChip = '';
 let shPickQuery = '';
+let shPickSuggest = false;
+
+const SH_WB_PREFIX = /^(?:config-)?wb(?:io|e2)?-/i;
+
+function shIsWb(dev) {
+  return dev.type === 'template' && SH_WB_PREFIX.test(dev.template || dev.wb_model || dev.id);
+}
+
+function shWbModel(dev) {
+  const model = String(dev.wb_model || dev.model || dev.template || dev.id)
+    .replace(/^config-/i, '').replace(/-(?:fw-.*|diag)$/i, '').toUpperCase().replace(/^WB(?=[A-Z])(?!IO-)/, 'WB-');
+  return model === 'WB-DALI' && /^wb-dali3/i.test(dev.template) ? 'WB-DALI3' : model;
+}
 
 function shPickDevTitle(dev) {
   const stored = (dev.name && String(dev.name).trim()) || '';
+  if (shIsWb(dev)) {
+    const model = shWbModel(dev);
+    const label = String(dev.model_ru || '').trim();
+    const title = label.toUpperCase().includes(model) ? label : [model, label].filter(Boolean).join(' · ');
+    return stored && stored !== dev.id && !title.includes(stored) ? stored + ' · ' + title : title;
+  }
   if (dev.type === 'mr02m') {
     const sig = dev.model_ru || dev.model || '';
     return uiT('МР-02м') + (sig ? ' ' + sig : '');
@@ -1080,6 +1121,15 @@ function shPickDevSub(dev) {
   if (dev.port) parts.push(dev.port);
   if (dev.address != null && dev.address !== '') parts.push(uiT('адрес') + ' ' + dev.address);
   if (dev.type === 'controller') parts.push(uiT('встроенные выходы'));
+  if (shIsWb(dev)) {
+    const stamped = Object.values(dev.channels || {}).flat().find(ch => ch?.wb_binding);
+    if (stamped) parts.push('SN ' + stamped.wb_binding.serial);
+    if (/^wb-dali|-diag$/i.test(dev.template)) parts.push(uiT('Диагностика'));
+    if (dev.wb_status !== undefined && dev.wb_status !== 'ready') {
+      const status = {offline: 'не в сети', unbound: 'не привязан', read_only: 'Только чтение', no_channels: 'Нет данных'};
+      parts.push(uiT(status[dev.wb_status] || 'Недоступно'));
+    }
+  }
   if (dev.type === 'homeconnect') parts.push(dev.brand ? 'Home Connect · ' + dev.brand : 'Home Connect');
   return parts.join(' · ');
 }
@@ -1088,9 +1138,77 @@ function shPickChannels(dev, group) {
   return ((dev.channels || {})[group]) || [];
 }
 
-function shAcceptsChannel(row, channel) {
-  if (!channel || channel.command_supported !== false || !row) return true;
-  const kind = row.querySelector('.sh-row-kind').value;
+// Choose only mappings whose wire values match an existing Home item.
+// In particular, a generic range (hue, raw PWM, etc.) is not brightness.
+function shWbKind(dev, group, ch) {
+  const tag = ch.tag || ch.name || String(ch.topic || '').split('/').pop();
+  if (!tag || ch.topic !== '/devices/' + dev.id + '/controls/' + tag ||
+      /[/+#]/.test(tag) || ch.enabled === false || dev.enabled === false || ch.hidden || ch.error) return '';
+  const type = ch.wb_type || ch.type;
+  const unit = ch.units || ch.unit || '';
+  const write = (dev.wb_status === undefined || dev.wb_status === 'ready') &&
+    ch.command_supported === true && ch.rw === 'rw' && !ch.readonly &&
+    ch.wb_binding?.template === dev.template && Number.isInteger(ch.wb_binding?.serial) &&
+    ch.wb_binding.serial > 0 && ch.wb_binding.serial < 0xffffffff &&
+    /^wb(?:io|e2)?-/i.test(dev.template) && !/^wb-dali|-diag$/i.test(dev.template) &&
+    !dev.identity_error && /^[A-Za-z0-9._-]{1,64}$/.test(dev.id);
+  const output = write && window.sa02mWbOutputs?.spec(dev.template, ch);
+  if (type === 'switch') return group === 'do' && output ? 'switch' : 'state_ro';
+  if (type === 'range') return group === 'ao' && output ? 'wb_brightness' : '';
+  if (/^(?:deg C|°C)$/i.test(unit) || (!unit && type === 'temperature')) return 'temperature';
+  if ((!unit && type === 'rel_humidity') ||
+      (/^%(?:,?\s*RH)?$/.test(unit) && (type === 'rel_humidity' || /humidity/.test(tag)))) return 'humidity';
+  if (unit === 'ppm' && /co2/.test(tag)) return 'co2';
+  if (unit === 'lx' || unit === 'lux' || (!unit && type === 'lux')) return 'illumination';
+  if (unit === 'kPa') return 'pressure';
+  if (unit === 'mg/m³' && /tvoc/.test(tag)) return 'tvoc';
+  if (unit === 'V') return 'voltage';
+  if (unit === 'A') return 'amperage';
+  if (unit === 'W') return 'power';
+  return '';
+}
+
+function shWbLabel(ch, kind) {
+  const raw = ch.units || ch.unit || '';
+  const unit = kind === 'temperature' ? '°C' : kind === 'humidity' || kind === 'wb_brightness' ? '%' :
+    raw || (kind === 'illumination' ? 'lx' : '');
+  const title = String(ch.title || ch.tag || ch.name || '');
+  return title + (unit && !title.endsWith(unit) ? ', ' + unit : '');
+}
+
+function shChannelError(topic) {
+  const meta = shTopicMeta[topic];
+  if (!meta) return uiT('неизвестный топик');
+  if (meta.enabled === false) return uiT('отключён в MQTT');
+  return meta.command_supported === false ? uiT('Только чтение') : uiT('Недопустимое значение');
+}
+
+function shAcceptsChannel(row, topic, picking) {
+  if (!row) return false;
+  const channel = shTopicMeta[topic];
+  const kind = row.querySelector('.sh-row-kind')?.value;
+  if (channel && channel.wb) {
+    const suggested = channel.wbKind;
+    if (!suggested || !shInvOk) return false;
+    // A relay may become writable after an offline binding was saved.
+    // Reopening it must not require promoting that sensor to a command.
+    if (suggested === 'switch' && kind === 'state_ro') return true;
+    if (!picking && row._shOrigKind === kind && row._shRawItem?.mqtt === topic &&
+        row._shRawItem.type.startsWith('devices.properties.')) return true;
+    if (picking && (shPickSuggest || (kind === 'brightness' && suggested === 'wb_brightness'))) return true;
+    if (suggested === 'state_ro' && channel.group === 'di' && (kind === 'open' || kind === 'motion')) return true;
+    return kind === suggested;
+  }
+  if (!channel) {
+    const match = /^\/devices\/(.+)\/controls\//.exec(topic);
+    if (match && (shWbIds.has(match[1]) || SH_WB_PREFIX.test(match[1]))) return false;
+  }
+  if (kind === 'wb_brightness') {
+    if (picking && shLedControl(topic) === 'brightness') return channel?.command_supported !== false;
+    // Keep a pre-existing custom percentage item on its original non-WB topic.
+    if (row._shRawItem?.mqtt !== topic || row._shOrigKind !== kind) return false;
+  }
+  if (!channel || channel.command_supported !== false) return true;
   const item = row._shOrigKind === kind && row._shRawItem;
   if (item) return !item.type.startsWith('devices.capabilities.') || item.writable === false;
   const spec = SH_KINDS[kind];
@@ -1142,10 +1260,11 @@ function shChTagLabel(tag) {
 function shPickChannelHtml(dev, ch, occupied, prefer) {
   const busy = occupied[ch.topic];
   const cls = 'sh-pick-ch' + (busy ? ' is-busy' : '') + (prefer ? ' is-pref' : '');
-  const children = (ch.sub || []).filter(function (s) { return shAcceptsChannel(shPickRow, s); });
+  const children = (ch.sub || []).filter(function (s) { return shAcceptsChannel(shPickRow, s.topic, true); });
   const subs = children.length;
   const tag = shChTagLabel(ch.tag);
-  const title = String(ch.title || ch.tag || '');
+  const meta = shTopicMeta[ch.topic];
+  const title = String(meta?.chLabel || ch.title || ch.tag || '');
   // The bridge's default title for a channel IS its tag («DO3»), so printing
   // both would read «DO3  DO3»; the title earns its column only when it says
   // something the tag column does not. A named control («power», «unit_on»,
@@ -1158,7 +1277,7 @@ function shPickChannelHtml(dev, ch, occupied, prefer) {
     escAttr(ch.topic) + '" title="' + escAttr(ch.topic) + '">' +
     (tag ? '<span class="sh-pick-ch-tag">' + escHtml(tag) + '</span>' : '') +
     '<span class="sh-pick-ch-title">' + (named ? escHtml(title) : '') + '</span>' +
-    '<span class="sh-pick-ch-rw">' + escHtml(ch.rw === 'rw' ? uiT('чт/зп') : uiT('чтение')) + '</span>' +
+    '<span class="sh-pick-ch-rw">' + escHtml(ch.rw === 'rw' && meta?.command_supported !== false ? uiT('чт/зп') : uiT('чтение')) + '</span>' +
     (ch.enabled === false ? '<span class="sh-pick-ch-off">' + escHtml(uiT('отключён в MQTT')) + '</span>' : '') +
     (busy ? '<span class="sh-pick-ch-busy">' + escHtml(uiT('занят') + ': ' + busy.join(', ')) + '</span>' : '') +
     '</button>' +
@@ -1179,7 +1298,7 @@ function shPickChannelHtml(dev, ch, occupied, prefer) {
 function shPickGroupsHtml(dev, occupied, prefer) {
   return SH_PICK_GROUPS.map(function (g) {
     if (shPickChip && g.key !== shPickChip) return '';
-    const chans = shPickChannels(dev, g.key).filter(function (ch) { return shAcceptsChannel(shPickRow, ch); });
+    const chans = shPickChannels(dev, g.key).filter(function (ch) { return shAcceptsChannel(shPickRow, ch.topic, true); });
     if (!chans.length) return '';
     const isPref = prefer.indexOf(g.key) !== -1;
     // Diagnostics are bindable but never what the operator came for.
@@ -1211,6 +1330,7 @@ function shPickMismatchHtml(dev) {
 function shPickDevHtml(dev, occupied, prefer) {
   const open = dev.id === shPickOpenDev;
   const badges = shPickDevBadges(dev);
+  const groups = open ? shPickGroupsHtml(dev, occupied, prefer) : '';
   return '<div class="sh-pick-dev' + (open ? ' is-open' : '') + '" data-id="' + escAttr(dev.id) + '">' +
     '<button type="button" class="sh-pick-dev-head" data-act="dev" aria-expanded="' +
     (open ? 'true' : 'false') + '">' +
@@ -1221,7 +1341,8 @@ function shPickDevHtml(dev, occupied, prefer) {
       return '<span class="badge sh-pick-badge">' + escHtml(b) + '</span>';
     }).join('') + shPickMismatchHtml(dev) + '</button>' +
     '<div class="sh-pick-dev-body"' + (open ? '' : ' hidden') + '>' +
-    (open ? shPickGroupsHtml(dev, occupied, prefer) : '') + '</div></div>';
+    (groups || (open && shIsWb(dev) ? '<p class="field-hint">' + escHtml(uiT('Ничего не найдено')) + '</p>' : '')) +
+    '</div></div>';
 }
 
 // Search matches the words on the card AND on the channel — module name,
@@ -1229,9 +1350,9 @@ function shPickDevHtml(dev, occupied, prefer) {
 // query flattens the tree into results).
 function shPickMatches(dev, ch, query) {
   const hay = [
-    dev.id, dev.name, dev.model, dev.model_ru, dev.port,
+    dev.id, dev.name, dev.model, dev.model_ru, dev.wb_model, dev.template, dev.port,
     dev.address == null ? '' : String(dev.address),
-    shPickDevTitle(dev), ch.tag, ch.title,
+    shPickDevTitle(dev), ch.tag, ch.title, shTopicMeta[ch.topic]?.chLabel,
   ].join(' ').toLowerCase();
   return query.split(/\s+/).every(function (word) {
     return !word || hay.indexOf(word) !== -1;
@@ -1247,7 +1368,7 @@ function shPickSearchHtml(occupied, prefer) {
       shPickChannels(dev, g.key).forEach(function (ch) {
         const flat = [ch].concat(ch.sub || []);
         flat.forEach(function (item) {
-          if (!shAcceptsChannel(shPickRow, item) || !shPickMatches(dev, item, query)) return;
+          if (!shAcceptsChannel(shPickRow, item.topic, true) || !shPickMatches(dev, item, query)) return;
           const busy = occupied[item.topic];
           out.push('<button type="button" class="sh-pick-hit' + (busy ? ' is-busy' : '') +
             (prefer.indexOf(g.key) !== -1 ? ' is-pref' : '') +
@@ -1255,7 +1376,7 @@ function shPickSearchHtml(occupied, prefer) {
             escAttr(item.topic) + '">' +
             '<span class="sh-pick-hit-dev">' + escHtml(shPickDevTitle(dev)) +
             (shPickDevShort(dev) ? ' · ' + escHtml(shPickDevShort(dev)) : '') + '</span>' +
-            '<span class="sh-pick-hit-ch">' + escHtml(item.title || item.tag) + '</span>' +
+            '<span class="sh-pick-hit-ch">' + escHtml(shTopicMeta[item.topic]?.chLabel || item.title || item.tag) + '</span>' +
             (busy ? '<span class="sh-pick-ch-busy">' + escHtml(uiT('занят') + ': ' + busy.join(', ')) +
               '</span>' : '') + '</button>');
         });
@@ -1312,6 +1433,7 @@ function shPickOpen(row) {
   const m = $('sh-pick-modal');
   if (!m) return;
   shPickRow = row;
+  shPickSuggest = !shEditId && !shDtypeTouched && shRowsUntouched() && shPickKind() === SH_DEFAULT_KIND;
   shPickQuery = '';
   shPickChip = '';
   const current = shPickCurrentTopic();
@@ -1343,27 +1465,44 @@ function shPickBackdrop(e) {
   if (e.target && e.target.id === 'sh-pick-modal') shPickClose();
 }
 
-// Writing the topic is the ONLY thing a pick changes: instance, unit, scale
-// and every hand-added key of a stored item travel through untouched
-// (shRowItem's round-trip guarantee).
+// A fresh WB pick fills the draft only. The existing Add button is the
+// confirmation, and manually chosen names and types stay in place.
 function shApplyPickedTopic(row, topic) {
   const input = row && row.querySelector('.sh-row-topic');
   if (!input) return;
   input.value = topic;
   row._shTouched = true;
+  row._shPickedTopic = topic;
+  const binding = shTopicMeta[topic]?.wbBinding;
+  row._shPickedBinding = binding && {serial: binding.serial, template: binding.template};
   shSyncBindButton(row);
-  shApplyCarelTopic(row, topic);
-  shApplyLedTopic(row, topic);
-  shApplyHcTopic(row, topic);
+  const meta = shTopicMeta[topic];
+  if (meta && meta.wb) {
+    const sel = row.querySelector('.sh-row-kind');
+    if (sel && (shPickSuggest || sel.value === 'brightness')) sel.value = meta.wbKind;
+    if (shPickSuggest) {
+      shSetDtype(SH_KINDS[meta.wbKind].type);
+      shSyncTypeUi();
+      const name = $('sh-dev-name');
+      if (name && !name.value.trim()) {
+        name.value = [meta.title, meta.devTitle, meta.devShort].join(' ')
+          .replace(/[^\p{L}\p{N}_\-./+]+/gu, ' ').trim().slice(0, 64).trim();
+      }
+    }
+  } else {
+    shApplyCarelTopic(row, topic);
+    shApplyLedTopic(row, topic);
+    shApplyHcTopic(row, topic);
+  }
   shSyncRowFields();
 }
 
 function shPickApply(topic) {
   if (!topic || !shPickRow) return;
-  if (!shAcceptsChannel(shPickRow, shTopicMeta[topic])) {
+  if (!shAcceptsChannel(shPickRow, topic, true)) {
     const input = $('sh-pick-manual-in');
     if (input) {
-      input.setCustomValidity(uiT('Только чтение'));
+      input.setCustomValidity(shChannelError(topic));
       input.reportValidity();
       input.setCustomValidity('');
     }
@@ -1751,20 +1890,42 @@ function shOnData(d) {
 // Fills the cached picker list ONLY — existing rows are never rebuilt, so a
 // refresh cannot reset a topic the operator already chose.
 function shBuildTopicMeta(devices) {
-  const meta = {};
+  const meta = Object.create(null);
+  const ids = new Set();
+  const duplicates = new Set();
+  devices.forEach(function (dev) {
+    if (ids.has(dev.id)) duplicates.add(dev.id);
+    ids.add(dev.id);
+    if (shIsWb(dev)) shWbIds.add(dev.id);
+  });
   devices.forEach(function (dev) {
     const devTitle = shPickDevTitle(dev);
     const devShort = shPickDevShort(dev);
+    const wb = shIsWb(dev);
     SH_PICK_GROUPS.forEach(function (g) {
       shPickChannels(dev, g.key).forEach(function (ch) {
         [ch].concat(ch.sub || []).forEach(function (item) {
+          // A duplicate topic must not inherit permission from the last row.
+          if (meta[item.topic] && (wb || meta[item.topic].wb)) {
+            meta[item.topic].wb = true;
+            meta[item.topic].wbKind = '';
+            meta[item.topic].command_supported = false;
+            return;
+          }
+          const wbKind = wb && !duplicates.has(dev.id) && ch.enabled !== false ? shWbKind(dev, g.key, item) : '';
           meta[item.topic] = {
             deviceId: dev.id,
             devTitle: devTitle,
             devShort: devShort,
-            chLabel: item.title || item.tag,
+            title: item.title || item.tag || item.name,
+            chLabel: wb ? shWbLabel(item, wbKind) : item.title || item.tag,
             group: g.key,
-            command_supported: item.command_supported,
+            wb: wb,
+            wbKind: wbKind,
+            wbStep: wbKind === 'wb_brightness' ? item.scale ?? 1 : null,
+            wbBinding: wb && item.wb_binding,
+            enabled: item.enabled,
+            command_supported: wb ? wbKind === 'switch' || wbKind === 'wb_brightness' : item.command_supported,
           };
         });
       });
@@ -1774,10 +1935,21 @@ function shBuildTopicMeta(devices) {
 }
 
 async function shLoadTopics() {
+  shInvOk = false;
+  shTopicMeta = {};
+  shTopicList = [];
+  shInvDevices = [];
   try {
     const d = await shTopics();
     if (d && d.ok && Array.isArray(d.devices)) {
       shInvDevices = d.devices;
+      // Sort the inventory once, before either the accordion or search uses it.
+      const number = function (ch) { return Number(String(ch.tag || ch.name || ch.title || ch.topic).match(/\d+/)?.[0] || 0); };
+      shInvDevices.filter(shIsWb).forEach(function (dev) {
+        SH_PICK_GROUPS.forEach(function (g) {
+          shPickChannels(dev, g.key).sort(function (a, b) { return number(a) - number(b); });
+        });
+      });
       shInvOk = true;
       shTopicMeta = shBuildTopicMeta(shInvDevices);
       shTopicList = Object.keys(shTopicMeta).sort();
@@ -1905,8 +2077,18 @@ async function shAddDevice() {
   device.icon = shIsOnOffType(dtype) && iconSel ? iconSel.value : '';
   collected.rows.forEach(function (row) {
     const item = shRowItem(row);
-    if (item.type.indexOf('devices.capabilities.') === 0) caps.push(item);
-    else props.push(item);
+    if (item.type.indexOf('devices.capabilities.') === 0) {
+      // Only an explicit selection may rebind an actuator. A rename/edit
+      // keeps the saved hardware stamp and cannot adopt a replacement.
+      delete item.wb_rebind;
+      if (row.picked && item.writable !== false &&
+          (shTopicMeta[row.topic]?.wb || row.rawItem?.wb_binding)) {
+        item.wb_rebind = true;
+        if (row.binding) item.wb_binding = row.binding;
+        else delete item.wb_binding;
+      }
+      caps.push(item);
+    } else props.push(item);
   });
   device.capabilities = caps;
   device.properties = props;
@@ -2290,6 +2472,10 @@ function shInit() {
 // (data-label). The counts/rows are rebuilt from the last payload so the
 // card reads in the new language at once, not on the next 5 s poll.
 function shRefreshI18n() {
+  const host = shRowsHost();
+  if (host) host.querySelectorAll('option[value="wb_brightness"]').forEach(function (opt) {
+    opt.textContent = uiT('Яркость') + ' WB, %';
+  });
   const sel = $('sh-dev-type');
   if (sel) {
     sel.querySelectorAll('optgroup[data-label]').forEach(function (og) {

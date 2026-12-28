@@ -1,0 +1,166 @@
+/* WB shares the Devices title fitter, status pill and KPI measurements. */
+#tab-devices .dev-card--wb {
+  container-type: inline-size;
+  cursor: default;
+}
+#tab-devices .dev-card--wb .widget-title { padding-right: 70px; }
+#tab-devices .dev-card--wb .dev-body { min-width: 0; }
+#tab-devices .wb-telemetry {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+#tab-devices .dev-card--wb .dev-pill.ok,
+#tab-devices .wb-feedback[data-state="confirmed"],
+#tab-devices .wb-relay[aria-pressed="true"],
+#tab-devices .wb-signal.is-on {
+  color: var(--chip-green-fg);
+  background: var(--chip-green-bg);
+}
+#tab-devices .dev-card--wb .dev-pill.bad,
+#tab-devices .wb-feedback[data-state="error"],
+#tab-devices .wb-metrics .dev-kpi.wb-alarm,
+#tab-devices .wb-metrics .dev-kpi-sub.wb-alarm {
+  color: var(--chip-red-fg);
+  background: var(--chip-red-bg);
+}
+#tab-devices .wb-feedback[data-state="pending"],
+#tab-devices .wb-feedback[data-state="unknown"] {
+  color: var(--chip-orange-fg);
+  background: var(--chip-orange-bg);
+}
+#tab-devices .wb-meta,
+#tab-devices .wb-feedback,
+#tab-devices .wb-metrics .dev-kpi-sub,
+#tab-devices .wb-metrics .dev-kpi-idx {
+  color: var(--text-sec);
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-snug);
+  overflow-wrap: anywhere;
+}
+#tab-devices .wb-meta { margin-top: -6px; }
+#tab-devices .wb-feedback {
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-panel);
+}
+/* Collapse unused KPI tracks without orphaning the third DALI bus on phones. */
+#tab-devices .dev-card--wb .wb-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(calc((100% - 16px) / 3), 1fr));
+}
+#tab-devices .dev-card--wb .wb-buses {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+#tab-devices .wb-metrics .dev-kpi {
+  gap: 2px;
+  padding: 8px 5px;
+}
+#tab-devices .wb-metrics .dev-kpi-idx { font-weight: 700; }
+#tab-devices .wb-metrics .dev-kpi-sub { max-width: 100%; }
+#tab-devices .wb-metrics .wb-alarm .dev-kpi-val,
+#tab-devices .wb-metrics .wb-alarm .dev-kpi-idx { color: inherit; }
+#tab-devices .wb-dali-host {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  font-size: var(--fs-subhead);
+}
+#tab-devices .wb-dali-host .dev-fan-btn,
+#tab-devices .wb-dali-host .dev-mtd-set {
+  min-height: var(--tap);
+  overflow-wrap: anywhere;
+}
+#tab-devices .wb-relays,
+#tab-devices .wb-levels {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+}
+#tab-devices .wb-relays { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#tab-devices .wb-relay,
+#tab-devices .wb-level {
+  min-height: var(--tap);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: var(--bg-panel);
+  font-size: var(--fs-subhead);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+#tab-devices .wb-relay {
+  cursor: pointer;
+  padding: 6px 4px;
+  border: 1px solid var(--border-md);
+}
+#tab-devices .wb-relay[aria-pressed="true"] { border-color: currentColor; }
+#tab-devices .wb-relay:enabled:hover { border-color: var(--cyan); }
+#tab-devices .wb-level {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: 8px;
+  padding: 0 8px;
+}
+#tab-devices .wb-level output { min-width: 4ch; text-align: right; }
+#tab-devices .wb-level input[type="range"] {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--tap);
+  margin: 0;
+  accent-color: var(--cyan);
+  cursor: pointer;
+}
+#tab-devices .wb-relay:focus-visible,
+#tab-devices .wb-level input:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+#tab-devices .wb-signals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+#tab-devices .wb-signal {
+  max-width: 100%;
+  border-radius: var(--radius-xs);
+  padding: 4px 7px;
+  color: var(--text-sec);
+  background: var(--bg-panel);
+  font-size: var(--fs-footnote);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+#tab-devices .wb-relay:disabled,
+#tab-devices .wb-level input[type="range"]:disabled {
+  cursor: not-allowed;
+  border-style: dashed;
+}
+#tab-devices .dev-stale .wb-relay,
+#tab-devices .dev-stale .wb-signal,
+#tab-devices .dev-stale .wb-level {
+  color: var(--text-sec);
+  background: var(--bg-panel);
+  border-color: var(--border-md);
+}
+#tab-devices .dev-card--wb .dev-body > :empty { display: none; }
+
+/* The narrowest cards occur just above the three-column breakpoint. */
+@container (max-width: 295px) {
+  #tab-devices .wb-relays { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #tab-devices .dev-card--wb .wb-metrics {
+    grid-template-columns: repeat(auto-fit, minmax(calc((100% - 8px) / 2), 1fr));
+  }
+  #tab-devices .dev-card--wb .wb-buses {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: auto;
+  }
+  #tab-devices .wb-buses .dev-kpi {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+  }
+  #tab-devices .wb-buses .dev-kpi-idx,
+  #tab-devices .wb-buses .dev-kpi-row { grid-column: 1 / -1; }
+}

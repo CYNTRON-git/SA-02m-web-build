@@ -21,7 +21,7 @@ import tempfile
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from sa02m_rules import device_index, http_guard
+from sa02m_rules import device_index, http_guard, wb
 from sa02m_rules.document_lock import command_lock
 
 LOG = logging.getLogger("sa02m-rules.store")
@@ -33,7 +33,7 @@ ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 #: publish out of on_boot into a restart loop).
 CAP_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,32}$")
 TEMPLATE_RE = re.compile(r"^[a-z0-9_]{2,32}$")
-BUTTON_INPUT_RE = re.compile(r"^di_\d{1,2}$")
+BUTTON_INPUT_RE = re.compile(r"^(?:di_\d{1,2}|" + wb.INPUT + r")$")
 DEFAULT_PATH = os.environ.get("SA02M_RULES_PATH", "/etc/sa02m-rules/scenarios.json")
 RUNS_MAX = 50
 NOTIFY_MAX = 20
@@ -667,6 +667,8 @@ def _trigger_item(item: Any) -> Tuple[Optional[Dict[str, Any]], str]:
         inp = item.get("input")
         if isinstance(inp, str) and BUTTON_INPUT_RE.match(inp):
             row["input"] = inp
+        elif isinstance(inp, str) and inp.startswith(("input_", "front_panel_button_", "button_", "count_")):
+            return None, "bad_value"
     elif kind == "presence":
         if item.get("event") not in ("arrive", "leave"):
             return None, "bad_value"

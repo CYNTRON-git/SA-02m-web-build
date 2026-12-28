@@ -115,6 +115,7 @@ mqtt_config.cgi|sudo /usr/local/sbin/sa02m-mqtt-config-apply.sh
 mqtt_ctrl.cgi|sudo -n '"'"'$CTL'"'"' '"'"'$_act'"'"' mqtt-bridge
 mqtt_scan.cgi|sudo /usr/bin/python3 "$SCAN_PY"
 mqtt_set.cgi|timeout 5 mosquitto_pub
+wb_dali.cgi|peer.sendall(wire)
 mqtt_tcp_probe.cgi|timeout -k 1 "$PROBE_BUDGET_S" python3 -
 reboot.cgi|sudo -n /usr/local/sbin/sa02m-web-reboot.sh
 restart.cgi|sudo -n /usr/local/sbin/sa02m-web-restart-services.sh

@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from ..common import constants as C
 from .device_types import CATALOG_DEVICE_TYPES
 from .inventory import led_readonly_source
+from .wb_inventory import prepare_item
 
 # Tile icon allow-list (docs/contracts/alice-mqtt-mapping.md §Device document).
 DEVICE_ICONS = frozenset(C.DEVICE_ICONS)
@@ -524,7 +525,9 @@ def protect_led_readings(doc: Dict[str, Any], readonly=None) -> Dict[str, Any]:
         if isinstance(dev, dict) and isinstance(dev.get("capabilities"), list):
             guarded = None
             for index, cap in enumerate(dev["capabilities"]):
-                if isinstance(cap, dict) and cap.get("writable") is not False and readonly(cap.get("mqtt")):
+                if not isinstance(cap, dict) or cap.get("writable") is False:
+                    continue
+                if readonly(cap.get("mqtt"), capability=cap):
                     if guarded is None:
                         guarded = list(dev["capabilities"])
                     guarded[index] = dict(cap, writable=False)
@@ -645,7 +648,11 @@ def validate_device(dev: Dict[str, Any], *, partial: bool = False) -> Tuple[Opti
                 normalised, err = _validate_mqtt_item(item, kind)
                 if err:
                     return None, err
-                if kind == "capability":
+                channel = led_readonly.wb_channel(normalised["mqtt"])
+                normalised, err = prepare_item(normalised, kind, channel)
+                if err:
+                    return None, err
+                if channel is None and kind == "capability":
                     normalised, err = _readonly_source_item(normalised, led_readonly)
                     if err:
                         return None, err

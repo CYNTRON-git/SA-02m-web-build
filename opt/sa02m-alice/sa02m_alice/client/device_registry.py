@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 import threading
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from ..common import constants as C
 from ..common.config_store import load_devices
-from ..config import ahu_status, device_types, inventory, models, scene_devices, topics
+from ..config import ahu_status, device_types, inventory, models, scene_devices, topics, wb_inventory
 from . import converters, capability_values
 
 log = logging.getLogger("sa02m_alice.registry")
@@ -220,12 +221,13 @@ class DeviceRegistry:
         (Yandex profile only). The stored document is never rewritten — what
         the operator saved stays what the operator saved.
         """
-        return scene_devices.attach_exposed_scenes(
-            ahu_status.prepare_catalogue_doc(
-                models.protect_led_readings(devices_doc if devices_doc is not None else load_devices(), self._led_readonly)
-            ),
+        saved = devices_doc if devices_doc is not None else load_devices()
+        catalogue = scene_devices.attach_exposed_scenes(
+            ahu_status.prepare_catalogue_doc(models.protect_led_readings(saved, self._led_readonly)),
             self._profile,
         )
+        self._scenario_sources = wb_inventory.scenario_sources(saved)
+        return catalogue
 
     def _items(self, dev: Dict[str, Any], key: str) -> List[Dict[str, Any]]:
         """Items of a device visible to THIS profile.
@@ -246,7 +248,35 @@ class DeviceRegistry:
             out.append(item)
         return out
 
+    def _forget_wb_reading(self, topic):
+        self._mqtt_cache.pop(topic, None)
+        self._mqtt_ts.pop(topic, None)
+        self._mqtt_live.pop(topic, None)
+        self._control_error.pop(topic, None)
+
+    def _wb_read_blocked(self, topic):
+        if topic in self._blocked_wb_topics:
+            return True
+        cap = self._wb_receivers.get(topic)
+        if cap is None:
+            return False
+        # Catch a replacement between a YAML change and the next watcher
+        # tick. The normal message path does not parse a register map.
+        mid = _mqtt_device_id(topic)
+        row = inventory.live_cache_rows([mid]).get(mid, {})
+        values = row.get("controls")
+        if (isinstance(values, dict) and values.get("serial") == str(cap["wb_binding"]["serial"])
+                and (inventory.bridge_config_fingerprint(include_live=False) == self._wb_revision
+                     or not self._led_readonly.wb_command_error(cap))):
+            return False
+        self._forget_wb_reading(topic)
+        return True
+
     def _rebuild_indexes(self) -> None:
+        previous = getattr(self, "_wb_receivers", {})
+        self._wb_receivers = {}
+        self._blocked_wb_topics = set()
+        self._blocked_wb_devices = set()
         self._devices_by_id: Dict[str, Dict[str, Any]] = {}
         self._topic_map: Dict[str, List[Tuple[str, str, Dict[str, Any]]]] = {}
         # topic -> list of (device_id, kind, item) where kind is capability|property
@@ -259,12 +289,30 @@ class DeviceRegistry:
                 continue
             did = str(dev["id"])
             self._devices_by_id[did] = dev
+            # Only commands carry receiver stamps. The protection pass masks
+            # a mismatched receiver in memory. Do not turn it into a sensor
+            # for the new hardware now publishing under the same MQTT ID.
+            stamped = [cap for cap in self._items(dev, "capabilities") if "wb_binding" in cap]
+            if any(cap.get("writable") is False for cap in stamped):
+                self._blocked_wb_devices.add(did)
+                self._blocked_wb_topics.update(str(cap.get("mqtt") or "") for cap in stamped)
+                continue
+            for cap in stamped:
+                self._wb_receivers[cap["mqtt"]] = cap
             for kind, key in (("capability", "capabilities"), ("property", "properties")):
                 for item in self._items(dev, key):
                     topic = str(item.get("mqtt") or "").strip()
                     if not topic:
                         continue
                     self._topic_map.setdefault(topic, []).append((did, kind, item))
+        self._wb_revision = inventory.bridge_config_fingerprint(include_live=False) if self._wb_receivers else None
+        # A separate valid alias can still consume that topic. The blocked
+        # device has no entry in the fan-out map and remains unreachable.
+        self._blocked_wb_topics.difference_update(self._topic_map)
+        for topic in self._blocked_wb_topics | previous.keys() | self._wb_receivers.keys():
+            if (topic in self._blocked_wb_topics or
+                    previous.get(topic, {}).get("wb_binding") != self._wb_receivers.get(topic, {}).get("wb_binding")):
+                self._forget_wb_reading(topic)
 
     def reload(self, devices_doc: Optional[Dict[str, Any]] = None) -> None:
         with self._lock:
@@ -417,6 +465,8 @@ class DeviceRegistry:
             if ctrl is not None:
                 self._control_error[ctrl] = payload.strip()
                 return False
+            if self._wb_read_blocked(topic):
+                return False
             self._mqtt_cache[topic] = payload
             self._mqtt_ts[topic] = self._clock()
             if not retained:
@@ -428,7 +478,7 @@ class DeviceRegistry:
 
     def get_cached(self, topic: str) -> Optional[str]:
         with self._lock:
-            return self._mqtt_cache.get(topic)
+            return None if self._wb_read_blocked(topic) else self._mqtt_cache.get(topic)
 
     def room_name(self, room_id: Optional[str]) -> str:
         if not room_id:
@@ -502,6 +552,7 @@ class DeviceRegistry:
         on «Обновить список устройств» (docs/contracts/alice-mqtt-mapping.md).
         """
         cloud = profile == C.PROFILE_CLOUD
+        lookup = wb_inventory.binding_source() if cloud else None
         out: List[Dict[str, Any]] = []
         with self._lock:
             for did, dev in self._devices_by_id.items():
@@ -545,6 +596,8 @@ class DeviceRegistry:
                     caps.append(block)
                 props = []
                 for item in self._items(dev, "properties"):
+                    if not cloud and item.get("cloud_only") is True:
+                        continue
                     block = {
                         "type": item.get("type"),
                         "retrievable": bool(item.get("retrievable", True)),
@@ -552,6 +605,16 @@ class DeviceRegistry:
                     }
                     if item.get("parameters"):
                         block["parameters"] = item["parameters"]
+                    if cloud:
+                        topic = str(item.get("mqtt") or "")
+                        mid = _mqtt_device_id(topic) or ""
+                        instance = (item.get("parameters") or {}).get("instance")
+                        if (instance == "co2_level" and topic.endswith(
+                                ("/controls/eco2_bme680", "/controls/eco2_zmod"))):
+                            block["estimated"] = True
+                        if (instance in ("open", "contact") and inventory.HC_DEVICE_ID_RE.fullmatch(mid)
+                                and topic == "/devices/%s/controls/door_open" % mid):
+                            block["appliance_door"] = True
                     props.append(block)
                 stored_type = dev.get("type") or "devices.types.other"
                 # Cloud keeps the catalog id. Yandex discovery only documents
@@ -570,6 +633,10 @@ class DeviceRegistry:
                 }
                 if cloud:
                     entry["alice_visible"] = visible
+                    if did in self._scenario_sources:
+                        inputs = wb_inventory.scenario_inputs(self._scenario_sources[did], lookup)
+                        if inputs:
+                            entry["scenario_inputs"] = inputs
                     if dev.get("icon"):
                         entry["icon"] = str(dev["icon"])
                     rid = dev.get("room_id")
@@ -594,6 +661,10 @@ class DeviceRegistry:
                     )
                     continue
                 cap_items = self._items(dev, "capabilities")
+                if did in self._blocked_wb_devices or any(
+                        "wb_binding" in item and self._wb_read_blocked(item["mqtt"]) for item in cap_items):
+                    out.append(_unreachable_stub(did))
+                    continue
                 prop_items = self._items(dev, "properties")
                 slave_down = False
                 for item in cap_items + prop_items:
@@ -815,7 +886,7 @@ class DeviceRegistry:
                         )
                         continue
                     topic = str(local.get("mqtt") or "")
-                    if local.get("writable") is False or self._led_readonly(topic):
+                    if local.get("writable") is False or self._led_readonly(topic, capability=local):
                         # Latching DI / report-only capability: query and
                         # report stay, a command must not publish `/on`.
                         cap_results.append(
@@ -867,9 +938,15 @@ class DeviceRegistry:
                         family=_item_carel_family(local),
                         mode_map=local.get("mode_map"),
                         range_scale=local.get("range_scale", 1.0),
-                        strict="range_scale" in local and not (cap.get("state") or {}).get("relative"),
+                        strict=("range_scale" in local or "wb_binding" in local) and not requested.get("relative"),
                         yandex=self._profile == C.PROFILE_YANDEX,
                     )
+                    if (not err and payload is not None and "wb_binding" in local
+                            and ctype == "devices.capabilities.range"):
+                        precision = local["parameters"]["range"]["precision"]
+                        pattern = r"[0-9]{1,3}(?:[.][0-9])?" if precision == 0.1 else r"[0-9]{1,3}"
+                        if not re.fullmatch(pattern, payload) or float(payload) > 100:
+                            err = C.ERR_INVALID_VALUE
                     if err or payload is None:
                         cap_results.append(
                             {
@@ -881,7 +958,9 @@ class DeviceRegistry:
                         )
                         continue
                     publishes.append((topic + "/on", payload, (did, ctype, instance)))
-                    if update_cache:
+                    # WB publishes the observed value after hardware readback.
+                    # Queuing a request cannot refresh either value or liveness.
+                    if update_cache and "wb_binding" not in local:
                         self._mqtt_cache[topic] = payload
                         self._mqtt_ts[topic] = self._clock()
                         self._mqtt_live[topic] = True
@@ -908,7 +987,7 @@ class DeviceRegistry:
                 # topic must not become a device_state event for a switch
                 # whose position we do not know.
                 return out
-            if _modbus_slave_topic(topic) and not self._mqtt_live.get(topic):
+            if self._wb_read_blocked(topic) or (_modbus_slave_topic(topic) and not self._mqtt_live.get(topic)):
                 return out
             raw = self._fresh_payload(topic, age_retained=_modbus_slave_topic(topic))
             if raw is None:

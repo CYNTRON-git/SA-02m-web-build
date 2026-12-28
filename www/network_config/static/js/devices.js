@@ -57,6 +57,8 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
     '<svg viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 10-14h-7l0-6z"/></svg>';
   const ICO_MR =
     '<svg viewBox="0 0 24 24"><path d="M3 12c2-6 4-6 6 0s4 6 6 0 4-6 6 0"/></svg>';
+  const ICO_WB =
+    '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h2m3 0h5M7 16h2m3 0h5M3 12h18"/></svg>';
   const ICO_CAREL = '<svg viewBox="0 0 24 24"><use href="#i-fan"/></svg>';
   /* MTDx62-MB presence sensor (person + radar waves) — for its card (1.0.6.69). */
   const ICO_PRESENCE =
@@ -218,7 +220,7 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
   /* Last live device object per id — the modal reads channel metadata (units,
      enabled) from this SNAPSHOT at open time, so a concurrent poll can't mutate
      the open modal's chip set. Populated in updateCard. */
-  const lastDeviceById = {};
+  const lastDeviceById = Object.create(null);
 
   /* ── ДТВ per-sensor rotation ──────────────────────────────────────────────
      A single module-level 5 s timer advances one shared tick; every visible ДТВ
@@ -785,13 +787,13 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
   /* Custom device names (pencil rename), stored per browser keyed by device id.
      Overrides the backend label «… № 3 порт 4» without touching the widget config. */
   const CUSTOM_NAMES_KEY = "dev-custom-names";
-  const lastLabelById = {};
+  const lastLabelById = Object.create(null);
 
   function customDeviceNames() {
     try {
-      return JSON.parse(localStorage.getItem(CUSTOM_NAMES_KEY) || "{}") || {};
+      return Object.assign(Object.create(null), JSON.parse(localStorage.getItem(CUSTOM_NAMES_KEY) || "{}"));
     } catch (e) {
-      return {};
+      return Object.create(null);
     }
   }
 
@@ -828,7 +830,9 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
     } catch (e) {
       /* ignore */
     }
-    const card = document.querySelector('.dev-card[data-device-id="' + id + '"]');
+    const card = Array.from(document.querySelectorAll("#dev-grid .dev-card")).find(
+      (el) => el.dataset.deviceId === id
+    );
     const titleEl = card && card.querySelector(".dev-card-title");
     if (titleEl && lastDeviceById[id]) setCardLabel(titleEl, lastDeviceById[id]);
     if (activeDeviceId === id) {
@@ -905,6 +909,7 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
 
   function cardKind(d) {
     const k = d && d.kind;
+    if (k === "wb") return k;
     if (k === "ce" || k === "spodes" || k === "mr" || k === "carel" || k === "dtv" || k === "mtd") return k;
     return "dtv";
   }
@@ -1256,6 +1261,7 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
 
   function buildCard(d) {
     const kind = cardKind(d);
+    const isWb = kind === "wb";
     const isMr = kind === "mr";
     const isCarel = kind === "carel";
     const isMtd = kind === "mtd";
@@ -1264,7 +1270,9 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
     const el = document.createElement("article");
     el.className =
       "widget dev-card" +
-      (kind === "dtv"
+      (isWb
+        ? " dev-card--wb"
+        : kind === "dtv"
         ? " dev-card--dtv"
         : isMr
         ? " dev-card--mr"
@@ -1275,7 +1283,7 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
         : "");
     el.dataset.deviceId = id;
     el.dataset.kind = kind;
-    const controllable = isCarel || isMtd;
+    const controllable = isCarel || isMtd || isWb;
     // Read-only cards open history from the card itself. A controllable card
     // (Carel, MTD) keeps the chart behind «График» — closed until that button.
     if (!controllable) {
@@ -1284,10 +1292,12 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
       el.title = "Открыть историю";
     }
     const ico =
-      kind === "dtv" ? ICO_DTV : isMr ? ICO_MR : isCarel ? ICO_CAREL : isMtd ? ICO_PRESENCE : ICO_CE;
+      isWb ? ICO_WB : kind === "dtv" ? ICO_DTV : isMr ? ICO_MR : isCarel ? ICO_CAREL : isMtd ? ICO_PRESENCE : ICO_CE;
     let metricsCls = "dev-metrics";
     let metricsHtml;
-    if (isMr) {
+    if (isWb) {
+      metricsHtml = "";
+    } else if (isMr) {
       metricsCls += mrAiCount(d) > 6 ? " dev-metrics--mr4" : " dev-metrics--mr3";
       metricsHtml = buildMrMetricsHtml(d);
     } else if (kind === "dtv") {
@@ -1314,14 +1324,13 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
       `<span data-role="alerts"></span>` +
       `<span class="dev-head-right">` +
       `<span class="dev-pill ok" data-role="status">…</span>` +
-      (isMr || isCarel || isMtd
+      (isMr || controllable
         ? ""
         : `<button type="button" class="dev-card-remove" data-role="remove" title="Удалить виджет (архив остановится, данные в БД сохранятся)" aria-label="Удалить виджет">×</button>`) +
       `</span>` +
       `</div>` +
-      `<div class="widget-body dev-body"><div class="${metricsCls}">` +
-      metricsHtml +
-      `</div>` +
+      `<div class="widget-body dev-body">` +
+      (isWb ? "" : `<div class="${metricsCls}">${metricsHtml}</div>`) +
       (isCarel ? buildCarelControlsHtml(d.family) : isMtd ? chartButtonHtml() : "") +
       (kind === "spodes" && d.association === "configurator"
         ? `<div class="dev-spodes-load"><button type="button" class="btn btn-sm" data-role="load-off">${uiT("Отключить нагрузку")}</button><span data-role="ctrl-err" class="dev-ctrl-err" hidden></span></div>`
@@ -1349,6 +1358,8 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
           openModal(kind, id, title);
         }
       });
+    } else if (isWb) {
+      wbWidgets.buildCard(el, d);
     } else {
       wireChartButton(el, kind, id);
       if (isCarel) wireCarelControls(el, id);
@@ -1499,6 +1510,7 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
     }
     const al = card.querySelector('[data-role="alerts"]');
     if (al) al.innerHTML = alertBadgeHtml(d.alerts);
+    if (d.kind === "wb") return wbWidgets.updateCard(card, d);
     if (d.kind === "carel" || card.dataset.kind === "carel") {
       setField(card, "plant", d.plant_state_text || "—");
       setField(card, "supply", fmt(d.supply_temp, 1));
@@ -1689,6 +1701,10 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
   }
 
   let lastRawDevices = null;
+  let wbWidgets = null;
+  let wbDevices = [];
+  let wbGeneration = 0;
+  const wbLayout = new WeakMap();
   /** The last snapshot a SUCCESSFUL api/devices fetch rendered, and Date.now()
       of that fetch — the base the failure path ages from (never the already
       aged re-render, so repeated failures do not compound the age). */
@@ -1697,28 +1713,61 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
   let liveRequest = 0;
   let lastSettledRequest = 0;
 
-  function ensureCards(list) {
+  // Each feed paints only its own samples. In particular a slow devices API
+  // must not clear an already mounted WB slider, nor refresh its readback.
+  function ensureCards(list, fromWb = false) {
     const grid = $("dev-grid");
     if (!grid) return;
-    lastRawDevices = list;
-    const ordered = orderDeviceCards(list, devGridCols());
-    const empty = $("dev-empty");
-    const sig = ordered.map((d) => d.id || "").join("|") + "#" + devGridCols();
-    if (sig !== cardsSig) {
-      cardsSig = sig;
-      grid.querySelectorAll(".dev-card").forEach((el) => el.remove());
-      if (empty) empty.hidden = ordered.length > 0;
-      ordered.forEach((d) => grid.appendChild(buildCard(d)));
-    } else if (empty) {
-      empty.hidden = ordered.length > 0;
-    }
-    ordered.forEach((d) => {
-      const want = String(d.id || "");
-      const card = Array.from(grid.querySelectorAll(".dev-card")).find(
-        (c) => c.dataset.deviceId === want
-      );
-      if (card) updateCard(card, d);
+    if (fromWb) wbDevices = list;
+    else lastRawDevices = list;
+    const cols = devGridCols();
+    const ordered = orderDeviceCards(lastRawDevices || [], cols);
+    const native = new Map();
+    const wb = new Map();
+    grid.querySelectorAll(".dev-card").forEach((el) => {
+      (el.dataset.kind === "wb" ? wb : native).set(el.dataset.deviceId, el);
     });
+    const sig = JSON.stringify([cols, ordered.map((d) => d.id)]);
+    const rebuild = sig !== cardsSig;
+    if (rebuild) {
+      native.forEach((el) => el.remove());
+      native.clear();
+      const firstWb = grid.querySelector(".dev-card--wb");
+      ordered.forEach((d) => {
+        const el = buildCard(d);
+        grid.insertBefore(el, firstWb);
+        native.set(el.dataset.deviceId, el);
+      });
+      cardsSig = sig;
+    }
+    if (!fromWb || rebuild) {
+      ordered.forEach((d) => updateCard(native.get(String(d.id || "")), d));
+    }
+    if (fromWb || rebuild) {
+      const visible = new Map();
+      wbDevices.forEach((d) => {
+        if (!native.has(d.id)) visible.set(d.id, d);
+      });
+      wb.forEach((card, id) => {
+        if (visible.has(id) && wbLayout.get(card) === visible.get(id).layoutKey) return;
+        card.remove();
+        wb.delete(id);
+        if (!native.has(id)) {
+          delete lastDeviceById[id];
+          delete lastLabelById[id];
+        }
+      });
+      let next = grid.querySelector(".dev-card--wb");
+      visible.forEach((d, id) => {
+        const card = wb.get(id) || buildCard(d);
+        if (card !== next) grid.insertBefore(card, next);
+        next = card.nextElementSibling;
+        wbLayout.set(card, d.layoutKey);
+        if (fromWb || !wb.has(id)) updateCard(card, d);
+      });
+      const empty = $("dev-empty");
+      if (empty) empty.hidden = native.size + visible.size > 0;
+    }
   }
 
   function fmtBackend(data) {
@@ -4251,11 +4300,33 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
     });
   }
 
+  async function refreshWb(forceConfig) {
+    if (!timer) return;
+    const generation = wbGeneration;
+    try {
+      if (!wbWidgets) {
+        const { createWbWidgets } = await import("./wb-widgets.js?v=1.0.8.11");
+        if (generation !== wbGeneration || !timer) return;
+        if (!wbWidgets) wbWidgets = createWbWidgets((list) => ensureCards(list, true), STALE_BORDER_S);
+      }
+      await wbWidgets.refresh(forceConfig);
+    } catch (error) {
+      // An unavailable optional module must not break native cards or events.
+      if (generation === wbGeneration) console.warn("WB widgets unavailable", error);
+    }
+  }
+
+  window.wbWidgetsRefresh = () => refreshWb(true);
+
   window.devicesTabInit = function () {
     bindOnce();
-    refreshLive();
     if (timer) clearInterval(timer);
-    timer = setInterval(refreshLive, POLL_MS);
+    timer = setInterval(() => {
+      refreshLive();
+      refreshWb(false);
+    }, POLL_MS);
+    refreshLive();
+    refreshWb(true);
     startDtvRotation();
   };
 
@@ -4265,6 +4336,8 @@ import { aiSensorLabel, aiUnitPrecision } from "./ai-sensors.js?v=1.0.8.11";
       clearInterval(timer);
       timer = null;
     }
+    wbGeneration++;
+    if (wbWidgets) wbWidgets.stop();
     stopDtvRotation();
     closeModal();
     closeAddModal();

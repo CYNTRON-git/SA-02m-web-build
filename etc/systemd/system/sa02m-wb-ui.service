@@ -1,0 +1,26 @@
+[Unit]
+Description=SA-02m WB-DALI3 local bench card broker
+After=sa02m-port-coordinator.service sa02m-modbus-mqtt.service
+ConditionPathExists=/opt/sa02m-wb-ui/wb_server.py
+
+[Service]
+Type=simple
+User=root
+Group=www-data
+UMask=0077
+RuntimeDirectory=sa02m-wb-ui
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=restart
+ExecStart=/usr/bin/python3 -IB /opt/sa02m-wb-ui/wb_server.py
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/sa02m-wb-ui -/run/lock/cyntron-sa135-audit.lock -/run/sa02m-test.lock.owner -/run/sa02m-test-series-child.lock.owner -/run/sa02m-test-firmware.guard
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

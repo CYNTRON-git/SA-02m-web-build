@@ -15,6 +15,16 @@
   const attrOriginal = new WeakMap();
 
   const DICT = {
+    'Управление светом': 'Lighting control',
+    'без КА': 'no SA',
+    'Без короткого адреса': 'No short address',
+    'Обновите уровень': 'Refresh the level',
+    'Уровень устарел': 'Level expired',
+    'Шина занята': 'Bus busy',
+    'Нет подтверждения': 'Unconfirmed',
+    'Проверьте SN': 'Check serial number',
+    'Измерено': 'Measured',
+    'Задано': 'Requested',
     'Для ПИ-02м укажите Modbus TCP и адрес от 1 до 248': 'Select Modbus TCP and address 1 to 248 for PI-02m',
     'Позиция модуля WBIO': 'WBIO module slot',
     'Поиск по названию или регистру': 'Find by name or register',

@@ -268,8 +268,8 @@ class LogicRuntime:
     def home_mode(self) -> str:
         return self._e.home_mode()
 
-    def set_home_mode(self, mode: str) -> None:
-        self._e.set_home_mode(mode)
+    def set_home_mode(self, mode: str, *, before_presence: Optional[Callable[[], None]] = None) -> None:
+        self._e.set_home_mode(mode, logic_sid=self.sid, before_presence=before_presence)
 
     def notify(self, text: str) -> None:
         self._e._notify(text)
@@ -313,6 +313,10 @@ class Engine:
         self._observed: Set[Tuple[str, str]] = set()
         self._btn: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self._btn_counters: Dict[Tuple[str, str], float] = {}
+        self.wb_buttons = {}
+        self.wb_aliases = {}
+        self.wb_keys = set()
+        self.wb_ids = set()
         self._for_s: Dict[Tuple[str, int], float] = {}
         self._for_s_index: Dict[Tuple[str, str], List[Tuple[str, int, Dict[str, Any]]]] = {}
         self._last_tick: Dict[str, Any] = {}
@@ -623,12 +627,14 @@ class Engine:
         mode = str(self.doc.get("vars", {}).get("home_mode") or "home")
         return mode if mode in HOME_MODES else "home"
 
-    def set_home_mode(self, mode: str) -> None:
+    def set_home_mode(self, mode: str, *, logic_sid: Optional[str] = None,
+                      before_presence: Optional[Callable[[], None]] = None) -> None:
         if mode not in HOME_MODES:
             return
         old = self.home_mode()
         if mode == old:
             return
+        had_mode = "home_mode" in self.doc["vars"]
         self.doc["vars"]["home_mode"] = mode
         # The one engine-side document save: scenarios.json stays strict JSON
         # whatever a sandbox run left in Vars (code_runner scrubs the same
@@ -637,7 +643,27 @@ class Engine:
         reason = scrub_vars(self.doc["vars"])
         if reason:
             LOG.warning("vars scrubbed before save: %s", reason)
-        save(self.doc, self.path)
+        try:
+            save(self.doc, self.path)
+        except (OSError, TypeError, ValueError):
+            # A retry must still toggle from the last persisted direction.
+            if had_mode:
+                self.doc["vars"]["home_mode"] = old
+            else:
+                self.doc["vars"].pop("home_mode", None)
+            raise
+        # Button logic bypasses _finish. Record the committed mode before
+        # dispatching presence rules, which can themselves change the mode.
+        if logic_sid is not None and mode in ("away", "home"):
+            rule = self._scenario(logic_sid)
+            if (rule and not self._inactive(rule) and rule.get("type") == "logic"
+                    and rule.get("template") == "away_home"):
+                self._journal(rule, {"ts": self._now(), "id": logic_sid,
+                                     "name": rule.get("name") or logic_sid,
+                                     "ok": True, "error": "", "source": "home_mode",
+                                     "template_id": "away_home", "home_mode": mode})
+        if before_presence is not None:
+            before_presence()
         # leave: home/night → away/holiday; arrive: away/holiday → home.
         # night is «home, asleep» — entering it is not an arrival event.
         event = ""
@@ -691,7 +717,10 @@ class Engine:
             if cap == "on_off" and _truthy(value) and key not in run.turned_on:
                 run.turned_on.append(key)
         win.append(now)
-        self.state.setdefault(device, {})[skey] = value
+        # For WB, publishing /on only queues a request. The state topic
+        # supplies the actual value and the transition for dependent rules.
+        if device not in self.wb_ids and (device, skey) not in self.wb_keys:
+            self.state.setdefault(device, {})[skey] = value
         return True
 
     # ── events in ──────────────────────────────────────────────────────
@@ -713,6 +742,11 @@ class Engine:
                 on_observation(device, logic_cap, value)
         if prev == value:
             return
+        if prev is None and (device in self.wb_ids or (device, cap) in self.wb_keys):
+            # The engine seeds holds before the WB bindings are available.
+            # An unknown value may have matched !=, but cannot count as time held.
+            for sid, ci, _item in self._for_s_index.get((device, cap), ()):
+                self._for_s.pop((sid, ci), None)
         self._for_s_touch(device, cap, value)
         self._button_state(device, cap, value, prev)
         for inst in list(self._logic.values()):
@@ -732,6 +766,18 @@ class Engine:
         `for_s` hold clocks take it as their baseline."""
         self.state.setdefault(device, {})[cap] = None
         self._observed.discard((device, cap))
+        wb_button = self.wb_buttons.get((device, cap))
+        if wb_button:
+            key = device, wb_button[0]
+            if self._btn.pop(key, {}).get("long"):
+                # Stop a held dimmer without fabricating a release event.
+                for sid, inst in list(self._logic.items()):
+                    if self._logic_names.get(sid) == "switch_light":
+                        for target in {device, *self.wb_aliases.get(key, ())}:
+                            inst.on_button(target, key[1], "long_release")
+            self._btn_counters.pop(key, None)
+            self._cancel("btns:%s:%s" % key)
+            self._cancel("btnl:%s:%s" % key)
         for sid, ci, _item in self._for_s_index.get((device, cap)) or []:
             self._for_s.pop((sid, ci), None)
         for s in self.doc.get("scenarios") or []:
@@ -888,7 +934,8 @@ class Engine:
                             and not _edge_pred(op, prev, tr.get("value")):
                         return True
             elif kind == "button" and event.get("kind") == "button":
-                if event.get("device") != tr.get("device"):
+                source = event.get("device"), event.get("input")
+                if source[0] != tr.get("device") and tr.get("device") not in self.wb_aliases.get(source, ()):
                     continue
                 if tr.get("input") and event.get("input") != tr.get("input"):
                     continue
@@ -903,7 +950,10 @@ class Engine:
     def _button_state(self, device: str, cap: str, value: Any, prev: Any) -> None:
         import re
         m = re.match(r"^(di_\d{1,2})_(short|long|double)$", cap)
+        name, gesture = self.wb_buttons.get((device, cap), ("", ""))
         if m:
+            name, gesture = m.group(1), _COUNTER_SUFFIX[m.group(2)]
+        if gesture:
             # Counter path: fire only on an observed INCREMENT (never on the
             # first sight after boot — «never fire on service start»). A
             # decrease is a counter reset (module reboot / firmware upgrade,
@@ -917,12 +967,14 @@ class Engine:
             wrapped = (pn >= BUTTON_COUNTER_MAX - BUTTON_COUNTER_WRAP_SLACK
                        and vn <= BUTTON_COUNTER_WRAP_SLACK)
             if vn > pn or wrapped:
-                self._btn_counters[(device, m.group(1))] = self._now()
+                self._btn_counters[(device, name)] = self._now()
+                if not m:
+                    self._btn_emit(device, name, gesture, counter=True)
+                    return
                 self._dispatch({"kind": "button", "device": device,
-                                "input": m.group(1),
-                                "gesture": _COUNTER_SUFFIX[m.group(2)]})
+                                "input": name, "gesture": gesture})
             return
-        if not re.match(r"^di_\d{1,2}$", cap):
+        if not name and not re.match(r"^di_\d{1,2}$", cap):
             return
         # Fallback edge classifier on di_N fronts (firmware thresholds).
         key = (device, cap)
@@ -963,15 +1015,25 @@ class Engine:
                     self._schedule(BUTTON_DOUBLE_S, "btn_single",
                                    "btns:%s:%s" % key, (device, cap))
 
-    def _btn_emit(self, device: str, input_name: str, gesture: str) -> None:
-        if gesture in GESTURES and gesture != "long_release":
+    def _btn_emit(self, device: str, input_name: str, gesture: str, *, counter=False) -> None:
+        if not counter and gesture in GESTURES and gesture != "long_release":
             seen = self._btn_counters.get((device, input_name))
             if seen is not None and self._now() - seen < BUTTON_COUNTER_HOLD_S:
                 return  # bridge counters are authoritative for these gestures
         self._dispatch({"kind": "button", "device": device,
                         "input": input_name, "gesture": gesture})
-        for inst in list(self._logic.values()):
-            inst.on_button(device, input_name, gesture)
+        aliases = self.wb_aliases.get((device, input_name))
+        for sid, inst in list(self._logic.items()):
+            for target in {device, *(aliases or ())}:
+                if aliases is not None and self._logic_names.get(sid) == "switch_light":
+                    # A press counter carries no release. A position switch
+                    # already follows its typed on_off state on both edges.
+                    if counter and gesture == "long":
+                        continue
+                    if (inst.p.get("switch_type") in ("latching", "auto")
+                            and (target, "on_off") in self.wb_keys):
+                        continue
+                inst.on_button(target, input_name, gesture)
         self._persist_all_logic()
 
     # ── for_s condition tracking ───────────────────────────────────────
@@ -1063,8 +1125,12 @@ class Engine:
         if kind == "mode":
             return self.home_mode() == str(item.get("value") or "home")
         if kind == "state":
-            holds = self._cond_state_level(
-                item, state_get(self.state, item.get("device"), _item_key(item)))
+            device, cap = item.get("device"), _item_key(item)
+            value = state_get(self.state, device, cap)
+            if value is None and isinstance(device, str) and isinstance(cap, str) and (
+                    device in self.wb_ids or (device, cap) in self.wb_keys):
+                return False  # Unknown is not evidence for a negative comparison.
+            holds = self._cond_state_level(item, value)
             for_s = item.get("for_s")
             if not for_s:
                 return holds

@@ -59,6 +59,9 @@ def write_blocker():
             def reason(topic):
                 return "read_only" if readonly(topic) else ""
             reason.refresh = readonly.refresh
+            if hasattr(readonly, "wb_channel"):
+                from .wb import Guard
+                return Guard(reason, inventory, readonly.wb_channel, getattr(readonly, "wb_command_error", None))
             return reason
 
     # Rules and Alice can be updated separately. The installed LED driver

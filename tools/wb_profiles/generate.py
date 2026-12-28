@@ -24,8 +24,26 @@ UNITS = {
 }
 # Control requires positive identification of a simple output. Most holding
 # registers and many coils are commands, settings or parts of a state machine.
-RELAY = re.compile(r"wb-(?:mr(?:3|6c|6cu|6cv3|wm2|m2-mini|m2-mini-nc)|mdm3(?:-fw-2\.12)?)$")
-BRIGHTNESS = re.compile(r"wb-(?:led(?:-fw-3\.8)?|mdm3(?:-fw-2\.12)?)$")
+RELAY = re.compile(r"wb-(?:mr(?:3|6c|6cu|6cv3|wm2|m2-mini)|mdm3(?:-fw-2\.12)?)$")
+LED = ("wb-led", "wb-led-fw-3.8")
+MAO = ("wb-mao4", "wb-mao4-fw-2.9")
+MAO_CURRENT = ("wb-mao4-20ma", "wb-mao4-20ma-fw-2.9")
+
+# WB-LED on/off coil, brightness register and exact HR4000 mode set.
+# Coil 10 changes hue continuously. H21xx and H22xx have side effects.
+LED_OUTPUTS = {
+    "channel_1": (0, 2000, (0, 16, 32)),
+    "channel_2": (1, 2001, (0, 16, 32)),
+    "channel_3": (2, 2002, (0, 1, 2)),
+    "channel_4": (3, 2003, (0, 1, 2, 256)),
+    "channels_1_2": (4, 2004, (1, 17, 33)),
+    "channels_3_4": (5, 2005, (16, 17, 18)),
+    "channels_1_2_3_4": (6, 2006, (512,)),
+    "cct1": (7, 2008, (2, 18, 34)),
+    "cct2": (8, 2010, (32, 33, 34)),
+    "rgb_strip": (9, 2016, (256,)),
+    "cct1_cct2": (11, 2019, (768,)),
+}
 
 
 def sources(directory):
@@ -103,20 +121,51 @@ def parameter(row, shift):
 
 
 def writable(model, row):
-    if row["wb_readonly"] or not row["enabled"]:
+    """Admit only paired, readable outputs. All settings stay read-only."""
+    if row["wb_readonly"] or not row["enabled"] or row.get("hidden"):
         return False
-    if "write_address" in row or "bit_offset" in row or row.get("scale", 1) != 1 or row.get("offset"):
+    if any(k in row for k in ("write_address", "bit_offset", "bit_width", "round_to")) or row.get("offset"):
         return False
-    name = row["name"]
-    if row["reg_type"] == "coil" and row["type"] == "switch" and RELAY.fullmatch(model):
-        return bool(re.fullmatch(r"relay_\d+", name)) and int(name[6:]) == row["address"] + 1
-    if (row["reg_type"] == "holding" and row["format"] == "u16"
-            and row["type"] == "range" and BRIGHTNESS.fullmatch(model)):
-        dimmer = model.startswith("wb-mdm") and re.fullmatch(r"channel_\d+", name)
-        if dimmer or name.endswith("_brightness"):
-            row.setdefault("min", 0)
-            return row["min"] == 0 and row.get("max") == 100
-    return False
+    name, address = row["name"], row["address"]
+    binary = (row["reg_type"], row["type"], row["format"]) == ("coil", "switch", "bit")
+    level = (row["reg_type"], row["type"], row["format"]) == ("holding", "range", "u16")
+    scale = row.get("scale", 1)
+    if not (binary or level) or type(scale) not in (int, float):
+        return False
+
+    if model in MAO + MAO_CURRENT:
+        # Direct levels only. Raw V/mA, auto-on, scenes and ramps are distinct.
+        if row.get("condition") or address not in range(16, 20):
+            return False
+        n = address - 15
+        current = model in MAO_CURRENT
+        switch = f"channel_{n}" if current else f"channel_{n}_switch"
+        percent = f"channel_{n}_level" if current else f"channel_{n}_dimming_level"
+        if binary:
+            return scale == 1 and name == switch
+        return (name == percent and scale == (0.1 if current else 1)
+                and row.get("min", 0) == 0 and row.get("max") == 100
+                and (not current or row.get("units") == "%"))
+
+    if scale != 1:
+        return False
+    if model in LED:
+        key = name.removesuffix("_brightness")
+        if key not in LED_OUTPUTS or (key == "cct1_cct2" and model == "wb-led"):
+            return False
+        coil, holding, modes = LED_OUTPUTS[key]
+        condition = "(" + "||".join(f"dimmer_mode=={mode}" for mode in modes) + ")"
+        if row.get("condition") != condition:
+            return False
+        if binary:
+            return name == key and address == coil
+        return (name == key + "_brightness" and address == holding
+                and row.get("min") == 0 and row.get("max") == 100)
+    if binary and RELAY.fullmatch(model):
+        return address in range(6) and name == f"relay_{address + 1}"
+    return (level and model in ("wb-mdm3", "wb-mdm3-fw-2.12")
+            and address in range(3) and name == f"channel_{address + 1}"
+            and row.get("min", 0) == 0 and row.get("max") == 100)
 
 
 def channel(model, row, shift, source_number):
@@ -136,6 +185,8 @@ def channel(model, row, shift, source_number):
         and not record.get("hidden")
     )
     record["readonly"] = not writable(model, record)
+    if not record["readonly"] and record["reg_type"] == "holding":
+        record.setdefault("min", 0)
     return record
 
 

@@ -84,6 +84,27 @@ def reading(ch, raw):
         return format(value.normalize(), "f") if value else "0"
 
 
+def output_word(ch, payload):
+    """Encode a WB output without binary floating point or a rounding policy."""
+    if not ch.writable or not isinstance(payload, str):
+        raise ValueError("unavailable WB output or invalid payload")
+    if ch.reg_type == "coil":
+        if ch.wb_type != "switch" or payload not in ("0", "1"):
+            raise ValueError("invalid binary value")
+        return int(payload)
+    if (ch.reg_type != "holding" or ch.fmt != "u16" or ch.words != 1
+            or ch.wb_type != "range" or ch.offset != 0 or ch.scale not in (1, 0.1)
+            or ch.wb.get("min") != 0 or ch.wb.get("max") != 100
+            or not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9])?", payload)):
+        raise ValueError("invalid WB level")
+    # At most four decimal digits, exact for both permitted resolutions.
+    value = Decimal(payload)
+    word = value / Decimal(str(ch.scale))
+    if value > 100 or word != word.to_integral_value() or reading(ch, int(word)) is None:
+        raise ValueError("WB level outside channel range or resolution")
+    return int(word)
+
+
 @lru_cache(maxsize=512)
 def _expression(source):
     # Parse only names, positive integers, comparisons, isDefined and boolean
@@ -196,6 +217,22 @@ def _mode_values(parameters, names, fw, read, overrides):
     return values
 
 
+def configured_serial(cfg):
+    serial = cfg.get("wb_serial")
+    if serial is not None and (type(serial) is not int or not 0 < serial < 0xffffffff):
+        raise ValueError("invalid WB serial")
+    return serial
+
+
+def check_serial(words, expected):
+    hi, lo = words
+    if any(type(w) is not int or not 0 <= w <= 65535 for w in (hi, lo)):
+        raise ValueError("invalid WB serial words")
+    serial = hi << 16 | lo
+    if serial in (0, 0xffffffff) or (expected is not None and expected != serial):
+        raise ValueError("WB serial mismatch")
+
+
 class Profile:
     """Resolve one controller's actual identity and mode before choosing its read plan."""
 
@@ -203,9 +240,7 @@ class Profile:
         self.key = key
         self.hw = doc.get("wb", {}).get("hw") or []
         self.parameters = doc["device"].get("parameters", [])
-        self.serial = cfg.get("wb_serial")
-        if self.serial is not None and (type(self.serial) is not int or not 0 < self.serial < 0xffffffff):
-            raise ValueError("invalid WB serial")
+        self.serial = configured_serial(cfg)
         self.overrides = cfg.get("wb_virtual", {})
         if not isinstance(self.overrides, dict):
             raise ValueError("invalid WB virtual parameters")
@@ -213,6 +248,19 @@ class Profile:
         self.last = 0
         self.next_refresh = 0
         self.active = None
+        self._output_modes = {}
+        self._observed_revision = None
+
+    def _mode_guard(self, ch):
+        # A commissioned MAO output must have a standard working range.
+        # Manual, unbound entries keep their previous read-only semantics.
+        if not ch.writable:
+            return None
+        if self.key in ("wb-mao4", "wb-mao4-fw-2.9"):
+            return "outputs_mode"
+        if self.key in ("wb-mao4-20ma", "wb-mao4-20ma-fw-2.9"):
+            return f"output_{ch.address - 15}_mode"
+        return None
 
     def pace(self):
         if self.interval:
@@ -221,7 +269,7 @@ class Profile:
                 time.sleep(delay)
             self.last = time.monotonic()
 
-    def resolve(self, poller, channels, *, writing=False):
+    def resolve(self, poller, channels, *, writing=False, serial_words=None):
         def read(kind, start, count):
             # Identity and selector reads must not independently restore
             # availability, especially if another unit has taken this address.
@@ -234,6 +282,7 @@ class Profile:
         fw = ()
         if self.hw or any(ch.wb.get("fw") for ch in channels):
             fw = version(text_value(read("holding", 250, 16)))
+        model = None
         if self.hw:
             model = text_value(read("holding", 200, 20))
             if not any(item["signature"] == model and fw >= version(item.get("fw")) for item in self.hw):
@@ -241,13 +290,25 @@ class Profile:
             if writing and select_profile(model, fw, index()) != self.key:
                 raise ValueError("WB profile not unique for this firmware")
         if self.serial is not None or writing:
-            hi, lo = read("input", 270, 2)
-            serial = hi << 16 | lo
-            if serial in (0, 0xffffffff) or (self.serial is not None and self.serial != serial):
-                raise ValueError("WB serial mismatch")
-            if writing and (not self.hw or not fw or self.serial is None):
+            if writing or serial_words is None:
+                serial_words = read("input", 270, 2)
+            check_serial(serial_words, self.serial)
+            if writing and (not self.hw or not any(fw) or self.serial is None):
                 raise ValueError("WB write requires a scanned identity")
+            if writing and (model, fw) != self._observed_revision:
+                raise ValueError("WB model or firmware changed since the last poll")
         names = parameter_names(channels)
+        guards = {ch: key for ch in channels if (key := self._mode_guard(ch))}
+        names.update(guards.values())
         values = _mode_values(self.parameters, names, fw, read, self.overrides)
+        # A changed mode may still expose the same control name. Require a
+        # new poll in that mode before accepting an action from a stale card.
+        if writing:
+            if any(values.get(key) != self._output_modes.get(key) for key in names):
+                raise ValueError("changed WB output mode")
+        else:
+            self._output_modes = values
+            self._observed_revision = (model, fw)
         return tuple(ch for ch in channels if fw >= version(ch.wb.get("fw"))
+                     and (ch not in guards or values.get(guards[ch]) in (0, 1))
                      and condition(ch.wb.get("condition"), values))
