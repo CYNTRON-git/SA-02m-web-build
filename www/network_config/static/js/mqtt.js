@@ -4501,7 +4501,7 @@ function confirmAddDevice() {
 async function saveAndApply() {
   if (_mqttBridgePending || _svcCtlPending['mqtt-bridge'] || _configRead ||
       _configReadFailed || (_mqttTabSeq && !_mqttConfigLoaded)) return false;
-  const deadline = Date.now() + 90000;
+  const deadline = Date.now() + 180000;
   let saved = false;
   _mqttBridgePending = { action: 'apply' };
   _svcCtlPending['mqtt-bridge'] = 'apply';

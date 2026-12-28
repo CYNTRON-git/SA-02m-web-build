@@ -236,7 +236,11 @@ export function createWbWidgets(onChange, staleSeconds = 30) {
   async function json(path, options = {}) {
     const controller = new AbortController();
     requests.add(controller);
-    const timeout = setTimeout(() => controller.abort(), options.method === "POST" ? 7000 : 4500);
+    // Configuration and Home requests enter Python and may wait behind
+    // other CGI work. Keep a bounded read without cutting off a valid save.
+    const limit = path.startsWith("sa02m_alice_api.cgi") ? 25000 :
+      path.startsWith("mqtt_live.cgi") ? 8500 : 16000;
+    const timeout = setTimeout(() => controller.abort(), limit);
     try {
       const res = await fetch("cgi-bin/" + path, {cache: "no-store", credentials: "same-origin",
         ...options, signal: controller.signal});

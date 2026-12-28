@@ -34,7 +34,7 @@ function shRefresh() {
 // hang left the dialog with no row and no error. One request in flight at a
 // time: a poll landing while the modal opens must not fan out into a second
 // CGI fork on the shared ARM target.
-const SH_TOPICS_TIMEOUT_MS = 8000;
+const SH_TOPICS_TIMEOUT_MS = 24000;
 let _shTopicsInflight = null;
 function shTopics() {
   if (_shTopicsInflight) return _shTopicsInflight;

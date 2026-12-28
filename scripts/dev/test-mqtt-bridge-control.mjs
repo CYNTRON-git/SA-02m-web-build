@@ -227,17 +227,17 @@ for(const phase of ['save','stop','start'])await test(`Save/Apply ${phase} failu
 });
 for(const phase of ['save','stop','start','readback'])await test(`Save/Apply hung ${phase} is bounded and never sends the next mutation`,async()=>{
   const t=applyFlow({hangAt:phase});let done=false;
-  t.c.window.mqttSaveAndApply().then(()=>done=true);await t.advance(90000);
+  t.c.window.mqttSaveAndApply().then(()=>done=true);await t.advance(180000);
   assert.equal(done,true);assert.equal(t.toasts.length,0);assert.match(t.hint.textContent,/время ожидания/);
   assert.equal(t.posts().length,phase==='save'?1:phase==='stop'?2:3);
 });
 for(const phase of ['stop','start'])await test(`Save/Apply foreign ${phase} terminal cannot advance the composition`,async()=>{
-  const t=applyFlow({foreignAt:phase});void t.c.window.mqttSaveAndApply();await t.advance(90000);
+  const t=applyFlow({foreignAt:phase});void t.c.window.mqttSaveAndApply();await t.advance(180000);
   assert.equal(t.posts().length,phase==='stop'?2:3);assert.equal(t.toasts.length,0);assert.match(t.hint.textContent,/время ожидания/);
 });
 await test('Save/Apply needs final active readback within the one overall deadline',async()=>{
   const t=applyFlow({failureAt:'readback'});let done=false;
-  t.c.window.mqttSaveAndApply().then(()=>done=true);await t.advance(89999);
+  t.c.window.mqttSaveAndApply().then(()=>done=true);await t.advance(179999);
   assert.equal(done,false);assert.equal(t.toasts.length,0);await t.advance(1);
   assert.equal(done,true);assert.equal(t.posts().length,3);assert.match(t.hint.textContent,/время ожидания/);
 });
