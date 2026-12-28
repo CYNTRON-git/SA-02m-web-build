@@ -336,6 +336,28 @@ def device_bus(cfg: dict) -> BusSpec:
                    str(port).replace("/dev/", ""), port=port, baudrate=baud)
 
 
+def dali_conflict(devices, index):
+    """A second route to a gateway must not activate a second queue writer."""
+    from bridge_wb_dali import configured
+    dev = devices[index]
+    if not configured(dev):
+        return True
+    for i, row in enumerate(devices):
+        if i == index or not isinstance(row, dict):
+            continue
+        try:
+            if (str(row.get("id", "")).strip() == dev["id"]
+                    or int(row.get("wb_serial") or 0) == dev["wb_serial"]
+                    or (row.get("transport") in (None, "rtu")
+                        and str(row.get("port", RTU_DEFAULT_PORT)).strip() in
+                            ("COM1", "/dev/COM1", "/dev/ttyS0", "RS-485-0")
+                        and int(row.get("address", 1)) == dev["address"])):
+                return True
+        except (ValueError, OverflowError, TypeError):
+            return True
+    return False
+
+
 def validate_devices(devices) -> list:
     """[{"index", "id", "reason"}] for every entry the bridge would refuse.
 
@@ -350,6 +372,10 @@ def validate_devices(devices) -> list:
     refused: set = set()
     for index, cfg in enumerate(devices or []):
         if not isinstance(cfg, dict):
+            continue
+        if cfg.get("wb_dali_gears") is True and dali_conflict(devices, index):
+            out.append({"index": index, "id": cfg.get("id"), "reason": "dali_conflict"})
+            refused.add(index)
             continue
         if str(cfg.get("type", "")).lower() == "spodes":
             try:

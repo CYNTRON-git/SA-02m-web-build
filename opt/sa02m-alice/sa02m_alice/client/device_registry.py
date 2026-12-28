@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from ..common import constants as C
 from ..common.config_store import load_devices
-from ..config import ahu_status, device_types, inventory, models, scene_devices, topics, wb_inventory
+from ..config import ahu_status, device_types, inventory, models, scene_devices, topics, wb_dali, wb_inventory
 from . import converters, capability_values
 
 log = logging.getLogger("sa02m_alice.registry")
@@ -254,11 +254,35 @@ class DeviceRegistry:
         self._mqtt_live.pop(topic, None)
         self._control_error.pop(topic, None)
 
-    def _wb_read_blocked(self, topic):
+    def dali_evidence(self, topic):
+        """Return a fresh bridge observation for this exact registered receiver."""
+        with self._lock:
+            cap = self._wb_receivers.get(topic)
+            if cap and "gear" in cap["wb_binding"]:
+                channel = self._led_readonly.wb_channel(topic)
+                if not wb_inventory.command_error(cap, channel):
+                    return channel
+            return None
+
+    def _wb_read_blocked(self, topic, incoming=None):
         if topic in self._blocked_wb_topics:
             return True
         cap = self._wb_receivers.get(topic)
         if cap is None:
+            return wb_dali.reserved(topic)
+        if "gear" in cap["wb_binding"]:
+            # The bridge commits the pair before publishing either reading.
+            # Rehydrate on a late subscription without synthesizing an event.
+            channel = self.dali_evidence(topic)
+            if not channel:
+                self._forget_wb_reading(topic)
+                return True
+            if incoming is not None:
+                return incoming != channel["value"]
+            if self._mqtt_cache.get(topic) != channel["value"]:
+                self._mqtt_cache[topic] = channel["value"]
+                self._mqtt_live.pop(topic, None)
+                self._mqtt_ts.pop(topic, None)
             return False
         # Catch a replacement between a YAML change and the next watcher
         # tick. The normal message path does not parse a register map.
@@ -293,7 +317,7 @@ class DeviceRegistry:
             # a mismatched receiver in memory. Do not turn it into a sensor
             # for the new hardware now publishing under the same MQTT ID.
             stamped = [cap for cap in self._items(dev, "capabilities") if "wb_binding" in cap]
-            if any(cap.get("writable") is False for cap in stamped):
+            if wb_dali.device_error(dev) or any(cap.get("writable") is False for cap in stamped):
                 self._blocked_wb_devices.add(did)
                 self._blocked_wb_topics.update(str(cap.get("mqtt") or "") for cap in stamped)
                 continue
@@ -465,7 +489,7 @@ class DeviceRegistry:
             if ctrl is not None:
                 self._control_error[ctrl] = payload.strip()
                 return False
-            if self._wb_read_blocked(topic):
+            if self._wb_read_blocked(topic, payload):
                 return False
             self._mqtt_cache[topic] = payload
             self._mqtt_ts[topic] = self._clock()
@@ -929,6 +953,18 @@ class DeviceRegistry:
                         )
                         continue
                     current = self._mqtt_cache.get(topic)
+                    if wb_dali.reserved(topic) and ctype == "devices.capabilities.range":
+                        relative = requested.get("relative", False)
+                        level = requested.get("value")
+                        if relative is True and type(level) in (float, int):
+                            self._wb_read_blocked(topic)
+                            current = self._mqtt_cache.get(topic)
+                            level = abs(level)
+                        if (type(relative) is not bool or not wb_dali.valid_level(level)
+                                or (relative and current is None)):
+                            cap_results.append(dict(type=ctype, state=requested, status=C.STATUS_ERROR,
+                                                    error_code=C.ERR_INVALID_VALUE))
+                            continue
                     payload, err = converters.capability_yandex_to_mqtt(
                         ctype,
                         cap.get("state") or {},

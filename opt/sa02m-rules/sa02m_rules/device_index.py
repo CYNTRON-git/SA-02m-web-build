@@ -147,6 +147,11 @@ def load_index(path: Optional[str] = None, *, write_blocker=None) -> DeviceIndex
         if not did:
             continue
         ix.devices.add(did)
+        invalid_device = getattr(ix.write_blocker, "invalid_device", None)
+        if invalid_device and invalid_device(d):
+            # Keep the ID reserved even for a broken pair. Do not fall back
+            # to the raw MQTT path or mirror the other lamp as its state.
+            continue
         caps = [c for c in d.get("capabilities") or [] if isinstance(c, dict)
                 and str(c.get("mqtt") or "").rstrip("/")]
         count: Dict[str, int] = {}

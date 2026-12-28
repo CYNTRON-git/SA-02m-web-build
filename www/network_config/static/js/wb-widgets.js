@@ -1,7 +1,10 @@
 /* The Devices tab owns the grid and the timer. WB readings come from the
    authenticated bridge cache, independently of the history daemon. */
 const relay = /^relay_[1-6]$/;
-const output = (dev, ch) => window.sa02mWbOutputs?.spec(dev.template, ch);
+const lamps = window.sa02mDaliLamps;
+const hasLamps = dev => dev.template === 'wb-dali' && dev.wb_dali_gears === true;
+const catalogKey = dev => encodeURIComponent(dev.template) + (hasLamps(dev) ? "&gears=1" : "");
+const output = (dev, ch) => hasLamps(dev) ? lamps?.spec(dev, ch) : window.sa02mWbOutputs?.spec(dev.template, ch);
 const valid = (spec, value) => window.sa02mWbOutputs?.valid(spec, value);
 const isDali = (name) => /^wb-dali(?:3)?(?:-diag)?$/.test(name);
 function outputLabel(name) {
@@ -41,11 +44,13 @@ function endpoint(dev) {
 function roster(devices) {
   const seen = new Set(), ambiguous = new Set(), rows = new Map();
   for (const dev of devices) {
-    if (!dev || dev.id == null) continue;
-    const id = String(dev.id);
-    const keys = ["id/" + id];
-    if (endpoint(dev) && dev.address != null)
-      keys.push("bus/" + endpoint(dev) + "/" + Number(dev.address));
+    if (!dev) continue;
+    const id = String(dev.id ?? "");
+    const keys = id ? ["id/" + id.trim()] : [];
+    // An implicit RTU port still occupies COM1, even on an unnamed row.
+    const bus = endpoint(dev) || "COM1";
+    const address = dev.address ?? dev.addr;
+    if (address != null) keys.push("bus/" + bus + "/" + Number(address));
     if (dev.wb_serial != null) keys.push("sn/" + Number(dev.wb_serial));
     for (const key of keys) {
       if (seen.has(key)) ambiguous.add(key);
@@ -87,8 +92,49 @@ function measure(row, staleSeconds) {
     age_s: age >= -1 ? Math.max(0, age) : NaN};
 }
 
+function observed(row, gear) {
+  if (!gear) return row.live?.observed_at;
+  const time = reading(row.live, gear + '_observed_at');
+  return /^\d+(?:\.\d+)?$/.test(time) ? Number(time) : NaN;
+}
+
+const percentOf = code => Math.round(code * 1000 / 254) / 10;
+
+function clearLampErrors(live, gear) {
+  return !!live.errors && typeof live.errors === 'object' && !Array.isArray(live.errors) &&
+    ['serial', gear + '_power', gear + '_level', gear + '_code', gear + '_observed_at']
+      .every(key => !own(live.errors, key) || live.errors[key] === '');
+}
+
+function lampStatus(row, gear, staleSeconds) {
+  const {dev, live, channels} = row;
+  const state = measure(row, staleSeconds);
+  const badIdentity = state.badIdentity || dev.id !== row.id || dev.wb_serial !== 486846 || dev.address !== 146 ||
+    dev.port !== '/dev/COM1' || dev.host != null || (own(dev, 'transport') && dev.transport !== 'rtu') ||
+    dev.baudrate !== 9600 || dev.stopbits !== 2 || (dev.parity ?? 'N') !== 'N' ||
+    (dev.databits ?? 8) !== 8 || (own(dev, 'enabled') && dev.enabled !== true) ||
+    live?.poll_location?.addr !== dev.address || live?.poll_location?.com !== 'COM1';
+  const age = live ? Math.max(boardNow(live), live.ts || 0) - observed(row, gear) : NaN;
+  const power = gear + '_power', level = gear + '_level';
+  const bit = reading(live, power), percent = reading(live, level);
+  const code = reading(live, gear + '_code');
+  const ok = state.ok && !badIdentity && age >= -1 && age <= staleSeconds &&
+    clearLampErrors(live, gear) &&
+    ['serial', power, level, gear + '_code', gear + '_observed_at'].every(key =>
+      typeof live.controls[key] === 'string' && live.controls[key] === reading(live, key)) &&
+    /^(0|[1-9]\d{0,2})$/.test(code) && Number(code) <= 254 && percent === String(percentOf(Number(code))) &&
+    valid(output(dev, channels.get(power)), bit) && valid(output(dev, channels.get(level)), percent) &&
+    (bit === '1') === (Number(percent) > 0);
+  return {...state, ok: !!ok, badIdentity, write: !!ok && state.write,
+    age_s: age >= -1 ? Math.max(state.age_s, age) : NaN};
+}
+
 function canSet(row, control, staleSeconds) {
   const ch = row.channels.get(control);
+  if (hasLamps(row.dev)) {
+    const spec = output(row.dev, ch);
+    return !!spec && lampStatus(row, spec.gear, staleSeconds).write;
+  }
   const value = reading(row.live, control);
   if (!measure(row, staleSeconds).write || ch?.web_write !== true || ch.readonly !== false ||
       !valid(output(row.dev, ch), value)) return false;
@@ -164,7 +210,7 @@ function paintTelemetry(body, row) {
   const primary = [], extra = [];
   for (const ch of channels.values()) {
     const name = ch.name;
-    if (used.has(name) || output(dev, ch)) continue;
+    if (used.has(name) || output(dev, ch) || (dali && name.startsWith('dali_'))) continue;
     if (!own(live?.controls, name) && !live?.errors?.[name]) continue;
     (/^(input|front_panel_button)_\d+$/.test(name) ? primary : extra).push(ch);
   }
@@ -214,10 +260,11 @@ export function createWbWidgets(onChange, staleSeconds = 30) {
     return roster(data.devices);
   }
 
-  function template(name) {
-    if (!catalogs.has(name)) {
-      const request = json("mqtt_templates.cgi?name=" + encodeURIComponent(name)).then(data => {
-        const matches = data.templates?.filter(item => item?.name === name);
+  function template(dev) {
+    const key = catalogKey(dev);
+    if (!catalogs.has(key)) {
+      const request = json("mqtt_templates.cgi?name=" + key).then(data => {
+        const matches = data.templates?.filter(item => item?.name === dev.template);
         if (data.ok !== true || matches?.length !== 1 || !Array.isArray(matches[0].channels))
           throw new Error("catalog");
         const catalog = matches[0];
@@ -225,20 +272,46 @@ export function createWbWidgets(onChange, staleSeconds = 30) {
         if (channels.size !== catalog.channels.length) throw new Error("ambiguous");
         return {catalog, channels};
       }).catch(() => {
-        if (catalogs.get(name) === request) catalogs.delete(name);
+        if (catalogs.get(key) === request) catalogs.delete(key);
         return {catalog: null, channels: new Map()};
       });
-      catalogs.set(name, request);
+      catalogs.set(key, request);
     }
-    return catalogs.get(name);
+    return catalogs.get(key);
   }
 
   function publish() {
-    onChange(Array.from(rows.values(), row => {
+    const devices = [];
+    for (const row of rows.values()) {
       const {id, dev} = row;
-      return {kind: "wb", id, label: dev.name || model(dev),
-        layoutKey: row.binding, row, ...measure(row, staleSeconds)};
-    }));
+      devices.push({kind: "wb", id, label: dev.name || model(dev),
+        layoutKey: row.binding, row, ...measure(row, staleSeconds)});
+      if (!hasLamps(dev) || !lamps) continue;
+      for (const [gear, address] of Object.entries(lamps.gears)) {
+        const link = row.home?.get(gear);
+        const label = link?.name || uiT("Светильник") + " " + address;
+        // A colon cannot be part of a WB device id. Commands always use row.id.
+        devices.push({kind: "wb", id: id + ":" + gear, label, gear, link,
+          layoutKey: row.binding, row, ...lampStatus(row, gear, staleSeconds)});
+      }
+    }
+    onChange(devices);
+  }
+
+  // Read the Home roster once per configuration, never once per tile or poll.
+  async function readHome(row) {
+    const revision = row.homeRevision = (row.homeRevision || 0) + 1;
+    try {
+      const data = await json("sa02m_alice_api.cgi");
+      if (data.ok !== true || !Array.isArray(data.devices?.devices)) throw new Error("home");
+      if (revision !== row.homeRevision || rows.get(row.id) !== row) return;
+      row.home = new Map(Object.keys(lamps.gears).map(gear =>
+        [gear, lamps.link(data.devices.devices, row.id, gear)]));
+    } catch (e) {
+      if (revision !== row.homeRevision || rows.get(row.id) !== row) return;
+      row.home = null;
+    }
+    publish();
   }
 
   function stop() {
@@ -249,6 +322,8 @@ export function createWbWidgets(onChange, staleSeconds = 30) {
     for (const request of requests) request.abort();
     for (const row of rows.values()) {
       row.failed = true;
+      row.homeRevision = (row.homeRevision || 0) + 1;
+      row.home = row.adding = null;
       if (row.pending) {
         row.feedback = "unknown";
         row.feedbackAt = Date.now();
@@ -267,16 +342,25 @@ export function createWbWidgets(onChange, staleSeconds = 30) {
   }
 
   function reconcile(row, live) {
-    const {control, target, baseline} = row.awaiting;
+    const {control, target, baseline, deadline} = row.awaiting;
+    const expired = row.gear && performance.now() >= deadline;
+    // mqtt_live.cgi falls back to retained MQTT while the DALI worker holds
+    // COM1. It lacks the observation location and cannot prove success. Keep
+    // waiting only if it reports no conflicting identity or lamp error.
+    if (row.gear && !expired && live.source === "mqtt" && live.ok === true && live.online !== false &&
+        (!own(live.controls, "serial") || live.controls.serial === String(row.dev.wb_serial)) &&
+        (!own(live, "poll_location") || (live.poll_location?.com === "COM1" &&
+          live.poll_location.addr === row.dev.address)) && clearLampErrors(live, row.gear)) return;
+    if (row.gear && row.reconfiguring) return;
     const sampleRow = {...row, live, reconfiguring: false};
-    if (!canSet(sampleRow, control, staleSeconds)) {
+    if (expired || !canSet(sampleRow, control, staleSeconds)) {
       row.live = live;
       row.feedback = "unknown";
-    } else if (live.observed_at > baseline && Number(reading(live, control)) === target) {
+    } else if (observed(sampleRow, row.gear) > baseline && Number(reading(live, control)) === target) {
       row.live = live;
       row.feedback = "confirmed";
     } else {
-      if (live.observed_at > baseline) row.live = live;
+      if (observed(sampleRow, row.gear) > baseline) row.live = live;
       return;
     }
     row.pending = row.awaiting = null;
@@ -306,7 +390,10 @@ export function createWbWidgets(onChange, staleSeconds = 30) {
           else Object.assign(row, {failed: true, channels: new Map()});
         }
         rows = next;
-        const names = new Set(Array.from(rows.values(), row => row.dev.template));
+        for (const row of rows.values()) {
+          if (lamps && hasLamps(row.dev) && !row.conflict && !row.adding) void readHome(row);
+        }
+        const names = new Set(Array.from(rows.values(), row => catalogKey(row.dev)));
         for (const name of catalogs.keys()) if (!names.has(name)) catalogs.delete(name);
         configAt = Date.now();
         publish();
@@ -315,10 +402,10 @@ export function createWbWidgets(onChange, staleSeconds = 30) {
       async function worker() {
         for (const row of queue) {
           if (gen !== cycle) return;
-          if (row.conflict || row.pending && !(forceConfig && row.awaiting)) continue;
+          if (row.conflict || row.adding || row.pending && !(forceConfig && row.awaiting)) continue;
           const revision = row.revision;
           const awaiting = row.awaiting;
-          const profile = await template(row.dev.template);
+          const profile = await template(row.dev);
           if (gen !== cycle) return;
           const live = await sample(row).catch(() => null);
           if (gen !== cycle || revision !== row.revision || awaiting !== row.awaiting) continue;
@@ -343,7 +430,7 @@ export function createWbWidgets(onChange, staleSeconds = 30) {
 
   async function send(event, row, control, target) {
     if (event.isTrusted !== true || !event.currentTarget.isConnected || event.currentTarget.disabled ||
-        row.pending || rows.get(row.id) !== row) return;
+        row.pending || row.adding || rows.get(row.id) !== row) return;
     // Another device can delay the grid repaint. A slider also keeps its
     // draft during a drag. Never reinterpret either gesture on a newer value.
     const previous = displayed.get(event.currentTarget);
@@ -359,6 +446,7 @@ export function createWbWidgets(onChange, staleSeconds = 30) {
     const current = () => gen === generation && rows.get(row.id) === row &&
       revision === row.revision && row.pending === control;
     row.pending = control;
+    row.gear = spec.gear;
     row.feedback = "checking";
     publish();
     let posted = false;
@@ -386,16 +474,34 @@ export function createWbWidgets(onChange, staleSeconds = 30) {
       if (reply.ok !== true || reply.device != null && String(reply.device) !== row.id ||
           reply.control != null && reply.control !== control || reply.value != null && Number(reply.value) !== target)
         throw new Error("write");
-      const baseline = Math.max(before.observed_at, Number(before.ts) || 0, boardNow(before));
-      row.awaiting = {control, target, baseline};
+      const baseline = Math.max(observed(row, spec.gear), Number(before.ts) || 0, boardNow(before));
+      // DALI levels are reported as a percentage of the nearest nonzero
+      // arc-power code. Integer tenths avoid floating-point ties at x.5.
+      const code = target ? Math.max(1, Math.round(Math.round(target * 10) * 254 / 1000)) : 0;
+      const expected = spec.gear && spec.type === 'range' ? percentOf(code) : target;
+      const deadline = performance.now() + 40000;
+      row.awaiting = {control, target: expected, baseline, deadline};
       row.feedback = "pending";
       publish();
       // A broker receipt or a new cache-file timestamp is not a bus observation.
-      for (let attempt = 0; attempt < 4 && current(); attempt++) {
+      // A serialized DALI write may wait behind an active bus poll and fade.
+      // Extend the observation window, never resubmit the command.
+      for (let attempt = 0; attempt < (spec.gear ? 27 : 4) && current(); attempt++) {
         await new Promise(resolve => setTimeout(resolve, 1500));
         if (!current()) return;
+        if (spec.gear && performance.now() >= deadline) break;
         const live = await sample(row);
         if (!current()) return;
+        if (spec.gear && live.source === "cache" && observed({...row, live}, spec.gear) > baseline &&
+            Number(reading(live, control)) === expected) {
+          const entryNow = (await config()).get(row.id);
+          if (!current()) return;
+          if (!entryNow || binding(entryNow) !== row.binding) {
+            row.failed = true;
+            void refresh(true);
+            break;
+          }
+        }
         reconcile(row, live);
         publish();
         if (!current()) return;
@@ -442,9 +548,147 @@ export function createWbWidgets(onChange, staleSeconds = 30) {
     });
   }
 
-  function buildCard(el) {
+  async function addLamp(event, row, gear, title) {
+    const button = event.currentTarget;
+    const label = title.textContent.trim();
+    const available = () => rows.get(row.id) === row && button.isConnected &&
+      lampStatus(row, gear, staleSeconds).write && !row.pending;
+    if (!event.isTrusted || button.disabled || row.adding || !available() ||
+        !window.confirm(uiT("Добавить в Дом") + " «" + label + "»?")) return;
+    const gen = generation;
+    const revision = row.revision = (row.revision || 0) + 1;
+    const current = () => gen === generation && rows.get(row.id) === row && row.revision === revision;
+    row.adding = gear;
+    row.addError = null;
+    publish();
+    let posted = false;
+    try {
+      const [configNow, live, device] = await Promise.all([
+        config(), sample(row), lamps.draft(row.id, gear, label), readHome(row),
+      ]);
+      if (!current()) return;
+      const entry = configNow.get(row.id);
+      if (!entry || binding(entry) !== row.binding) {
+        row.failed = true;
+        void refresh(true);
+        return;
+      }
+      row.live = live;
+      const link = row.home?.get(gear);
+      if (!link || !available()) throw new Error("binding");
+      if (link.conflict || link.id) return;
+      const init = {method: "POST", headers: withCsrfHeaders({"Content-Type": "application/json"}),
+        body: JSON.stringify({action: "upsert_device", device})};
+      if (!init.headers["X-SA02M-CSRF"]) throw new Error("csrf");
+      posted = true;
+      const reply = await json("sa02m_alice_api.cgi", init);
+      if (!current()) return;
+      await readHome(row);
+      const bound = row.home?.get(gear);
+      if (reply.ok !== true || !bound?.id || (reply.device && reply.device.id !== bound.id))
+        throw new Error("unconfirmed");
+    } catch (error) {
+      if (current()) {
+        row.addError = {gear, message: posted && error.message !== "rejected"
+          ? uiT("Неизвестный результат") : uiT("Не удалось сохранить")};
+        if (posted) await readHome(row);
+      }
+    } finally {
+      if (current()) {
+        row.adding = null;
+        publish();
+      }
+    }
+  }
+
+  function buildLamp(el, body, {gear, row}) {
+    el.dataset.gear = gear;
+    el.classList.add("wb-lamp");
+    const icon = el.querySelector(".w-ico svg");
+    const outline = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    outline.setAttribute("d", "M9 16c0-3-4-4-4-8a7 7 0 0 1 14 0c0 4-4 5-4 8ZM9 19h6M11 22h2");
+    icon?.replaceChildren(outline);
+    const title = el.querySelector(".dev-card-title");
+    const line = element(body, "div", "wb-lamp-line");
+    const power = element(line, "button", "wb-relay");
+    power.type = "button";
+    power.dataset.control = gear + "_power";
+    wireRelay(power, row, power.dataset.control);
+    const add = element(line, "button", "btn wb-dali-add");
+    add.type = "button";
+    add.addEventListener("click", e => addLamp(e, row, gear, title));
+    const group = element(body, "label", "wb-level");
+    element(group, "span", "");
+    const input = element(group, "input", "");
+    input.type = "range";
+    input.dataset.control = gear + "_level";
+    input.min = "0";
+    input.max = "100";
+    input.step = "0.1";
+    const result = element(group, "output", "");
+    input.addEventListener("input", () => { result.textContent = input.value + "%"; });
+    input.addEventListener("change", e => send(e, row, input.dataset.control, Number(input.value)));
+    element(body, "div", "wb-feedback").setAttribute("role", "status");
+    element(body, "div", "wb-dali-scenes");
+  }
+
+  function updateLamp(card, body, {gear, row, link}) {
+    const title = card.querySelector(".dev-card-title").textContent;
+    const status = lampStatus(row, gear, staleSeconds);
+    const address = lamps.gears[gear];
+    body.querySelector(".wb-meta").textContent = model(row.dev) + " · " + address +
+      (gear === "dali_da3_u" ? " · " + uiT("Без адреса") : "");
+    const blocked = !status.write || !!row.pending || !!row.adding;
+    const power = body.querySelector(".wb-relay");
+    const value = status.ok ? reading(row.live, power.dataset.control) : null;
+    displayed.set(power, value);
+    power.disabled = blocked;
+    power.setAttribute("aria-pressed", value === null ? "mixed" : String(value === "1"));
+    power.textContent = value === null ? "—" : value === "1" ? uiT("Вкл") : uiT("Выкл");
+    power.setAttribute("aria-label", title + " · " + uiT("Питание"));
+    const input = body.querySelector(".wb-level input");
+    input.disabled = blocked;
+    input.previousElementSibling.textContent = uiT("Яркость");
+    input.setAttribute("aria-label", title + " · " + uiT("Яркость"));
+    if (blocked || !input.matches(":active")) {
+      const percent = status.ok ? reading(row.live, input.dataset.control) : null;
+      displayed.set(input, percent);
+      input.value = percent || "0";
+      input.nextElementSibling.textContent = percent === null ? "—" : percent + "%";
+    }
+    const add = body.querySelector(".wb-dali-add");
+    add.disabled = blocked || !link || !!link.conflict || !!link.id;
+    add.textContent = row.adding === gear ? uiT("Сохранение") : link?.id ? uiT("В Доме")
+      : link?.conflict ? uiT("Каналы заняты") : uiT("В Дом");
+    const feedback = body.querySelector(".wb-feedback");
+    showFeedback(feedback, row, status, row.gear === gear);
+    if (!link?.id && !row.adding && !row.pending && status.ok &&
+        (row.addError?.gear === gear || row.home === null)) {
+      feedback.dataset.state = "error";
+      feedback.textContent = row.addError?.gear === gear ? row.addError.message : uiT("Ошибка запроса API Алисы");
+    }
+    const host = body.querySelector(".wb-dali-scenes");
+    if (card.dataset.homeId !== link?.id) host.replaceChildren();
+    if (!link?.id) {
+      delete card.dataset.homeId;
+      return;
+    }
+    card.dataset.homeId = link.id;
+    const isReady = () => card.isConnected && rows.get(row.id) === row &&
+      row.home?.get(gear)?.id === link.id && !row.adding && !row.pending &&
+      lampStatus(row, gear, staleSeconds).write;
+    try {
+      window.mountWbDaliScenes?.(host, {deviceId: row.id, gear, homeId: link.id,
+        label: link.name || title, online: isReady(), isReady});
+    } catch (e) {
+      host.textContent = uiT("Ошибка обновления");
+    }
+  }
+
+  function buildCard(el, d) {
     const body = el.querySelector(".dev-body");
     element(body, "div", "wb-meta");
+    if (d.gear) return buildLamp(el, body, d);
     element(body, "div", "wb-relays");
     element(body, "div", "wb-levels");
     element(body, "div", "wb-telemetry");
@@ -456,6 +700,7 @@ export function createWbWidgets(onChange, staleSeconds = 30) {
     const row = d.row;
     const {dev, channels} = row;
     const body = card.querySelector(".dev-body");
+    if (d.gear) return updateLamp(card, body, d);
     const status = measure(row, staleSeconds);
     const live = status.badIdentity ? null : row.live;
     const meta = [model(dev), endpoint(dev), dev.address == null ? "" : "#" + dev.address,
@@ -463,7 +708,7 @@ export function createWbWidgets(onChange, staleSeconds = 30) {
     body.querySelector(".wb-meta").textContent = meta.filter(Boolean).join(" · ");
     const relays = body.querySelector(".wb-relays");
     const levels = body.querySelector(".wb-levels");
-    const outputs = Array.from(channels.values()).filter(ch => output(dev, ch) &&
+    const outputs = hasLamps(dev) ? [] : Array.from(channels.values()).filter(ch => output(dev, ch) &&
       (relay.test(ch.name) || own(live?.controls, ch.name)));
     const signature = JSON.stringify(outputs.map(ch => ch.name));
     if (relays.dataset.signature !== signature) {
@@ -514,16 +759,8 @@ export function createWbWidgets(onChange, staleSeconds = 30) {
       }
     }
     paintTelemetry(body, {...row, live});
-    const feedback = body.querySelector(".wb-feedback");
-    const message = {checking: uiT("Ожидание…"), pending: uiT("Ожидание подтверждения с шины"), confirmed: uiT("Подтверждено чтением"),
-      error: uiT("Ошибка чтения или записи"), unknown: uiT("Неизвестный результат")};
-    if (!status.ok && row.feedback === "confirmed") row.feedback = "info";
-    const state = row.pending || Date.now() - row.feedbackAt < 10000 ? row.feedback : "info";
-    feedback.dataset.state = state;
-    feedback.textContent = message[state] || (status.badIdentity ? uiT("Идентификация не подтверждена")
-      : !status.ok ? uiT("Опрос не подтверждён") : !row.catalog ? uiT("Каналы шаблона недоступны")
-      : !status.write ? uiT("Только чтение") : "");
-    if (isDali(dev.template)) {
+    showFeedback(body.querySelector(".wb-feedback"), row, status, !hasLamps(dev));
+    if (isDali(dev.template) && dev.wb_dali_gears !== true) {
       const host = body.querySelector(".wb-dali-host");
       const sample = !row.failed && row.live || {device: row.id, ok: false, controls: {}, errors: {}};
       try {
@@ -532,6 +769,17 @@ export function createWbWidgets(onChange, staleSeconds = 30) {
         host.textContent = uiT("Ошибка обновления");
       }
     }
+  }
+
+  function showFeedback(feedback, row, status, active) {
+    const message = {checking: uiT("Ожидание…"), pending: uiT("Ожидание подтверждения с шины"), confirmed: uiT("Подтверждено чтением"),
+      error: uiT("Ошибка чтения или записи"), unknown: uiT("Неизвестный результат")};
+    if (active && !status.ok && row.feedback === "confirmed") row.feedback = "info";
+    const state = active && (row.pending || Date.now() - row.feedbackAt < 10000) ? row.feedback : "info";
+    feedback.dataset.state = state;
+    feedback.textContent = message[state] || (status.badIdentity ? uiT("Идентификация не подтверждена")
+      : !status.ok ? uiT("Опрос не подтверждён") : !row.catalog ? uiT("Каналы шаблона недоступны")
+      : !status.write ? uiT("Только чтение") : "");
   }
 
   return {refresh, stop, buildCard, updateCard};

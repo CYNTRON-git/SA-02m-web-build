@@ -3955,6 +3955,10 @@ function addDeviceFromScan(scanDev, type, name, port, baud, gateway) {
     name: buildDeviceConfigName(shortName, port, addr),
   };
   if (Number(scanDev.stopbits) === 2 || wb) dev.stopbits = Number(scanDev.stopbits) === 2 ? 2 : 1;
+  if (wb?.full && scanDev.template === 'wb-dali' && wb.serial === 486846 &&
+      addr === 146 && port === '/dev/COM1' && dev.baudrate === 9600 && dev.stopbits === 2) {
+    dev.wb_dali_gears = true;
+  }
   if (type === 'mr02m') {
     const mt = Number(scanDev.module_type);
     dev.module_type = (mt && MR02M_TYPES[mt]) ? mt : 1;

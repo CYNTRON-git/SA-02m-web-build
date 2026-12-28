@@ -15,6 +15,19 @@
   const attrOriginal = new WeakMap();
 
   const DICT = {
+    'В Дом': 'Add to Home',
+    'В Доме': 'In Home',
+    'Добавить в Дом': 'Add to Home',
+    'Без адреса': 'Unaddressed',
+    'Каналы заняты': 'Already assigned',
+    'Сцены': 'Scenes',
+    'Новая сцена': 'New scene',
+    'Название сцены': 'Scene name',
+    'Новый уровень': 'New level',
+    'Подтверждено': 'Confirmed',
+    'Команда отклонена': 'Command rejected',
+    'Сцен пока нет': 'No scenes yet',
+    'Ошибка сохранения': 'Save failed',
     'Управление светом': 'Lighting control',
     'без КА': 'no SA',
     'Без короткого адреса': 'No short address',

@@ -65,6 +65,16 @@ for name in names:
         device_type = str(dev.get("device_type") or "")
         title = str(dev.get("title") or dev.get("name") or name)
         channels = channel_catalog(doc)
+        if detail == name == "wb-dali" and request.get("gears") == ["1"]:
+            # Virtual outputs are not Modbus registers. The bridge only
+            # exposes them on a commissioned gateway with a fresh identity.
+            for gear, label in (("da1_0","DA1/0"), ("da1_1","DA1/1"), ("da3_u","DA3")):
+                key = "dali_" + gear
+                channels.append(dict(name=key+"_power", title=label, type="switch",
+                                     readonly=False, scale=1, virtual=True))
+                channels.append(dict(name=key+"_level", title=label, type="range",
+                                     readonly=False, min=0, max=100, scale=0.1,
+                                     units="%", virtual=True))
         for ch in channels:
             ch["web_write"] = (not ch["readonly"] and
                                bool(re.fullmatch(sys.argv[3], ch["name"])))

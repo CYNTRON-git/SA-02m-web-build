@@ -21,7 +21,7 @@ TOOLS = Path("tools/mqtt_driver")
 LOCK = TOOLS / "snapshot.json"
 TESTS = (
     "bridge_meta", "meta_blob", "pub_error_stale", "template_poller",
-    "wb_factory_catalog", "wb_profile_runtime", "fmb_wire_wb",
+    "wb_factory_catalog", "wb_profile_runtime", "wb_dali", "fmb_wire_wb",
     "fmb_template_wire", "fmb_event_parsers", "port_cycle",
 )
 SHARED = (

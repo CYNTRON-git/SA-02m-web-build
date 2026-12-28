@@ -37,6 +37,8 @@ def prepare_devices(rows, bus_rules, publisher=None, get_driver=driver):
             if not valid_device_id(device_id):
                 reason = "invalid_device_id"
                 raise ValueError("unsafe MQTT device ID")
+            if cfg.get("wb_dali_gears") is True and bus_rules.dali_conflict(rows, index):
+                raise ValueError("DALI identity or route conflict")
             kind = cfg["type"].lower()
             bus = bus_rules.device_bus(cfg)
             if bus.transport in (bus_rules.TRANSPORT_RTU, bus_rules.TRANSPORT_HDLC) and not isinstance(bus.port, str):

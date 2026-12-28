@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from weakref import WeakSet
 
+from . import wb_dali
+from .wb_dali import device_error, gear_of as dali_gear
 from .bridge_roster import PRODUCER, picker_id, read_regular, yaml_devices
 
 _BRIDGE = PRODUCER.parent
@@ -201,7 +203,8 @@ def _populate(entry, dev, row, api, pattern, allow_commands):
     # the retiring variant stays in the cache with a read error.
     active = Counter((ch.reg_type, ch.address) for ch in channels
                      if ch.name in controls and not errors.get(ch.name))
-    writes = False
+    writes = (key == "wb-dali" and confirmed
+              and wb_dali.project(entry, dev, controls, errors, pattern))
     for ch in channels:
         group = _group(ch)
         if not group or names[ch.name] != 1 or errors.get(ch.name):
@@ -293,7 +296,8 @@ def availability_revision():
                 or not isinstance(values, dict) or not isinstance(errors, dict)):
             continue
         result.append((mid, row.get("poll_location"), values.get("serial"), values.get("fw_version"),
-                       frozenset(tag for tag in values if not errors.get(tag))))
+                       frozenset(tag for tag in values if not errors.get(tag)),
+                       wb_dali.active(values, errors) if any(t.startswith("dali_da") for t in values) else ()))
     return tuple(result)
 
 
@@ -356,7 +360,7 @@ def binding_source(*, follow_changes=False):
         if mid not in known:
             # Unregistered broker IDs, including external WB installations,
             # are not local templates. A stored stamp is checked separately.
-            return None
+            return {} if wb_dali.reserved(name) else None
         if not valid:
             return {}
         if follow_changes:
@@ -379,6 +383,10 @@ def binding_source(*, follow_changes=False):
 def binding_error(item, kind, channel):
     if not channel or item.get("mqtt") != channel["topic"]:
         return "unavailable WB channel"
+    if wb_dali.reserved(item.get("mqtt")):
+        suffix = channel["tag"].rsplit("_", 1)[-1]
+        if kind != "capability" or not wb_dali.valid_capability(item, suffix):
+            return "invalid WB DALI command"
     if kind == "property":
         return None
     params = item.get("parameters", {})
@@ -432,7 +440,7 @@ def prepare_item(item, kind, channel):
         del item["wb_rebind"]
     if channel is not None and kind == "capability" and item.get("writable") is not False:
         stamp = channel["wb_binding"]
-        if (rebind or "wb_binding" in item) and not _same_receiver(item.get("wb_binding"), stamp):
+        if (rebind or "wb_binding" in item or "gear" in stamp) and not _same_receiver(item.get("wb_binding"), stamp):
             return None, "WB receiver changed since selection"
         return dict(item, wb_binding=dict(stamp)), None
     if "wb_binding" in item:

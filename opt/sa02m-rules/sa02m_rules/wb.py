@@ -34,6 +34,7 @@ class Guard:
         self.rows = ()
         self.ids = set()
         self.channels = {}
+        self.gear_values = {}
         self.identities = {}
         self.configured = set()
         self.next_poll = 0
@@ -56,6 +57,7 @@ class Guard:
             self.allow = isinstance((doc or {}).get("devices"), list)
             self.source = revision
             self.channels = {}
+            self.gear_values = {}
             self.next_poll = 0
         if self.ids and time.monotonic() >= self.next_poll:
             self._project()
@@ -71,6 +73,10 @@ class Guard:
             for entry in entries.values() if entry["wb_status"] in ("ready", "read_only", "unbound")
             for group in entry["channels"].values() for ch in group
             if ch["enabled"]}
+        self.gear_values = {ch["topic"]: ch["value"]
+                            for entry in entries.values() if entry.get("wb_dali_gears")
+                            for group in entry["channels"].values() for ch in group
+                            if "gear" in ch.get("wb_binding", {}) and ch["topic"] in self.channels}
         self.next_poll = time.monotonic() + 1
 
     def owns(self, topic):
@@ -79,11 +85,17 @@ class Guard:
     def __call__(self, topic):
         if self.owns(topic):
             return "" if self.channels.get(topic) else "read_only"
+        if "/controls/dali_da" in topic:
+            return "read_only"
         # External WB brokers use their own unregistered device IDs and labels.
         mid = topic.split("/", 3)[2] if topic.startswith("/devices/") else ""
         if mid not in self.configured and self.inventory.wb_inventory._WB.match(mid):
             return ""
         return self.legacy(topic)
+
+    def invalid_device(self, device):
+        validate = getattr(self.inventory.wb_inventory, "device_error", None)
+        return validate and validate(device)
 
     def incompatible(self, binding):
         topic = str(binding.get("mqtt", "")).rstrip("/")
@@ -112,3 +124,14 @@ def valid_level(binding, value):
     if type(value) not in (int, float) or not 0 <= value <= 100:
         return False
     return step in (1, 0.1) and (value * (10 if step == 0.1 else 1)) % 1 == 0
+
+
+def gear_binding(binding):
+    stamp = binding.get("wb_binding")
+    return isinstance(stamp, dict) and "gear" in stamp
+
+
+def valid_gear_value(binding, value):
+    if binding.get("type") == "devices.capabilities.on_off":
+        return type(value) in (bool, int) and value in (0, 1)
+    return valid_level(binding, value)

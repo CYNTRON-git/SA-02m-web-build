@@ -81,7 +81,7 @@ fi
 # zeros so the JSON value and the MQTT payload stay a number. Fail-closed:
 # VAL never reaches a shell word as attacker text.
 case "$CONTROL" in
-    channel_[1-4]_level)
+    channel_[1-4]_level|dali_*_level)
         # MAO4-20mA: 0..100 percent, exactly one tenth per wire step.
         if ! [[ "$VAL" =~ ^([0-9]{1,3})(\.[0-9])?$ ]]; then
             echo '{"ok":false,"error":"bad_value"}'
@@ -118,7 +118,7 @@ case "$CONTROL" in
         fi
         VAL=$((10#$VAL))
         ;;
-    unit_on)
+    unit_on|dali_*_power)
         if [ "$VAL" != "0" ] && [ "$VAL" != "1" ]; then
             echo '{"ok":false,"error":"bad_value"}'
             exit 0

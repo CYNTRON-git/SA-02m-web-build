@@ -75,6 +75,7 @@ EXPECTED_MODULES = [
     "bridge_template",
     "bridge_template_channels",
     "bridge_uart",
+    "bridge_wb_dali",
 ]
 
 # Frozen test/import surface of the entry module. First block: every

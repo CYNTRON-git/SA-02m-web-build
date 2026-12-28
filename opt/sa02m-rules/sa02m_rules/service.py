@@ -207,7 +207,7 @@ class RulesApp:
         self.engine.wb_aliases = aliases
         # Lost bindings are still WB until explicitly reassigned. An absent
         # document must neither satisfy != nor turn an alias into a raw write.
-        current = set()
+        current = {key for key, cap in self._index.bindings.items() if wb.gear_binding(cap)}
         for topic, keys in self._index.topic_keys.items():
             if self._wb.owns(topic):
                 current.update(keys)
@@ -218,6 +218,14 @@ class RulesApp:
         self.engine.wb_ids = self._wb.ids
         self.engine.wb_targets = {key: cap for key, cap in self._index.bindings.items()
                                   if "wb_binding" in cap}
+        # A retained burst can precede the first complete DALI poll. Seed
+        # a newly admitted pair from that poll without dispatching triggers.
+        for topic, raw in self._wb.gear_values.items():
+            if self._wb_blocked(topic):
+                continue
+            for key in self._index.topic_keys.get(topic, ()):
+                if self.state.get(key[0], {}).get(key[1]) is None:
+                    self.engine.alias_state(*key, capability_binding.read(self._index.bindings[key], raw))
 
     def _wb_error(self, parts, raw):
         self.reload_index()
@@ -269,7 +277,7 @@ class RulesApp:
             return (topic, "") if topic else (None, reason)
         # A raw local WB topic has no saved receiver identity. Third-party
         # MQTT targets outside the local roster keep the legacy path.
-        if (instance or (device, short) in self._wb_binding_keys
+        if (instance or short.startswith("dali_da") or (device, short) in self._wb_binding_keys
                 or (self._wb and device in self._wb.ids)):
             return None, "unknown_target"
         topic = "/devices/%s/controls/%s" % (device, short)
@@ -318,6 +326,8 @@ class RulesApp:
         if binding is not None:
             if self._wb and self._wb.incompatible(binding):
                 return "WB binding changed"
+            if wb.gear_binding(binding) and not wb.valid_gear_value(binding, value):
+                return "invalid capability value"
             payload, error = capability_binding.write(binding, value)
             if error == "converter unavailable":
                 # A torn install (no /opt/sa02m-alice): say so, not «bad value».
@@ -334,7 +344,7 @@ class RulesApp:
             reason = "read error" if self._wb_blocked(topic) else self._wb.command(topic, payload)
             if reason:
                 return reason
-        if not self._publish(topic + "/on", payload, retain=False) and is_wb:
+        if not self._publish(topic + "/on", payload, retain=False, dali=wb.gear_binding(binding or {})) and is_wb:
             return "publish refused"
         if not is_wb:
             self.state.setdefault(device, {})[key] = value
@@ -353,11 +363,15 @@ class RulesApp:
         self._publish(topic, payload, retain=True)
         self.state.setdefault(device, {})[short] = value
 
-    def _publish(self, topic: str, payload: str, retain: bool) -> bool:
+    def _publish(self, topic: str, payload: str, retain: bool, *, dali: bool = False) -> bool:
         # A publish must never escape on_boot()/tick(): one stored row with
         # a topic paho refuses (a wildcard) would otherwise exit the process
         # into Restart=on-failure and re-fire on every boot (verdict A2).
         try:
+            if dali:
+                from sa02m_alice.config import wb_dali
+                wb_dali.publish_command(self.client, topic, payload)
+                return True
             result = self.client.publish(topic, payload, qos=1, retain=retain)
             return getattr(result, "rc", 0) == 0
         except Exception as exc:
@@ -489,6 +503,12 @@ class RulesApp:
             return
         state_topic = "/" + "/".join(parts)
         self.reload()
+        if parts[3].startswith("dali_da"):
+            if not self._wb or state_topic not in self._wb.gear_values:
+                return
+            channel = self._wb.lookup(state_topic)
+            if not channel or channel.get("value") != raw:
+                return
         if self._wb and parts[1] in self._wb.ids:
             if state_topic not in self._wb.channels:
                 return
@@ -620,10 +640,13 @@ def main() -> int:
         raise SystemExit(0)  # systemd stop: unwind into the flush below
 
     signal.signal(signal.SIGTERM, _term)
+    from .lamp_scenes import Server
+    lighting = Server()
     try:
         home_heartbeat = 0.0
         while True:
             app.tick()
+            app._step("lighting", lambda: lighting.tick(app))
             if time.monotonic() >= home_heartbeat:
                 # Non-retained proof that the running engine supports the
                 # one-use claim protocol; a stale old process cannot advertise it.

@@ -110,7 +110,7 @@ def check_binding(device):
         row = matches[0]
         fields = {"type": "template", "template": "wb-dali", "port": PORT, "address": 146,
                   "baudrate": 9600, "stopbits": 2, "wb_serial": SERIAL}
-        if (type(row.get("id")) is not str or row["id"] != device
+        if (row.get("wb_dali_gears") is True or type(row.get("id")) is not str or row["id"] != device
                 or row.get("transport", "rtu") != "rtu" or row.get("enabled", True) is not True
                 or any(type(row.get(key)) is not type(value) or row[key] != value
                        for key, value in fields.items())):

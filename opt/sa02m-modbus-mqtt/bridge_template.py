@@ -174,6 +174,7 @@ class TemplatePoller(DevicePoller):
         self._device_name = ""
         self._wb = None
         self._dali_serial = None
+        self._gears = None
         self._serial_channel = None
         self._setup_writes: list[tuple[int, int]] = []
         self._channels: list[TemplateChannel] = []
@@ -258,6 +259,11 @@ class TemplatePoller(DevicePoller):
                     "input", 270, "u32", "big_endian"):
                 raise TemplateParseError("invalid WB-DALI serial channel")
             self._serial_channel = serial
+            if self.cfg.get("wb_dali_gears") is True:
+                import bridge_wb_dali
+                if (self._wb and device.get("device_type") == "wb-dali"
+                        and bridge_wb_dali.configured(self.cfg)):
+                    self._gears = bridge_wb_dali.DaliGears(self)
         self._units = self._read_plan(self._channels)
         if self._serial_channel is not None:
             # An event carries no serial and can arrive between checked passes.
@@ -405,6 +411,8 @@ class TemplatePoller(DevicePoller):
                     if key in ch.wb:
                         self.pub.pub_control_meta(self.device_id, ch.name, key, str(ch.wb[key]))
         self._setup_writeback()
+        if self._gears:
+            self._gears.setup()
 
     def _read_plan(self, channels):
         if self._serial_channel is not None:
@@ -440,6 +448,13 @@ class TemplatePoller(DevicePoller):
         self._wb.next_refresh = now + (30 if active else self._poll_s)
 
     def poll_io(self) -> None:
+        if self._gears:
+            with DeviceLiveCache.flush_changes():
+                self._gears.poll(self._poll_template)
+        else:
+            self._poll_template()
+
+    def _poll_template(self) -> None:
         if self._load_error:
             return
         now = self._monotonic()

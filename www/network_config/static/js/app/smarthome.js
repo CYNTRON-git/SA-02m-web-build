@@ -490,7 +490,7 @@ function shDetectRows(dev) {
   return rows;
 }
 
-function shMakeManagedItem(kind, topic, inverted) {
+function shMakeManagedItem(kind, topic, inverted, meta = shTopicMeta[topic]) {
   const spec = SH_KINDS[kind];
   if (spec && spec.kindOf === 'range') {
     const parameters = {
@@ -500,7 +500,7 @@ function shMakeManagedItem(kind, topic, inverted) {
     // Brightness is 0…255 with no unit. Every older range kind has one, and
     // omitting the key keeps those documents byte-identical.
     if (spec.unit) parameters.unit = spec.unit;
-    if (kind === 'wb_brightness' && shTopicMeta[topic]?.wbStep === 0.1) parameters.range.precision = 0.1;
+    if (kind === 'wb_brightness' && meta?.wbStep === 0.1) parameters.range.precision = 0.1;
     const item = {
       type: 'devices.capabilities.range',
       mqtt: topic,
@@ -1087,7 +1087,7 @@ function shIsWb(dev) {
 function shWbModel(dev) {
   const model = String(dev.wb_model || dev.model || dev.template || dev.id)
     .replace(/^config-/i, '').replace(/-(?:fw-.*|diag)$/i, '').toUpperCase().replace(/^WB(?=[A-Z])(?!IO-)/, 'WB-');
-  return model === 'WB-DALI' && /^wb-dali3/i.test(dev.template) ? 'WB-DALI3' : model;
+  return model === 'WB-DALI' && (/^wb-dali3/i.test(dev.template) || dev.wb_dali_gears === true) ? 'WB-DALI3' : model;
 }
 
 function shPickDevTitle(dev) {
@@ -1124,7 +1124,7 @@ function shPickDevSub(dev) {
   if (shIsWb(dev)) {
     const stamped = Object.values(dev.channels || {}).flat().find(ch => ch?.wb_binding);
     if (stamped) parts.push('SN ' + stamped.wb_binding.serial);
-    if (/^wb-dali|-diag$/i.test(dev.template)) parts.push(uiT('Диагностика'));
+    if (/^wb-dali|-diag$/i.test(dev.template) && dev.wb_dali_gears !== true) parts.push(uiT('Диагностика'));
     if (dev.wb_status !== undefined && dev.wb_status !== 'ready') {
       const status = {offline: 'не в сети', unbound: 'не привязан', read_only: 'Только чтение', no_channels: 'Нет данных'};
       parts.push(uiT(status[dev.wb_status] || 'Недоступно'));
@@ -1136,6 +1136,38 @@ function shPickDevSub(dev) {
 
 function shPickChannels(dev, group) {
   return ((dev.channels || {})[group]) || [];
+}
+
+// Only these virtual channels are lamp commands. The gateway's own channels
+// (including writable-looking buffer registers) remain diagnostic.
+const SH_DALI_GEARS = Object.freeze({dali_da1_0: 'DA1.0', dali_da1_1: 'DA1.1', dali_da3_u: 'DA3'});
+
+function shDaliSpec(dev, ch) {
+  if (!ch || dev.template !== 'wb-dali' || dev.wb_dali_gears !== true ||
+      ch.web_write !== true || ch.readonly !== false || ch.address != null || ch.hidden || ch.enabled === false)
+    return null;
+  const tag = ch.tag || ch.name;
+  const gear = Object.keys(SH_DALI_GEARS).find(g => tag === g + '_power' || tag === g + '_level');
+  if (!gear || (ch.name && ch.name !== tag)) return null;
+  if (tag === gear + '_power' && ch.type === 'switch' && (ch.scale ?? 1) === 1)
+    return {gear, type: 'switch', min: 0, max: 1, step: 1};
+  if (tag === gear + '_level' && ch.type === 'range' && ch.scale === 0.1 &&
+      ch.min === 0 && ch.max === 100 && ch.units === '%')
+    return {gear, type: 'range', min: 0, max: 100, step: 0.1};
+  return null;
+}
+
+function shDaliStamp(stamp, gear) {
+  return stamp?.template === 'wb-dali' && stamp.serial === 486846 && stamp.gear === gear &&
+    Object.keys(stamp).length === 3;
+}
+
+function shDaliPair(meta, id, gear) {
+  const pair = [['_power', 'switch'], ['_level', 'wb_brightness']].map(([suffix, kind]) => {
+    const topic = '/devices/' + id + '/controls/' + gear + suffix;
+    return {kind, topic, ch: meta[topic]};
+  });
+  return pair.every(({kind, ch}) => ch?.wbKind === kind && shDaliStamp(ch.wbBinding, gear)) ? pair : null;
 }
 
 // Choose only mappings whose wire values match an existing Home item.
@@ -1150,8 +1182,15 @@ function shWbKind(dev, group, ch) {
     ch.command_supported === true && ch.rw === 'rw' && !ch.readonly &&
     ch.wb_binding?.template === dev.template && Number.isInteger(ch.wb_binding?.serial) &&
     ch.wb_binding.serial > 0 && ch.wb_binding.serial < 0xffffffff &&
-    /^wb(?:io|e2)?-/i.test(dev.template) && !/^wb-dali|-diag$/i.test(dev.template) &&
+    /^wb(?:io|e2)?-/i.test(dev.template) && !/-diag$/i.test(dev.template) &&
     !dev.identity_error && /^[A-Za-z0-9._-]{1,64}$/.test(dev.id);
+  if (/^wb-dali/i.test(dev.template) && /^dali_/.test(tag)) {
+    const spec = shDaliSpec(dev, ch);
+    if (!write || !spec || dev.wb_status !== 'ready' || dev.port !== 'COM1' || dev.address !== 146 ||
+        !shDaliStamp(ch.wb_binding, spec.gear) || type !== spec.type) return '';
+    if (type === 'switch' && group === 'do') return 'switch';
+    return type === 'range' && group === 'ao' ? 'wb_brightness' : '';
+  }
   const output = write && window.sa02mWbOutputs?.spec(dev.template, ch);
   if (type === 'switch') return group === 'do' && output ? 'switch' : 'state_ro';
   if (type === 'range') return group === 'ao' && output ? 'wb_brightness' : '';
@@ -1190,6 +1229,16 @@ function shAcceptsChannel(row, topic, picking) {
   if (channel && channel.wb) {
     const suggested = channel.wbKind;
     if (!suggested || !shInvOk) return false;
+    if (channel.wbBinding?.gear) {
+      const {deviceId, wbBinding} = channel;
+      if (!shDaliPair(shTopicMeta, deviceId, wbBinding.gear)) return false;
+      if (picking && !shEditId) {
+        const link = shDaliLink(Object.values(shDevCache), deviceId, wbBinding.gear);
+        if (link.id || link.conflict) return false;
+      }
+      return kind === suggested || (picking && (shPickSuggest ||
+        (kind === 'brightness' && suggested === 'wb_brightness')));
+    }
     // A relay may become writable after an offline binding was saved.
     // Reopening it must not require promoting that sensor to a command.
     if (suggested === 'switch' && kind === 'state_ro') return true;
@@ -1470,13 +1519,33 @@ function shPickBackdrop(e) {
 function shApplyPickedTopic(row, topic) {
   const input = row && row.querySelector('.sh-row-topic');
   if (!input) return;
+  const meta = shTopicMeta[topic];
+  const gear = meta?.wbBinding?.gear;
+  if (gear && !shEditId && shRowsUntouched() && (shPickSuggest || shCurrentDtype() === 'devices.types.light')) {
+    const pair = shDaliPair(shTopicMeta, meta.deviceId, gear);
+    if (!pair) return;
+    shClearRows();
+    for (const item of pair) {
+      const next = shAddRow(item.kind, item.topic);
+      next._shPickedTopic = item.topic;
+      next._shPickedBinding = {...item.ch.wbBinding};
+      next._shTouched = true;
+    }
+    shSetDtype('devices.types.light');
+    shSyncTypeUi();
+    const name = $('sh-dev-name');
+    if (name && !name.value.trim()) name.value = uiT('Светильник') + ' ' + SH_DALI_GEARS[gear];
+    const exportEl = $('sh-dev-export');
+    if (exportEl && !shExportTouched) exportEl.checked = false;
+    return;
+  }
   input.value = topic;
   row._shTouched = true;
   row._shPickedTopic = topic;
   const binding = shTopicMeta[topic]?.wbBinding;
   row._shPickedBinding = binding && {serial: binding.serial, template: binding.template};
+  if (binding?.gear) row._shPickedBinding.gear = binding.gear;
   shSyncBindButton(row);
-  const meta = shTopicMeta[topic];
   if (meta && meta.wb) {
     const sel = row.querySelector('.sh-row-kind');
     if (sel && (shPickSuggest || sel.value === 'brightness')) sel.value = meta.wbKind;
@@ -1933,6 +2002,40 @@ function shBuildTopicMeta(devices) {
   });
   return meta;
 }
+
+// A partial assignment or a receiver saved under a different topic is a
+// conflict, never permission to overwrite the existing Home device.
+function shDaliLink(devices, id, gear) {
+  const prefix = '/devices/' + id + '/controls/' + gear;
+  const used = devices.filter(d => [...(d.capabilities || []), ...(d.properties || [])].some(item =>
+    item.mqtt === prefix + '_power' || item.mqtt === prefix + '_level' || shDaliStamp(item.wb_binding, gear)));
+  if (!used.length) return {};
+  const lamp = used[0];
+  const caps = lamp.capabilities || [];
+  const matches = (suffix, kind) => caps.some(item =>
+    item.mqtt === prefix + suffix && item.writable !== false && !item.inverted &&
+    shDaliStamp(item.wb_binding, gear) && shKindForItem(item) === kind &&
+    (kind === 'switch' ? item.parameters?.instance === 'on' : item.parameters.range.precision === 0.1));
+  if (used.length !== 1 || !lamp.id || lamp.type !== 'devices.types.light' || lamp.properties?.length || caps.length !== 2 ||
+      !matches('_power', 'switch') || !matches('_level', 'wb_brightness')) return {conflict: true};
+  return {id: lamp.id, name: lamp.name};
+}
+
+// Resolve the pair from a fresh inventory without resetting any modal drafts.
+async function shDaliDraft(id, gear, name) {
+  const data = await shTopics();
+  if (data?.ok !== true || !Array.isArray(data.devices) || !SH_NAME_RE.test(name)) throw new Error('inventory');
+  const pair = shDaliPair(shBuildTopicMeta(data.devices), id, gear);
+  if (!pair) throw new Error('binding');
+  const capabilities = pair.map(({kind, topic, ch}) =>
+    ({...shMakeManagedItem(kind, topic, false, ch), wb_binding: ch.wbBinding, wb_rebind: true}));
+  return {name, type: 'devices.types.light', room_id: '', alice_visible: false, homekit_visible: false,
+    capabilities, properties: []};
+}
+
+window.sa02mDaliLamps = Object.freeze({
+  gears: SH_DALI_GEARS, spec: shDaliSpec, link: shDaliLink, draft: shDaliDraft,
+});
 
 async function shLoadTopics() {
   shInvOk = false;

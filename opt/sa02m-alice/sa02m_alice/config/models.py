@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from ..common import constants as C
 from .device_types import CATALOG_DEVICE_TYPES
 from .inventory import led_readonly_source
-from .wb_inventory import prepare_item
+from .wb_inventory import device_error, prepare_item
 
 # Tile icon allow-list (docs/contracts/alice-mqtt-mapping.md §Device document).
 DEVICE_ICONS = frozenset(C.DEVICE_ICONS)
@@ -524,10 +524,11 @@ def protect_led_readings(doc: Dict[str, Any], readonly=None) -> Dict[str, Any]:
     for dev in doc.get("devices") or ():
         if isinstance(dev, dict) and isinstance(dev.get("capabilities"), list):
             guarded = None
+            invalid_pair = device_error(dev)
             for index, cap in enumerate(dev["capabilities"]):
                 if not isinstance(cap, dict) or cap.get("writable") is False:
                     continue
-                if readonly(cap.get("mqtt"), capability=cap):
+                if invalid_pair or readonly(cap.get("mqtt"), capability=cap):
                     if guarded is None:
                         guarded = list(dev["capabilities"])
                     guarded[index] = dict(cap, writable=False)
@@ -664,6 +665,9 @@ def validate_device(dev: Dict[str, Any], *, partial: bool = False) -> Tuple[Opti
             out[key] = cleaned
         else:
             out.setdefault(key, [])
+    err = device_error(out)
+    if err:
+        return None, err
     if _carel_mqtt_bound(out) and out.get("icon") in (None, "", "generic"):
         out["icon"] = "fan"
     if _led_mqtt_bound(out) and out.get("icon") in (None, "", "generic"):

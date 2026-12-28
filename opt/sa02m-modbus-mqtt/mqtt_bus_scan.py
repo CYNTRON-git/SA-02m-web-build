@@ -913,6 +913,15 @@ def _wb_row(ser, addr, baudrate, stopbits, fast_serial, sig_words):
     elif not stem:
         row["identity_error"] = "WB firmware or profile is ambiguous"
         return row
+    # Devices can answer an 8N1 request even when configured for 8N2.
+    # Persist the confirmed physical framing, never infer it from an ACK.
+    if selected and baudrate and int(stopbits) == 1:
+        framing = read_holding(ser, addr, 110, 3, timeout=.15)
+        if framing and len(framing) == 3:
+            speed, parity, stops = framing
+            if speed * 100 == int(baudrate) and parity == 0 and stops in (1, 2):
+                row["stopbits"] = stops
+                stopbits = stops
     del row["identity_error"]
     row.update(type="template", type_name=label, name=label, template=stem,
                register_serial=serial_number, register_serial_source="FC04:270:high-low")
@@ -1481,8 +1490,18 @@ def _mtd_stop2_pass(port, baud, max_addr, already, emit=None, on_step=None,
             if emit is not None:
                 emit({"event": "device", "device": row, "phase": "standard"})
 
+        def missing_zero(addr):
+            sig = read_holding(ser, addr, 290, 12, timeout=.08)
+            if _wb_string(sig, 12):
+                hit = _wb_row(ser, addr, baud, 2, None, sig)
+                if hit and hit.get("type") == "template":
+                    found.append(hit)
+                    already.add(addr)
+                    if emit is not None:
+                        emit({"event": "device", "device": hit, "phase": "standard"})
+
         std_scan(ser, max_addr, skip=already, on_hit=on_hit, on_step=on_step,
-                 addr_from=addr_from)
+                 addr_from=addr_from, on_miss=missing_zero)
     finally:
         ser.close()
     return found

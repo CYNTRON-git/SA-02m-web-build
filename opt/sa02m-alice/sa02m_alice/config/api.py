@@ -41,6 +41,7 @@ from ..common.config_store import (
 from . import models
 from . import scene_devices
 from .inventory import build_mqtt_inventory
+from .wb_dali import duplicate as duplicate_dali
 from .wb_inventory import replacement_error
 from .topics import list_mqtt_topics
 
@@ -1309,6 +1310,8 @@ def upsert_device(dev: Dict[str, Any]) -> Dict[str, Any]:
         ):
             return {"ok": False, "error": "invalid_room", "message": "room not found"}
         devices = doc.setdefault("devices", [])
+        if duplicate_dali(devices, cleaned):
+            return {"ok": False, "error": "duplicate_wb_dali", "message": "DALI light already assigned"}
         replaced = False
         for i, d in enumerate(devices):
             if isinstance(d, dict) and d.get("id") == cleaned["id"]:

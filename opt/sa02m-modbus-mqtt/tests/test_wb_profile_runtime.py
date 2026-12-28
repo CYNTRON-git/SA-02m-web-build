@@ -8,6 +8,36 @@ from test_template_poller import FakeSerial, _poller, _write_template
 
 
 class WbRuntime(unittest.TestCase):
+    def test_wb_confirmed_framing_overrides_fast_scan(self):
+        import mqtt_bus_scan as scan
+        def words(s, length):
+            return list(s.encode().ljust(length, b"\x00"))
+        for sig, model, fw, addr in (("dali3G15", "WB-DALI", "1.3.0", 146),
+                                     ("ledGe", "WB-LED", "3.10.0", 169),
+                                     ("mr6cG", "WBMR6C", "1.30.0", 38)):
+            for config, expected in (([96,0,2],2), ([96,0,1],1), (None,1), ([96,0,3],1)):
+                with self.subTest(addr=addr, config=config), patch.object(
+                    scan, "read_holding", side_effect=[words(model,20), words(fw,16), config]
+                ) as read, patch.object(scan, "read_input", return_value=[0,addr]):
+                    item=scan._wb_row(None, addr, 9600, 1, addr, words(sig,12))
+                    self.assertEqual(item["stopbits"], expected)
+                    self.assertEqual(read.call_args.args[2:], (110,3))
+
+    def test_strict_8n2_missing_zero(self):
+        import mqtt_bus_scan as scan
+        from unittest.mock import Mock
+        serial=Mock()
+        def sweep(ser,max_addr,**kwargs):
+            kwargs["on_miss"](146)
+        with patch.object(scan.serial, "Serial", return_value=serial, create=True), patch.object(
+            scan,"std_scan",side_effect=sweep), patch.object(
+            scan,"read_holding",side_effect=[list(b"dali3G15".ljust(12,b"\0")),list(b"WB-DALI".ljust(20,b"\0")),
+                                             list(b"1.3.0".ljust(16,b"\0"))]), patch.object(
+            scan,"read_input",return_value=[7,0x6dbe]):
+            taken=set()
+            row,=scan._mtd_stop2_pass("/dev/COM1",9600,146,taken,addr_from=146)
+            self.assertEqual((row["template"],row["stopbits"],taken),("wb-dali",2,{146}))
+
     def test_dali_scan_retains_the_confirmed_serial_without_firmware(self):
         import mqtt_bus_scan as scan
         model = list(map(ord, "WB-DALI".ljust(20, "\0")))

@@ -303,7 +303,7 @@ class ServiceTests(CgiFixture, unittest.TestCase):
 
     def test_binding_and_duplicate_devices(self):
         self.arm_card()
-        for key, wrong in (("enabled", False), ("enabled", 1), ("type", "mr02m"), ("template", "wb-other"), ("transport", "tcp"),
+        for key, wrong in (("wb_dali_gears", True), ("enabled", False), ("enabled", 1), ("type", "mr02m"), ("template", "wb-other"), ("transport", "tcp"),
                            ("port", "/dev/COM2"), ("address", 145), ("baudrate", 19200),
                            ("stopbits", 1), ("wb_serial", "486846"), ("wb_serial", 123)):
             with self.subTest(field=key):
