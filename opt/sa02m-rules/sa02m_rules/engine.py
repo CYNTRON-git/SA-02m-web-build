@@ -16,7 +16,7 @@ import time
 from collections import deque
 from typing import Any, Callable, Deque, Dict, List, Optional, Set, Tuple
 
-from sa02m_rules import http_guard, capability_binding
+from sa02m_rules import http_guard, capability_binding, wb
 from sa02m_rules.device_index import cap_short, state_key
 from sa02m_rules.store import (
     CAP_RE, EDGE_OPS, EVENT_OPS, GESTURES, HOME_MODES, ID_RE, LEVEL_OPS,
@@ -316,6 +316,7 @@ class Engine:
         self.wb_buttons = {}
         self.wb_aliases = {}
         self.wb_keys = set()
+        self.wb_targets = {}
         self.wb_ids = set()
         self._for_s: Dict[Tuple[str, int], float] = {}
         self._for_s_index: Dict[Tuple[str, str], List[Tuple[str, int, Dict[str, Any]]]] = {}
@@ -1431,6 +1432,11 @@ class Engine:
         seconds = max(1.0, min(300.0, seconds))
         skey = state_key(cap, instance)
         cur = _as_num(state_get(self.state, device, skey))
+        target = self.wb_targets.get((device, skey))
+        if target is not None and (not wb.valid_level(target, to) or not wb.valid_level(target, cur)):
+            if run is not None:
+                run.error = "missing or incompatible WB level"
+            return
         start = cur if cur is not None else 0.0
         steps = max(1, min(30, int(seconds / 2)))
         if run is not None and run.snapshot is not None:
@@ -1441,7 +1447,7 @@ class Engine:
         self._cancel(key)
         self._schedule(seconds / steps, "ramp", key,
                        {"device": device, "cap": cap, "instance": instance,
-                        "from": start, "to": to, "i": 0, "n": steps,
+                        "from": start, "to": to, "i": 0, "n": steps, "wb_target": target,
                         "dt": seconds / steps,
                         "sid": run.sid if run is not None else None})
 
@@ -1450,6 +1456,15 @@ class Engine:
         i, n = payload["i"], payload["n"]
         frac = i / float(n)
         value = payload["from"] + (payload["to"] - payload["from"]) * frac
+        target = payload.get("wb_target")
+        if target is not None:
+            skey = state_key(payload["cap"], payload.get("instance"))
+            if self.wb_targets.get((payload["device"], skey)) != target:
+                self._ramp_refused(payload.get("sid"), "WB binding changed")
+                return
+            if i < n:
+                precision = target["parameters"]["range"].get("precision", 1)
+                value = round(value, 1 if precision == 0.1 else 0)
         if i >= n:
             value = payload["to"]
         if abs(value - round(value)) < 1e-9:

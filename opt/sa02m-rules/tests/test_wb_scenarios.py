@@ -325,3 +325,46 @@ class WbScenarios(unittest.TestCase):
             app._apply_message(RELAY, value)
             self.assertIsNone(app.state.get("lamp", {}).get("on_off"))
         self.client.publish.assert_not_called()
+
+    def test_transition_only_quantizes_intermediate_points(self):
+        action = dict(kind="ramp", device="light", cap="range", instance="brightness", to=35, seconds=6)
+        app = self.app(action=[action])
+        for bad in (dict(action, to=35.4),
+                    dict(kind="set", device="light", cap="range", instance="brightness",
+                         value=35.4, transition_s=6)):
+            saved = store.apply_command(dict(id="test", name="Test", type="block", enabled=True,
+                                             action=[bad]), self.path)
+            self.assertFalse(saved["ok"])
+        app._apply_message(DIMMER, "0")
+        now = time.time()
+        app.engine._now = lambda: now
+        self.assertTrue(app.engine.run_now("test")["ok"])
+        for i in range(3):
+            now += 2.01
+            app.engine.tick()
+        self.assertEqual(self.client.publish.call_args_list, [
+            call(DIMMER + "/on", str(level), qos=1, retain=False) for level in (12, 23, 35)])
+        self.assertEqual(app.state["light"]["range|brightness"], 0)
+
+    def test_tenth_step_transition(self):
+        action = dict(kind="ramp", device="light", cap="range", instance="brightness", to=35.6, seconds=6)
+        cap = self.bindings[-1]["capabilities"][0]
+        cap["parameters"]["range"]["precision"] = 0.1
+        cap["wb_binding"]["template"] = self.rows[-1]["template"] = "wb-mao4-20ma"
+        cap["mqtt"] = DIMMER + "_level"
+        self.bridge.write_text(json.dumps({"devices": self.rows}))
+        self.save_bindings()
+        cache = self.devices.with_name("nursery-7.json")
+        row = json.loads(cache.read_text())
+        row["controls"]["channel_2_level"] = "0"
+        cache.write_text(json.dumps(row))
+        app = self.app(action=[action])
+        app._apply_message(cap["mqtt"], "0")
+        now = time.time()
+        app.engine._now = lambda: now
+        self.assertTrue(app.engine.run_now("test")["ok"])
+        for _ in range(3):
+            now += 2.01
+            app.engine.tick()
+        self.assertEqual(self.client.publish.call_args_list, [
+            call(cap["mqtt"] + "/on", str(level), qos=1, retain=False) for level in (11.9, 23.7, 35.6)])

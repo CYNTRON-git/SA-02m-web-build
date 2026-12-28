@@ -216,6 +216,8 @@ class RulesApp:
         self._wb_binding_keys.update(current)
         self.engine.wb_keys = self._wb_binding_keys.union(sources)
         self.engine.wb_ids = self._wb.ids
+        self.engine.wb_targets = {key: cap for key, cap in self._index.bindings.items()
+                                  if "wb_binding" in cap}
 
     def _wb_error(self, parts, raw):
         self.reload_index()

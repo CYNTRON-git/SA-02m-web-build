@@ -102,3 +102,13 @@ class Guard:
         if kind == "range" and re.fullmatch(pattern, payload) and float(payload) <= 100:
             return ""
         return "invalid capability value"
+
+
+def valid_level(binding, value):
+    """Never round an operator's endpoint to a different command."""
+    if binding.get("type") != "devices.capabilities.range":
+        return False
+    step = binding.get("parameters", {}).get("range", {}).get("precision", 1)
+    if type(value) not in (int, float) or not 0 <= value <= 100:
+        return False
+    return step in (1, 0.1) and (value * (10 if step == 0.1 else 1)) % 1 == 0

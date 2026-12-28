@@ -837,6 +837,11 @@ def _action_item(item: Any, scene_only: bool,
         _topic, reason = targets.resolve(row["device"], row["cap"], row.get("instance", ""))
         if reason:
             return None, reason
+        if kind == "ramp" or (kind == "set" and row.get("transition_s")):
+            key = device_index.state_key(device_index.cap_short(row["cap"]), row.get("instance"))
+            binding = getattr(targets, "bindings", {}).get((row["device"], key), {})
+            if "wb_binding" in binding and not wb.valid_level(binding, row.get("to", row.get("value"))):
+                return None, "bad_value"
     return row, ""
 
 
