@@ -130,7 +130,7 @@ cmd_check() {
         verify_rt_patch_applied || true
         log "linux-custom exists — kernel version in .config:"
         grep '^CONFIG_LOCALVERSION=' "$LINUX_DIR/.config" 2>/dev/null || true
-        grep -E '^CONFIG_PREEMPT_RT|^CONFIG_OVERLAY_FS|^CONFIG_ICPLUS_PHY|^CONFIG_RTC_DRV_DS3231|^CONFIG_USB_SERIAL_OPTION|^CONFIG_SND_USB' \
+        grep -E '^CONFIG_PREEMPT_RT|^CONFIG_OVERLAY_FS|^CONFIG_ICPLUS_PHY|^CONFIG_RTC_DRV_DS3231|^CONFIG_USB_SERIAL_(OPTION|CP210X|CH341|FTDI_SIO)|^CONFIG_SND_USB' \
             "$LINUX_DIR/.config" 2>/dev/null || true
     else
         log "linux-custom not extracted yet — first 'make' will download sources"
@@ -340,7 +340,7 @@ verify_docker_netfilter_kconfig() {
     [ "$missing" -eq 0 ]
 }
 
-# USB modem set (Первая сборка.docx + scripts/01-system.sh). One home for the
+# USB serial bridges and modem set (Первая сборка.docx + scripts/01-system.sh). One home for the
 # set — it must be RE-applied after EVERY olddefconfig/syncconfig pass, same
 # as the docker set: applied once before the first olddefconfig only, the
 # real SMP build ended with USB_NET_QMI_WWAN silently UNSET (its dependency
@@ -363,7 +363,8 @@ apply_usb_modem_kconfig() {
     for sym in \
         USB_NET_DRIVERS MII \
         USB_USBNET USB_NET_CDCETHER USB_NET_CDC_NCM USB_NET_CDC_MBIM USB_NET_QMI_WWAN \
-        USB_SERIAL USB_SERIAL_OPTION USB_ACM
+        USB_SERIAL USB_SERIAL_OPTION USB_ACM \
+        USB_SERIAL_CP210X USB_SERIAL_CH341 USB_SERIAL_FTDI_SIO
     do
         ./scripts/config --module "$sym" || log "WARN: could not set CONFIG_${sym}=m"
     done
@@ -377,6 +378,12 @@ verify_usb_modem_kconfig() {
             *=y|*=m) ;;
             *) log "ERROR: missing USB-modem CONFIG_${sym} (got: ${val:-unset})" >&2; missing=1 ;;
         esac
+    done
+    for sym in USB_SERIAL_CP210X USB_SERIAL_CH341 USB_SERIAL_FTDI_SIO; do
+        if ! grep -Fxq "CONFIG_${sym}=m" "$cfg"; then
+            log "ERROR: USB bridge CONFIG_${sym}=m required" >&2
+            missing=1
+        fi
     done
     [ "$missing" -eq 0 ]
 }
@@ -413,33 +420,43 @@ verify_usb_audio_kconfig() {
 
 # Artifact truth after `make linux`: a verified .config is not proof the
 # modules landed (the modem set passed its kconfig verify while usbnet.ko was
-# absent from the modules tgz). Both .ko must be in the target tree that the
+# absent from the modules tgz). All required .ko must be in the target tree that the
 # modules tgz is packed from (tools/buildroot/README.md «После сборки на VM»)
 # AND newer than the marker touched right before `make linux` — a `make linux`
 # that skipped its install step (a stale buildroot stamp) leaves the previous
 # build's tree in place, and those .ko must not count as this build's output.
 # (modules_install itself copies with plain cp, so a real install is always
 # newer than the marker.)
-USB_AUDIO_BUILD_MARK="$BR_DIR/output/.sa02m-usb-audio-build-mark"
+USB_BUILD_MARK="$BR_DIR/output/.sa02m-usb-build-mark"
 
-mark_usb_audio_build() {
-    mkdir -p "$(dirname "$USB_AUDIO_BUILD_MARK")"
-    touch "$USB_AUDIO_BUILD_MARK"
+mark_usb_build() {
+    mkdir -p "$(dirname "$USB_BUILD_MARK")"
+    touch "$USB_BUILD_MARK"
 }
 
 verify_usb_audio_modules() {
-    local ver=$1 mod_dir="$BR_DIR/output/target/lib/modules/$1" missing=0 ko
+    verify_usb_modules "$1" snd-usb-audio snd-usbmidi-lib || return 1
+    log "USB-audio modules present in $BR_DIR/output/target/lib/modules/$1 (snd-usb-audio, snd-usbmidi-lib)"
+}
+
+verify_usb_serial_modules() {
+    verify_usb_modules "$1" usbserial cdc-acm cp210x ch341 ftdi_sio || return 1
+    log "USB serial modules present in $BR_DIR/output/target/lib/modules/$1"
+}
+
+verify_usb_modules() {
+    local mod_dir="$BR_DIR/output/target/lib/modules/$1" missing=0 ko
+    shift
     [ -d "$mod_dir" ] || { log "ERROR: no module tree $mod_dir after make linux" >&2; return 1; }
-    [ -f "$USB_AUDIO_BUILD_MARK" ] || { log "ERROR: build marker $USB_AUDIO_BUILD_MARK missing" >&2; return 1; }
-    for ko in snd-usb-audio snd-usbmidi-lib; do
+    [ -f "$USB_BUILD_MARK" ] || { log "ERROR: build marker $USB_BUILD_MARK missing" >&2; return 1; }
+    for ko in "$@"; do
         if [ -z "$(find "$mod_dir" \( -name "${ko}.ko" -o -name "${ko}.ko.gz" -o -name "${ko}.ko.xz" -o -name "${ko}.ko.zst" \) \
-                -newer "$USB_AUDIO_BUILD_MARK" -print -quit)" ]; then
-            log "ERROR: ${ko}.ko missing from $mod_dir or not rebuilt by this make linux (USB microphone will not bind)" >&2
+                -newer "$USB_BUILD_MARK" -print -quit)" ]; then
+            log "ERROR: ${ko}.ko missing from $mod_dir or not rebuilt by this make linux" >&2
             missing=1
         fi
     done
-    [ "$missing" -eq 0 ] || return 1
-    log "USB-audio modules present in $mod_dir (snd-usb-audio, snd-usbmidi-lib)"
+    [ "$missing" -eq 0 ]
 }
 
 # olddefconfig/syncconfig must not block on NEW symbols when buildroot runs make linux.
@@ -522,9 +539,10 @@ cmd_build_kernel_smp_only() {
     log "linux build + install..."
     rm -f ./output/build/linux-custom/.stamp_{built,installed,target_installed,images_installed}
     rm -rf ./output/target/lib/modules/6.1.0-rc6
-    mark_usb_audio_build
+    mark_usb_build
     make linux
     verify_usb_audio_modules 6.1.0-rc6 || return 1
+    verify_usb_serial_modules 6.1.0-rc6 || return 1
     log "SMP artifacts:"
     ls -la output/images/zImage output/images/*.dtb 2>/dev/null || true
     find output/target/lib/modules -maxdepth 1 -type d -name '6.1*' 2>/dev/null || true
@@ -560,9 +578,10 @@ cmd_build_kernel_only() {
     kconfig_finalize_noninteractive rt || return 1
     log "linux build + install..."
     rm -f ./output/build/linux-custom/.stamp_{built,installed,target_installed,images_installed}
-    mark_usb_audio_build
+    mark_usb_build
     make linux
     verify_usb_audio_modules 6.1.0-rc6-rt4 || return 1
+    verify_usb_serial_modules 6.1.0-rc6-rt4 || return 1
     log "Artifacts:"
     ls -la output/images/zImage output/images/*.dtb 2>/dev/null || true
     find output/target/lib/modules -maxdepth 1 -type d -name '6.1*' 2>/dev/null || true

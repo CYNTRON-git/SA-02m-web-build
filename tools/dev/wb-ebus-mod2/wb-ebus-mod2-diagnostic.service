@@ -1,0 +1,29 @@
+[Unit]
+Description=MOD2 eBUS gateway diagnostics (input registers only)
+After=wb-hwconf-manager.service mosquitto.service
+Wants=wb-hwconf-manager.service mosquitto.service
+ConditionPathExists=/dev/ttyMOD2
+ConditionPathExists=/sys/kernel/config/device-tree/overlays/wb72-mod2:wbe2-i-ebus/status
+ConditionPathIsSymbolicLink=/etc/systemd/system/wb-mqtt-serial.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+SupplementaryGroups=dialout mosquitto
+ExecCondition=/usr/bin/test /etc/systemd/system/wb-mqtt-serial.service -ef /dev/null
+ExecStart=/usr/bin/python3 -IB /usr/local/libexec/wb-ebus-mod2-diagnostic.py
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+DevicePolicy=closed
+DeviceAllow=/dev/ttyS6 rw
+
+[Install]
+WantedBy=multi-user.target
