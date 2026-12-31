@@ -16,6 +16,11 @@ BR_DIR="${BR_DIR:-/home/user/src/buildroot-2022.08.8-sk-a40i}"
 RT_PATCH_URL="${RT_PATCH_URL:-https://cdn.kernel.org/pub/linux/kernel/projects/rt/6.1/older/patch-6.1-rc6-rt4.patch.gz}"
 DEFCONFIG_OUT="${DEFCONFIG_OUT:-board/starterkit/sk-a40i-sodimm/linux-sa02m-rt-docker.defconfig}"
 LINUX_DIR="$BR_DIR/output/build/linux-custom"
+SA02M_RADIO_BSP=${SA02M_RADIO_BSP:-0}
+case "$SA02M_RADIO_BSP" in
+    0|1) ;;
+    *) echo "SA02M_RADIO_BSP must be 0 or 1" >&2; exit 2 ;;
+esac
 
 log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 
@@ -130,7 +135,7 @@ cmd_check() {
         verify_rt_patch_applied || true
         log "linux-custom exists — kernel version in .config:"
         grep '^CONFIG_LOCALVERSION=' "$LINUX_DIR/.config" 2>/dev/null || true
-        grep -E '^CONFIG_PREEMPT_RT|^CONFIG_OVERLAY_FS|^CONFIG_ICPLUS_PHY|^CONFIG_RTC_DRV_DS3231|^CONFIG_USB_SERIAL_OPTION|^CONFIG_SND_USB' \
+        grep -E '^CONFIG_PREEMPT_RT|^CONFIG_OVERLAY_FS|^CONFIG_ICPLUS_PHY|^CONFIG_RTC_DRV_DS3231|^CONFIG_USB_SERIAL_(OPTION|CP210X|CH341|FTDI_SIO)|^CONFIG_SND_USB' \
             "$LINUX_DIR/.config" 2>/dev/null || true
     else
         log "linux-custom not extracted yet — first 'make' will download sources"
@@ -217,27 +222,32 @@ apply_smp_kconfig_snippets() {
     apply_sa02m_boot_kconfig
     apply_usb_modem_kconfig
     apply_usb_audio_kconfig
+    apply_radio_kconfig || return 1
 
     make ARCH=arm olddefconfig
     apply_sa02m_boot_kconfig
     apply_docker_netfilter_kconfig
     apply_usb_modem_kconfig
     apply_usb_audio_kconfig
+    apply_radio_kconfig || return 1
     make ARCH=arm olddefconfig
     apply_sa02m_boot_kconfig
     apply_docker_netfilter_kconfig
     apply_usb_modem_kconfig
     apply_usb_audio_kconfig
+    apply_radio_kconfig || return 1
 
     verify_sa02m_smp_boot_kconfig || return 1
     verify_docker_netfilter_kconfig || return 1
     verify_usb_modem_kconfig || return 1
     verify_usb_audio_kconfig || return 1
+    verify_radio_kconfig || return 1
     kconfig_finalize_noninteractive smp || return 1
     verify_sa02m_smp_boot_kconfig || return 1
     verify_docker_netfilter_kconfig || return 1
     verify_usb_modem_kconfig || return 1
     verify_usb_audio_kconfig || return 1
+    verify_radio_kconfig || return 1
     log "SMP Kconfig snippets applied (ARCH_SUNXI + Docker NAT + USB modem + USB audio, no PREEMPT_RT)."
 }
 
@@ -277,6 +287,7 @@ apply_kconfig_snippets() {
     # USB modem / USB audio — one home each: apply_usb_{modem,audio}_kconfig (re-applied per pass).
     apply_usb_modem_kconfig
     apply_usb_audio_kconfig
+    apply_radio_kconfig || return 1
 
     make ARCH=arm olddefconfig
     # olddefconfig may drop sunxi/netfilter/usb-modem/usb-audio — force again and reconcile.
@@ -284,22 +295,70 @@ apply_kconfig_snippets() {
     apply_docker_netfilter_kconfig
     apply_usb_modem_kconfig
     apply_usb_audio_kconfig
+    apply_radio_kconfig || return 1
     make ARCH=arm olddefconfig
     apply_sa02m_boot_kconfig
     apply_docker_netfilter_kconfig
     apply_usb_modem_kconfig
     apply_usb_audio_kconfig
+    apply_radio_kconfig || return 1
 
     verify_sa02m_boot_kconfig || return 1
     verify_docker_netfilter_kconfig || return 1
     verify_usb_modem_kconfig || return 1
     verify_usb_audio_kconfig || return 1
+    verify_radio_kconfig || return 1
     kconfig_finalize_noninteractive rt || return 1
     verify_sa02m_boot_kconfig || return 1
     verify_docker_netfilter_kconfig || return 1
     verify_usb_modem_kconfig || return 1
     verify_usb_audio_kconfig || return 1
+    verify_radio_kconfig || return 1
     log "Kconfig snippets applied (ARCH_SUNXI + PREEMPT_RT + NAT + USB modem + USB audio verified)."
+}
+
+# Keep the build-VM script standalone. IPv6 and TUN are explicit choices for
+# a new image only. Existing images must not change network behavior by default.
+RADIO_BUILTIN=(NET INET NETDEVICES NET_CORE TTY USB BT BT_LE BT_HCIBTUSB
+               BT_HCIBTUSB_RTL BT_HCIUART BT_HCIUART_H4 IPV6 TUN NF_TABLES_INET)
+
+apply_radio_kconfig() {
+    [ "$SA02M_RADIO_BSP" = 1 ] || return 0
+    local sym cfg=${1:-"$LINUX_DIR/.config"}
+    for sym in "${RADIO_BUILTIN[@]}"; do
+        "$LINUX_DIR/scripts/config" --file "$cfg" --enable "$sym" || return 1
+    done
+    # The default IPv6-in-IPv4 tunnel selects unrelated tunnel/cache support.
+    "$LINUX_DIR/scripts/config" --file "$cfg" --disable IPV6_SIT
+}
+
+verify_radio_kconfig() {
+    [ "$SA02M_RADIO_BSP" = 1 ] || return 0
+    local sym cfg=${1:-"$LINUX_DIR/.config"}
+    # BT_RTL and FW_LOADER are selected by the Realtek support option.
+    for sym in "${RADIO_BUILTIN[@]}" BT_RTL FW_LOADER NF_TABLES_IPV6; do
+        if ! grep -Fxq "CONFIG_${sym}=y" "$cfg"; then
+            log "ERROR: radio profile requires CONFIG_${sym}=y in $cfg" >&2
+            return 1
+        fi
+    done
+    if grep -Eq '^CONFIG_IPV6_SIT=[ym]$' "$cfg"; then
+        log "ERROR: radio profile excludes IPv6-in-IPv4 tunneling" >&2
+        return 1
+    fi
+}
+
+verify_radio_build() {
+    [ "$SA02M_RADIO_BSP" = 1 ] || return 0
+    verify_radio_kconfig || return 1
+    verify_radio_kconfig "$LINUX_DIR/include/config/auto.conf" || return 1
+    local driver
+    for driver in drivers/bluetooth/{btusb,btrtl,hci_uart} drivers/net/tun net/ipv6/ipv6; do
+        if ! grep -Fxq "kernel/$driver.ko" "$LINUX_DIR/modules.builtin"; then
+            log "ERROR: missing built-in radio component $driver" >&2
+            return 1
+        fi
+    done
 }
 
 apply_docker_netfilter_kconfig() {
@@ -340,7 +399,7 @@ verify_docker_netfilter_kconfig() {
     [ "$missing" -eq 0 ]
 }
 
-# USB modem set (Первая сборка.docx + scripts/01-system.sh). One home for the
+# USB serial bridges and modem set (Первая сборка.docx + scripts/01-system.sh). One home for the
 # set — it must be RE-applied after EVERY olddefconfig/syncconfig pass, same
 # as the docker set: applied once before the first olddefconfig only, the
 # real SMP build ended with USB_NET_QMI_WWAN silently UNSET (its dependency
@@ -363,7 +422,8 @@ apply_usb_modem_kconfig() {
     for sym in \
         USB_NET_DRIVERS MII \
         USB_USBNET USB_NET_CDCETHER USB_NET_CDC_NCM USB_NET_CDC_MBIM USB_NET_QMI_WWAN \
-        USB_SERIAL USB_SERIAL_OPTION USB_ACM
+        USB_SERIAL USB_SERIAL_OPTION USB_ACM \
+        USB_SERIAL_CP210X USB_SERIAL_CH341 USB_SERIAL_FTDI_SIO
     do
         ./scripts/config --module "$sym" || log "WARN: could not set CONFIG_${sym}=m"
     done
@@ -377,6 +437,12 @@ verify_usb_modem_kconfig() {
             *=y|*=m) ;;
             *) log "ERROR: missing USB-modem CONFIG_${sym} (got: ${val:-unset})" >&2; missing=1 ;;
         esac
+    done
+    for sym in USB_SERIAL_CP210X USB_SERIAL_CH341 USB_SERIAL_FTDI_SIO; do
+        if ! grep -Fxq "CONFIG_${sym}=m" "$cfg"; then
+            log "ERROR: USB bridge CONFIG_${sym}=m required" >&2
+            missing=1
+        fi
     done
     [ "$missing" -eq 0 ]
 }
@@ -413,33 +479,43 @@ verify_usb_audio_kconfig() {
 
 # Artifact truth after `make linux`: a verified .config is not proof the
 # modules landed (the modem set passed its kconfig verify while usbnet.ko was
-# absent from the modules tgz). Both .ko must be in the target tree that the
+# absent from the modules tgz). All required .ko must be in the target tree that the
 # modules tgz is packed from (tools/buildroot/README.md «После сборки на VM»)
 # AND newer than the marker touched right before `make linux` — a `make linux`
 # that skipped its install step (a stale buildroot stamp) leaves the previous
 # build's tree in place, and those .ko must not count as this build's output.
 # (modules_install itself copies with plain cp, so a real install is always
 # newer than the marker.)
-USB_AUDIO_BUILD_MARK="$BR_DIR/output/.sa02m-usb-audio-build-mark"
+USB_BUILD_MARK="$BR_DIR/output/.sa02m-usb-build-mark"
 
-mark_usb_audio_build() {
-    mkdir -p "$(dirname "$USB_AUDIO_BUILD_MARK")"
-    touch "$USB_AUDIO_BUILD_MARK"
+mark_usb_build() {
+    mkdir -p "$(dirname "$USB_BUILD_MARK")"
+    touch "$USB_BUILD_MARK"
 }
 
 verify_usb_audio_modules() {
-    local ver=$1 mod_dir="$BR_DIR/output/target/lib/modules/$1" missing=0 ko
+    verify_usb_modules "$1" snd-usb-audio snd-usbmidi-lib || return 1
+    log "USB-audio modules present in $BR_DIR/output/target/lib/modules/$1 (snd-usb-audio, snd-usbmidi-lib)"
+}
+
+verify_usb_serial_modules() {
+    verify_usb_modules "$1" usbserial cdc-acm cp210x ch341 ftdi_sio || return 1
+    log "USB serial modules present in $BR_DIR/output/target/lib/modules/$1"
+}
+
+verify_usb_modules() {
+    local mod_dir="$BR_DIR/output/target/lib/modules/$1" missing=0 ko
+    shift
     [ -d "$mod_dir" ] || { log "ERROR: no module tree $mod_dir after make linux" >&2; return 1; }
-    [ -f "$USB_AUDIO_BUILD_MARK" ] || { log "ERROR: build marker $USB_AUDIO_BUILD_MARK missing" >&2; return 1; }
-    for ko in snd-usb-audio snd-usbmidi-lib; do
+    [ -f "$USB_BUILD_MARK" ] || { log "ERROR: build marker $USB_BUILD_MARK missing" >&2; return 1; }
+    for ko in "$@"; do
         if [ -z "$(find "$mod_dir" \( -name "${ko}.ko" -o -name "${ko}.ko.gz" -o -name "${ko}.ko.xz" -o -name "${ko}.ko.zst" \) \
-                -newer "$USB_AUDIO_BUILD_MARK" -print -quit)" ]; then
-            log "ERROR: ${ko}.ko missing from $mod_dir or not rebuilt by this make linux (USB microphone will not bind)" >&2
+                -newer "$USB_BUILD_MARK" -print -quit)" ]; then
+            log "ERROR: ${ko}.ko missing from $mod_dir or not rebuilt by this make linux" >&2
             missing=1
         fi
     done
-    [ "$missing" -eq 0 ] || return 1
-    log "USB-audio modules present in $mod_dir (snd-usb-audio, snd-usbmidi-lib)"
+    [ "$missing" -eq 0 ]
 }
 
 # olddefconfig/syncconfig must not block on NEW symbols when buildroot runs make linux.
@@ -457,6 +533,7 @@ kconfig_finalize_noninteractive() {
     apply_docker_netfilter_kconfig
     apply_usb_modem_kconfig
     apply_usb_audio_kconfig
+    apply_radio_kconfig || return 1
     if [ "$profile" = rt ]; then
         ./scripts/config --set-val PREEMPT_RT y 2>/dev/null || true
         ./scripts/config --set-str LOCALVERSION "" 2>/dev/null || true
@@ -469,12 +546,14 @@ kconfig_finalize_noninteractive() {
     apply_docker_netfilter_kconfig
     apply_usb_modem_kconfig
     apply_usb_audio_kconfig
+    apply_radio_kconfig || return 1
     yes '' | make ARCH=arm syncconfig >/dev/null
     apply_sa02m_boot_kconfig
     apply_docker_netfilter_kconfig
     apply_usb_modem_kconfig
     apply_usb_audio_kconfig
-    # The trio above wrote raw =y/=m lines into an already-synced .config —
+    apply_radio_kconfig || return 1
+    # The helpers above wrote raw =y/=m lines into an already-synced .config —
     # UNSYNCED truth. One final olddefconfig resolves dependencies so this
     # function RETURNS a dependency-resolved config: the profile verifies
     # that run after finalize then check SYNCED truth, and buildroot's
@@ -482,6 +561,7 @@ kconfig_finalize_noninteractive() {
     # verifies passed on just-written =m lines the build then discarded
     # (the QMI_WWAN-unset / missing-usbnet.ko artifact class).
     yes '' | make ARCH=arm olddefconfig >/dev/null
+    verify_radio_kconfig || return 1
     cd "$BR_DIR"
 }
 
@@ -522,9 +602,11 @@ cmd_build_kernel_smp_only() {
     log "linux build + install..."
     rm -f ./output/build/linux-custom/.stamp_{built,installed,target_installed,images_installed}
     rm -rf ./output/target/lib/modules/6.1.0-rc6
-    mark_usb_audio_build
+    mark_usb_build
     make linux
+    verify_radio_build || return 1
     verify_usb_audio_modules 6.1.0-rc6 || return 1
+    verify_usb_serial_modules 6.1.0-rc6 || return 1
     log "SMP artifacts:"
     ls -la output/images/zImage output/images/*.dtb 2>/dev/null || true
     find output/target/lib/modules -maxdepth 1 -type d -name '6.1*' 2>/dev/null || true
@@ -560,9 +642,11 @@ cmd_build_kernel_only() {
     kconfig_finalize_noninteractive rt || return 1
     log "linux build + install..."
     rm -f ./output/build/linux-custom/.stamp_{built,installed,target_installed,images_installed}
-    mark_usb_audio_build
+    mark_usb_build
     make linux
+    verify_radio_build || return 1
     verify_usb_audio_modules 6.1.0-rc6-rt4 || return 1
+    verify_usb_serial_modules 6.1.0-rc6-rt4 || return 1
     log "Artifacts:"
     ls -la output/images/zImage output/images/*.dtb 2>/dev/null || true
     find output/target/lib/modules -maxdepth 1 -type d -name '6.1*' 2>/dev/null || true
@@ -581,8 +665,13 @@ cmd_build() {
     rm -rf ./output/build/linux-custom
     make linux-patch
     apply_kernel_security_fixes
+    if [ "$SA02M_RADIO_BSP" = 1 ]; then
+        make linux-configure
+        apply_kconfig_snippets
+    fi
     log "Building (may take 1-2 hours)..."
     make -j"$(nproc)"
+    verify_radio_build || return 1
     log "Artifacts:"
     ls -la output/images/zImage output/images/*.dtb 2>/dev/null || true
     ls -d output/target/lib/modules/6.1.0-rc6-rt4 2>/dev/null || true
@@ -613,7 +702,7 @@ SMP (no RT, Docker netfilter) — for web kernel switch / lower CPU load:
   build-kernel-smp — extract → configure → SMP kconfig → linux (no RT)
   build         — full make (slow, sk_qt5 entire image)
 
-Env: BR_DIR, RT_PATCH_URL, DEFCONFIG_OUT
+Env: BR_DIR, RT_PATCH_URL, DEFCONFIG_OUT, SA02M_RADIO_BSP=1 (optional BLE HCI + IPv6/TUN)
 EOF
 }
 
@@ -630,4 +719,6 @@ main() {
     esac
 }
 
-main "$@"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+fi

@@ -45,6 +45,7 @@ import logging
 import threading
 from typing import Any, Callable, Iterable, Optional, Tuple
 
+from ..config import wb_dali, zigbee
 from .reload_watch import RetainedGrace
 
 # The bridge's values (opt/sa02m-modbus-mqtt/bridge_mqtt.py): paho's default
@@ -238,16 +239,16 @@ class MqttLink:
 
     # -- commands (Socket.IO thread) ------------------------------------------
     def publish_command(self, topic: str, payload: str) -> None:
-        """QoS 1, never retained; raises instead of queueing while deaf.
-
-        Residual, named: a drop landing between the check and paho's own
-        socket test leaves the message in paho's queue (it re-sends after the
-        next CONNACK). On the loopback broker paho notices a closed socket
-        within its select wake-up, so the window is milliseconds wide.
+        """DALI and Zigbee use QoS 0 to avoid replay on reconnect. Other commands
+        keep QoS 1 and can be queued by Paho if the socket drops mid-call.
         """
-        if not self._connected.is_set():
+        client = self._client
+        if not self._connected.is_set() or client is None:
             raise ConnectionError("MQTT broker not connected")
-        info = self._client.publish(topic, payload, qos=1, retain=False)
+        if wb_dali.command_topic(topic):
+            return wb_dali.publish_command(client, topic, payload)
+        qos = 0 if topic.startswith(zigbee.COMMAND_ROOT) else 1
+        info = client.publish(topic, payload, qos=qos, retain=False)
         rc = _rc_value(getattr(info, "rc", 0))
         if rc != 0:
             raise ConnectionError("MQTT publish refused (rc=%s)" % rc)

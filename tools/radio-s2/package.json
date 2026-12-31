@@ -1,0 +1,10 @@
+{
+  "name": "sa02m-zjs-host",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pinned optional Z-Wave JS service for the SA-02m bench",
+  "dependencies": {
+    "@zwave-js/server": "3.13.0",
+    "zwave-js": "15.34.0"
+  }
+}

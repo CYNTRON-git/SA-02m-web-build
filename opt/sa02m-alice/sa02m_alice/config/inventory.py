@@ -30,7 +30,7 @@ import stat
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..common.config_store import file_fingerprint
-from . import bridge_families
+from . import bridge_families, wb_inventory, zigbee
 from .bridge_roster import picker_id
 
 # Channel groups, in the order the picker renders them. `other` holds the
@@ -437,33 +437,48 @@ def _bridge_yaml():
     return None, None
 
 
-def bridge_config_fingerprint():
+def bridge_config_fingerprint(*, include_live=True):
     from . import topics
     paths = (*topics.YAML_CANDIDATES, bridge_families.INDEX, bridge_families.PRODUCER)
-    return tuple(file_fingerprint(p) for p in paths)
+    files = tuple(file_fingerprint(p) for p in paths)
+    return files + (wb_inventory.availability_revision(),) if include_live else files
 
 
 def led_readonly_source(*, follow_changes=False):
-    """Classify LED readings, optionally keeping a running consumer current."""
+    """Protect LED telemetry and verify WB receiver identity on every command."""
     from . import topics
     families = {}
+    wb_channel = wb_inventory.binding_source(follow_changes=follow_changes)
     unavailable = False
     previous_files = None
     retry = False
 
     def refresh():
         nonlocal families, unavailable, previous_files, retry
-        files = bridge_config_fingerprint() if follow_changes else ()
+        files = bridge_config_fingerprint(include_live=False) if follow_changes else ()
         if files != previous_files or retry:
-            updated, unavailable = bridge_families.load_families(topics.YAML_CANDIDATES, topics._load_yaml)
+            updated, unavailable = bridge_families.load_families(topics.YAML_CANDIDATES, wb_channel.load_yaml)
             families = bridge_families.merge_families(families, updated)
             # A failed live read can be repaired in place with identical stat fields.
             retry = follow_changes and updated is None
             previous_files = files
         return files, retry, unavailable
 
-    def readonly(topic):
+    def wb_command_error(capability):
+        return wb_inventory.command_error(capability, wb_channel(capability.get("mqtt")))
+
+    def readonly(topic, *, capability=None):
         path = str(topic or "").strip()
+        mid, tag = zigbee.split(path)
+        if mid:
+            return not zigbee.writable(mid, tag)
+        # A WB control can share a name with an LED reading (e.g. di_1).
+        # Classify by the registered owner before looking at control names.
+        channel = wb_channel(path)
+        if capability is not None and (channel is not None or "wb_binding" in capability):
+            return bool(wb_inventory.command_error(capability, channel))
+        if channel is not None:
+            return not channel.get("command_supported")
         if not path.startswith("/devices/"):
             return False
         # A legacy manual binding may name the command address itself. The
@@ -481,6 +496,8 @@ def led_readonly_source(*, follow_changes=False):
         match = re.fullmatch(r"led-COM[1-5]-([1-9][0-9]{0,2})", device_id)
         return bool(match and int(match[1]) <= 247)
 
+    readonly.wb_channel = wb_channel
+    readonly.wb_command_error = wb_command_error
     readonly.refresh = refresh
     return readonly
 
@@ -740,18 +757,27 @@ def build_mqtt_inventory() -> Dict[str, Any]:
     devices: List[Dict[str, Any]] = []
     configured = bridge_families.yaml_devices(doc) or ()
     live_rows = live_cache_rows(picker_id(dev) for dev in configured)
+    builtin = list(_homeconnect_entries())
+    audio = _audio_entry()
+    if audio:
+        builtin.append(audio)
+    builtin.append(_controller_entry())
+    reserved = {picker_id(dev) for dev in configured} | {dev["id"] for dev in builtin}
+    builtin.extend(zigbee.entries(reserved))
+    wb = wb_inventory.catalogue(
+        configured, live_rows, allow_commands=isinstance((doc or {}).get("devices"), list),
+        reserved=(dev["id"] for dev in builtin))
+    devices.extend(wb.values())
     for dev in configured:
+        if picker_id(dev) in wb or wb_inventory.is_wb(dev):
+            continue
         entry = _device_entry(dev, live_rows)
         if entry:
             devices.append(entry)
     # The board's own controls are always offered, so the picker is never empty
     # on a fresh board (the guarantee list_mqtt_topics has carried since
     # 1.0.6.22 — the topics are DERIVED from the live device id).
-    devices.extend(_homeconnect_entries())
-    audio = _audio_entry()
-    if audio:
-        devices.append(audio)
-    devices.append(_controller_entry())
+    devices.extend(builtin)
     devices.sort(key=_device_sort_key)
     return {
         "ok": True,

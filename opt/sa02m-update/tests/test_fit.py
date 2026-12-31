@@ -152,6 +152,43 @@ class TestApplicationFit(unittest.TestCase):
                     self.build()
                 self.assertFalse(self.image.exists())
 
+    def test_no_partial_radio_deployment_in_application_fit(self):
+        # Even a previously signed input built by an older packer must not be
+        # wrapped as an application release if it edits a radio installation.
+        services = _sample_manifest()["services"]
+        for path in ("/opt/sa02m-radio/service.py", "/opt/sa02m-radio/vendor/zigpy/__init__.py",
+                     "/etc/systemd/system/sa02m-radio.service", "/etc/systemd/system/sa02m-radio-manager.path",
+                     "/etc/systemd/system/sa02m-radio.socket.d/override.conf"):
+            with self.subTest(path=path):
+                self.image = self.base / (Path(path).name + ".fit")
+                self.make(deploy=[dict(src="www/network_config/index.html", dst=path,
+                                       owner="root:root", mode="0644")])
+                with self.assertRaisesRegex(PackageError, "radio"):
+                    self.build()
+                self.assertFalse(self.image.exists())
+        mutations = (
+            dict(delete=["/opt/sa02m-radio/service.py"]),
+            dict(services=dict(services, restart=["sa02m-radio"])),
+            dict(services=dict(services, enable=["sa02m-radio.socket"])),
+            dict(services=dict(services, restart_if_active=["sa02m-radio-manager"])),
+            dict(services=dict(services, health=dict(services["health"], units_active=["sa02m-radio"]))),
+            dict(services=dict(services, restart_if_changed={"sa02m-radio.service": "/opt/"})),
+        )
+        for n, changes in enumerate(mutations):
+            self.image = self.base / f"management-{n}.fit"
+            with self.subTest(changes=changes):
+                self.make(**changes)
+                with self.assertRaisesRegex(PackageError, "radio"):
+                    self.build()
+                self.assertFalse(self.image.exists())
+
+    def test_historical_fit_keeps_its_existing_readback_contract(self):
+        manifest = self.make(services=dict(_sample_manifest()["services"], restart=["sa02m-radio"]))
+        body = self.package.read_bytes()
+        self.image.write_bytes(fit._header(manifest, len(body), hashlib.sha256(body).digest()) + body)
+        self.assertTrue(self.verify()["signature_ok"])
+        self.assertEqual(self.output.read_bytes(), body)
+
     def test_compatibility_and_max_file_include_header(self):
         self.build()
         for runner, installed in (("1.0.8.2", "1.0.8.2"), ("1.0.8.7", "1.0.8.8")):

@@ -1,0 +1,39 @@
+[Unit]
+Description=SA-02m dedicated OpenThread RCP host
+BindsTo=sa02m-radio.service
+After=sa02m-radio.service network-online.target
+ConditionPathExists=/etc/sa02m-thread.json
+ConditionPathExists=/dev/net/tun
+StartLimitBurst=3
+StartLimitIntervalSec=300
+
+[Service]
+Type=simple
+User=root
+Group=sa02m-radio
+UMask=0117
+StateDirectory=sa02m-thread
+StateDirectoryMode=0700
+RuntimeDirectory=sa02m-thread
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3.12 -IB /opt/sa02m-thread/host.py
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE
+DevicePolicy=closed
+DeviceAllow=char-ttyUSB rw
+DeviceAllow=char-ttyACM rw
+DeviceAllow=/dev/net/tun rw
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+MemoryMax=36M
+TasksMax=12
+TimeoutStopSec=15
+Restart=no
+StandardOutput=null
+StandardError=null

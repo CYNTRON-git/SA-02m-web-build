@@ -5,6 +5,12 @@
 
 ---
 
+## 1.0.8.15 - USB radios, Wiren Board devices and Home controls (December 2026)
+
+- **USB and Home.** Detect supported SONOFF, Nordic, ASUS and Z-Wave.Me adapters. Show the radio panel on discovery and start the installed radio service on USB events. Assign one owner per interface and require confirmation before opening a network. Expose verified channels to Home and Rules through separate MQTT command queues.
+- **Wiren Board.** Add device widgets, DALI lamp controls and scenes. The flasher filters WB images by device signature and retains MR application checks for the selected model.
+- **Radio delivery.** Install the radio service and its ARM dependencies only from the offline bundle built by `scripts/pack-radio.py`. Follow the [radio2 installation guide](tools/buildroot/radio-lts/README.md) for optional Thread, Matter and Z-Wave JS hosts. A FIT update leaves the active kernel unchanged. The LTS RT and SMP images are bench candidates pending native boot, recovery and physical adapter tests.
+
 ## 1.0.8.14 - Сохранение MAC и активации MPLC (декабрь 2026)
 
 - Перед перезапуском служб подписанное обновление сохраняет подтверждённый адрес eth0 активной лицензии. Для перехода с 1.0.8.13 используйте FIT из файла. Старый путь через GitHub не запускает эту миграцию.

@@ -31,6 +31,10 @@
     portActionBusy: false,
     lastScanConfigKey: '',
     lastScanRequest: null,
+    wbScanPort: '',
+    wbFirmwarePort: '',
+    wbActionBusy: false,
+    wbUnsaved: false,
     configOpen: false,
     configBusy: false,
     configLinkBusy: false,
@@ -388,7 +392,10 @@
       return;
     }
 
+    state.wbScanPort = '';
+    replaceScannedDevices(snap.devices || []);
     state.scanJobId = jobId;
+    renderDevices();
     persistJobId('scan', jobId);
     setScanButtons();
     state.scanStream = openStream(jobId, {
@@ -498,6 +505,7 @@
 
   /** End of scan: clear job/busy first, then re-enable Scan (hardpi scanfix). */
   async function finalizeScanEnd(jobId, portKey, endState) {
+    const scanRows = state.devices;
     state.scanJobId = null;
     state.scanPending = false;
     state.scanArbitrationActive = false;
@@ -506,8 +514,13 @@
     try {
       if (jobId) {
         const snap = await apiGet('/jobs/' + jobId);
+        if (state.devices !== scanRows) return;
+        // Only a completed snapshot can bind a result to a physical port.
+        state.wbScanPort = endState === 'done' && (!snap.state || snap.state === 'done')
+          && (!snap.port || snap.port === portKey) ? portKey : '';
         replaceScannedDevices((snap.devices || []).map(d => Object.assign({}, d)));
         renderDevices();
+        if (state.selectedDeviceIndices.size) renderFirmware();
       }
     } catch (_) {}
     const portRec = portKey ? state.ports.find(p => p.key === portKey) : null;
@@ -949,9 +962,16 @@
     const flashRunning = state.flashPending || !!state.flashJobId;
     const globalBusy = isFlasherOperationActive();
     const jobBusy = !!(port && port.active_job) || globalBusy;
+    $('tab-flasher')?.querySelectorAll?.('.flasher-wb-action')
+      .forEach(btn => { btn.disabled = state.wbActionBusy || jobBusy || state.portActionBusy; });
     const hasReservations = state.ports.some(p => p.reserved || p.restore_pending || (p.released_services && p.released_services.length));
     const managedN = port && Array.isArray(port.managed_services) ? port.managed_services.length : 0;
     const selectedDevices = selectedDevicesForFlash();
+    const portKey = port?.key || '';
+    if (state.wbFirmwarePort !== portKey) {
+      state.wbFirmwarePort = portKey;
+      if (state.wbScanPort && selectedDevices.some(d => window.mqttWbScan?.inspect(d))) renderFirmware();
+    }
     const anyChecked = selectedDevices.length > 0;
     const fwEntry = selectedFirmwareEntry();
     const hasFw = !!fwEntry;
@@ -972,7 +992,7 @@
       } else {
         scanBtn.textContent = 'Сканировать';
         scanBtn.classList.remove('is-cancel');
-        scanBtn.disabled = !port || !port.exists || flashRunning || jobBusy || state.portActionBusy;
+        scanBtn.disabled = !port || !port.exists || flashRunning || jobBusy || state.portActionBusy || state.wbActionBusy;
         scanBtn.title = 'Сканировать шину RS-485';
       }
     }
@@ -993,7 +1013,7 @@
       } else {
         flashBtn.classList.remove('is-cancel');
         updateFlashButtonLabel(selectedDevices.length);
-        flashBtn.disabled = !port || !port.exists || scanRunning || jobBusy || !(anyChecked && fwReady) || flashBlocked;
+        flashBtn.disabled = !port || !port.exists || scanRunning || jobBusy || !(anyChecked && fwReady) || flashBlocked || state.wbActionBusy;
         flashBtn.title = 'Прошить выбранные устройства';
       }
     }
@@ -1137,6 +1157,7 @@
     const devs = selectedDevicesForFlash();
     if (!devs.length) return '';
     if (devs.some(targetNeedsFirmwareIdentification)) return null;
+    if (devs.some(d => resolveDeviceFlashRoute(d.signature) === 'wb')) return 'wb';
     const fams = new Set(devs.map(d => manifestDeviceForSignature(d.signature)).filter(Boolean));
     return fams.size === 1 ? [...fams][0] : '';
   }
@@ -1147,6 +1168,10 @@
     if (family === null) return [];
     const targets = selectedDevicesForFlash();
     entries = entries.filter(e => targets.every(d => mrApplicationAllows(e, d.signature)));
+    if (family === 'wb') {
+      return entries.filter(e => !e.flash_error && isWbfwFirmwareFile(e.file)
+        && !firmwareSelectionMismatch(targets, e));
+    }
     if (family) entries = entries.filter(e => !e.flash_error);
     entries = entries.filter(e => e.device || !(e.signatures || []).some(s =>
       normalizeProductToken(stripBootloaderSignatureSuffix(s)) === 'ENMETER'));
@@ -1164,7 +1189,8 @@
     const family = selectedDeviceFamily();
     const visible = firmwareEntriesForFamily(visibleFirmwareEntries(), family);
     if (!visible.length) {
-      list.textContent = family === null ? t('Требуется опознание семейства устройства по регистру 290.') :
+      list.textContent = family === 'wb' ? uiT('нет прошивки для этого устройства') :
+        family === null ? t('Требуется опознание семейства устройства по регистру 290.') :
         t('Нет скачанных прошивок. Нажмите «Скачать» или выберите .fw вручную.');
       state.selectedFirmwareKey = '';
     } else {
@@ -1307,7 +1333,14 @@
   }
 
   function targetNeedsFirmwareIdentification(device) {
-    return !!device.signature_inferred || firmwareIdentityMissing(device.signature);
+    if (device.identity_error || device.signature_inferred || firmwareIdentityMissing(device.signature)) return true;
+    if (resolveDeviceFlashRoute(device.signature) !== 'wb') {
+      return !!(device.wb_model || device.wb_serial || /^wb-/.test(device.template));
+    }
+    // An unbound WB row is never a firmware target, even before the scanner loads.
+    if (!state.wbScanPort || state.wbScanPort !== $('flasher-port')?.value) return true;
+    const wb = window.mqttWbScan?.inspect?.(device);
+    return !wb?.eligible || !wb.full || device.serial !== wb.serial || duplicateModbusAddressOnLine(device, state.devices);
   }
 
   function isMpModuleSignatureForFirmwareHint(sig) {
@@ -1494,6 +1527,10 @@
     if (routeErr) return routeErr;
     const devKind = deviceProductKindForFlash(signature);
     const fwKind = firmwareProductKindFromEntry(entry);
+    if (fwKind === 'wb' && (!Array.isArray(entry.signatures)
+        || !entry.signatures.includes(stripBootloaderSignatureSuffix(signature)))) {
+      return uiT('Идентификация не подтверждена');
+    }
     if (!devKind || !fwKind) return '';
     if (devKind === fwKind) return '';
     return 'Выберите корректную прошивку';
@@ -1778,21 +1815,124 @@
     restoreSelectionByKeys(selectedKeys);
   }
 
+  function wbAction(label, action, className) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-sm flasher-wb-action ' + (className || '');
+    btn.textContent = label;
+    btn.style.whiteSpace = 'normal';
+    btn.style.maxWidth = '100%';
+    btn.style.height = 'auto';
+    btn.addEventListener('click', ev => {
+      ev.stopPropagation();
+      if (state.wbActionBusy || state.portActionBusy || isFlasherOperationActive()) return;
+      action();
+    });
+    return btn;
+  }
+
+  function verifyWbOnBus(device) {
+    const via = $('mqtt-scan-via'), port = $('mqtt-scan-port'), baud = $('mqtt-scan-baud');
+    const range = $('mqtt-scan-range');
+    if (!via || !port || !baud || !range || !state.wbScanPort) return;
+    via.value = 'com';
+    port.value = '/dev/' + state.wbScanPort.replace(/^\/dev\//, '');
+    baud.value = String(device.baudrate);
+    if (!port.value || !baud.value) return toast(uiT('Идентификация не подтверждена'), 'warn');
+    if (Number(range.value) < Number(device.address)) range.value = '247';
+    window.switchTab?.('mqtt');
+    window.mqttShowScanModal?.();
+  }
+
+  async function applyWbAction(rows) {
+    state.wbActionBusy = true;
+    syncActionButtons();
+    const status = $('flasher-wb-status');
+    if (status) status.textContent = rows ? uiT('Загрузка') : uiT('Применение настроек');
+    try {
+      if (rows) {
+        const result = await window.mqttWbScan.add(rows, state.wbScanPort);
+        if (result.added) state.wbUnsaved = true;
+        if (status) status.textContent = result.message;
+      } else if (await window.mqttSaveAndApply()) {
+        state.wbUnsaved = false;
+        if (status) status.textContent = uiT('Настройки сохранены.');
+      } else if (status) {
+        status.textContent = window.mqttWbScan?.applyError?.() || uiT('Сохранение настроек не подтверждено');
+      }
+    } catch (err) {
+      if (status) status.textContent = uiT('Ошибка:') + ' ' + err.message;
+    } finally {
+      state.wbActionBusy = false;
+      renderWbSaveAction();
+      syncActionButtons();
+    }
+  }
+
+  function renderWbSaveAction() {
+    const actions = $('flasher-wb-actions');
+    if (!actions) return;
+    const save = $('flasher-wb-save');
+    if (!state.wbUnsaved) {
+      if (save) save.remove();
+    } else if (!save) {
+      const btn = wbAction(uiT('Сохранить и применить'), () => applyWbAction(), 'btn-primary');
+      btn.id = 'flasher-wb-save';
+      actions.appendChild(btn);
+    }
+  }
+
+  function renderWbActions(table, rows) {
+    const wrap = table.closest('.flasher-table-wrap');
+    if (!wrap) return;
+    let actions = $('flasher-wb-actions');
+    if (!rows.length && !state.wbUnsaved) {
+      actions?.remove();
+      return;
+    }
+    if (!actions) {
+      actions = document.createElement('div');
+      actions.id = 'flasher-wb-actions';
+      actions.className = 'flasher-port-actions';
+      const status = document.createElement('span');
+      status.id = 'flasher-wb-status';
+      status.setAttribute('role', 'status');
+      actions.appendChild(status);
+      wrap.after(actions);
+    }
+    $('flasher-wb-add-all')?.remove();
+    if (rows.length) {
+      const btn = wbAction(uiT('+ Добавить все') + ' · WB · ' + state.wbScanPort, () => applyWbAction(rows));
+      btn.id = 'flasher-wb-add-all';
+      actions.prepend(btn);
+    }
+    renderWbSaveAction();
+  }
+
   function renderDevices() {
     if (shouldSortDevicesTable()) sortDevicesByAddress();
-    const tbody = $('flasher-devices-table').querySelector('tbody');
+    const table = $('flasher-devices-table');
+    const tbody = table?.querySelector('tbody');
+    if (!tbody) return;
+    const wbRows = [];
     tbody.innerHTML = '';
     if (!state.devices.length) {
       tbody.innerHTML = '<tr><td colspan="6" class="flasher-empty">Устройств не найдено.</td></tr>';
+      renderWbActions(table, wbRows);
       updateFlashControls();
       return;
     }
     state.devices.forEach((d, idx) => {
       const tr = document.createElement('tr');
       let rowClickTimer = null;
+      const wb = window.mqttWbScan?.inspect(d);
+      const configurable = !wb && !d.identity_error && isDeviceConfigSupported(d);
+      const verify = !configurable && (wb || resolveDeviceFlashRoute(d.signature) === 'wb');
+      const conflict = verify && duplicateModbusAddressOnLine(d, state.devices);
+      const eligible = wb?.eligible && !conflict;
       tr.classList.add('is-selectable');
       if (state.selectedDeviceIndices.has(idx)) tr.classList.add('is-selected');
-      if (isDeviceConfigSupported(d)) {
+      if (configurable) {
         tr.classList.add('flasher-device-config-row');
       }
       tr.innerHTML = `
@@ -1803,18 +1943,52 @@
         <td>${escapeHtml(d.bootloader_version || '—')}${firmwareBlUpdateHintForDevice(d)}</td>
         <td>${escapeHtml(String(d.baudrate || '—'))} ${escapeHtml(String(d.parity || ''))}${escapeHtml(String(d.stopbits || ''))}</td>
       `;
+      if (verify) {
+        const [, serialCell, modelCell, versionCell, bootloaderCell] = tr.cells;
+        const serial = eligible ? wb.serial : null;
+        serialCell.textContent = serial ? serialHex(serial) : '—';
+        if (serial) {
+          const number = document.createElement('div');
+          number.className = 'flasher-sub';
+          number.textContent = String(serial);
+          serialCell.appendChild(number);
+        }
+        versionCell.textContent = eligible && d.wb_fw ? d.wb_fw : '—';
+        if (!eligible) bootloaderCell.textContent = '—';
+        const detail = document.createElement('div');
+        detail.className = 'flasher-sub';
+        modelCell.style.whiteSpace = 'normal';
+        modelCell.style.overflowWrap = 'anywhere';
+        modelCell.style.maxWidth = '10.5rem';
+        detail.style.whiteSpace = 'normal';
+        detail.style.maxWidth = '10rem';
+        detail.textContent = conflict ? uiT('Конфликт адресов Modbus. Эти адреса не опрашиваются и не добавляются.')
+          : eligible ? wb.support : uiT('Идентификация не подтверждена');
+        if (wb?.model && wb.model !== d.signature) modelCell.textContent = wb.model + ' · ' + (d.signature || '—');
+        modelCell.appendChild(detail);
+        if (state.wbScanPort && eligible && wb.full && d.address && d.baudrate && d.stopbits) {
+          wbRows.push(d);
+          modelCell.appendChild(wbAction(uiT('Добавить') + ' · ' + state.wbScanPort,
+            () => applyWbAction([d]), 'flasher-wb-add'));
+        } else if (state.wbScanPort && window.mqttShowScanModal) {
+          const check = wbAction('MQTT · ' + state.wbScanPort, () => verifyWbOnBus(d), 'flasher-wb-verify');
+          check.title = uiT('Поиск устройств на шине') + ' · ' + check.textContent;
+          check.setAttribute('aria-label', check.title);
+          modelCell.appendChild(check);
+        }
+      }
       tbody.appendChild(tr);
       tr.addEventListener('click', () => {
         if (rowClickTimer) clearTimeout(rowClickTimer);
         rowClickTimer = setTimeout(() => {
           rowClickTimer = null;
-          if (!state.devices[idx]) return;
+          if (state.devices[idx] !== d) return;
           toggleDeviceSelection(idx);
           renderDevices();
           renderFirmware();  // re-filter «Доступные прошивки» to the selected device's family
         }, 220);
       });
-      if (isDeviceConfigSupported(d)) {
+      if (configurable) {
         tr.addEventListener('dblclick', (ev) => {
           if (rowClickTimer) {
             clearTimeout(rowClickTimer);
@@ -1825,6 +1999,7 @@
         });
       }
     });
+    renderWbActions(table, wbRows);
     updateFlashControls();
   }
 
@@ -5863,7 +6038,7 @@
   }
 
   function scanDeviceRowKey(dev) {
-    const wbSerial = Number(dev && dev.wb_scan_serial);
+    const wbSerial = Number(dev && (dev.wb_scan_serial ?? dev.wb_serial));
     if (Number.isFinite(wbSerial) && wbSerial > 0 && wbSerial !== 0xFFFFFFFF) {
       return 'wb:' + String(wbSerial >>> 0);
     }
@@ -5899,6 +6074,18 @@
       return;
     }
     const prev = state.devices[idx] || {};
+    // Never assemble WB identity from different rows of the final snapshot.
+    if (state.wbScanPort) {
+      const found = window.mqttWbScan?.inspect(dev), prior = window.mqttWbScan?.inspect(prev);
+      if (found || prior) {
+        if (!found?.eligible || !prior?.eligible || found.serial !== prior.serial ||
+            ['address', 'baudrate', 'parity', 'stopbits', 'signature', 'wb_model', 'wb_fw', 'template']
+              .some(field => dev[field] !== prev[field])) {
+          prev.identity_error = 'WB identity conflict';
+        }
+        return;
+      }
+    }
     const merged = Object.assign({}, prev);
     Object.keys(dev || {}).forEach((field) => {
       merged[field] = mergeScanField(prev[field], dev[field]);
@@ -5976,8 +6163,9 @@
   }
 
   async function startScanJob(body, scanConfigKey, logIntro) {
-    if (state.scanJobId || state.scanPending) return false;
+    if (state.scanJobId || state.scanPending || state.wbActionBusy) return false;
 
+    state.wbScanPort = '';
     state.devices = [];
     state.selectedDeviceIndices.clear();
     renderDevices();
@@ -6261,6 +6449,13 @@
   /* ── Инициализация ────────────────────────────────────────────────────── */
 
   function wireEvents() {
+    window.addEventListener('mqtt-config-applied', () => {
+      if (!state.wbUnsaved) return;
+      state.wbUnsaved = false;
+      renderWbSaveAction();
+      const status = $('flasher-wb-status');
+      if (status) status.textContent = uiT('Настройки сохранены.');
+    });
     $('flasher-port').addEventListener('change', updatePortHint);
     $('flasher-refresh-ports-btn').addEventListener('click', loadPorts);
     $('flasher-release-port-btn').addEventListener('click', releasePortPollers);

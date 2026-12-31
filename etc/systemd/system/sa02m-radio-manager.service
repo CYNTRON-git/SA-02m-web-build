@@ -1,0 +1,30 @@
+[Unit]
+Description=SA-02m demand-based radio service coordinator
+After=systemd-udevd.service local-fs.target
+StartLimitIntervalSec=60
+StartLimitBurst=20
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3.12 -IB /opt/sa02m-radio/manager.py
+Restart=on-failure
+RestartSec=8
+RuntimeDirectory=sa02m-radio-manager
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+MemoryMax=32M
+TasksMax=8
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

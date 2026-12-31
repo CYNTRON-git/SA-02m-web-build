@@ -203,10 +203,13 @@ def _controller_device_id() -> str:
 
 
 def _topics_from_yaml(doc: Any) -> List[str]:
-    out: Set[str] = set()
-    for dev in yaml_devices(doc) or ():
+    from . import inventory, wb_inventory
+    rows = yaml_devices(doc) or ()
+    wb = wb_inventory.catalogue(rows, {}, allow_commands=False)
+    out: Set[str] = set(inventory.inventory_topics({"devices": list(wb.values())}))
+    for dev in rows:
         did = picker_id(dev)
-        if not did:
+        if not did or did in wb or wb_inventory.is_wb(dev):
             continue
         controls = dev.get("controls") or dev.get("Channels") or []
         if isinstance(controls, dict):

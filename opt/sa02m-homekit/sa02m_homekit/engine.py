@@ -21,6 +21,7 @@ from collections import deque
 from typing import Any, Callable, Deque, Dict, List, Mapping, Optional, Set, Tuple
 
 from sa02m_alice.common import constants as AC
+from sa02m_alice.config import zigbee
 
 from . import constants as C
 from . import projection as P
@@ -146,6 +147,9 @@ class Engine:
                 mid = mqtt_device_of(topic)
                 if mid:
                     by_mid.setdefault(mid, set()).add(did)
+                    if zigbee.device_id(mid):
+                        # A single LWT covers all adapters, including saved BLE sensors.
+                        by_topic.setdefault(zigbee.HEARTBEAT, set()).add(did)
         counters: Dict[str, Tuple[str, int, str, Any]] = {}
         for spec in proj.accessories:
             for index, svc in enumerate(spec.services):

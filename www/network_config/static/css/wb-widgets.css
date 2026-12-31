@@ -1,0 +1,227 @@
+/* WB shares the Devices title fitter, status pill and KPI measurements. */
+#tab-devices .dev-card--wb {
+  container-type: inline-size;
+  cursor: default;
+}
+#tab-devices .dev-card--wb .widget-title { padding-right: 70px; }
+#tab-devices .dev-card--wb .dev-body { min-width: 0; }
+#tab-devices .wb-telemetry {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+#tab-devices .dev-card--wb .dev-pill.ok,
+#tab-devices .wb-feedback[data-state="confirmed"],
+#tab-devices .wb-relay[aria-pressed="true"],
+#tab-devices .wb-signal.is-on {
+  color: var(--chip-green-fg);
+  background: var(--chip-green-bg);
+}
+#tab-devices .dev-card--wb .dev-pill.bad,
+#tab-devices .wb-feedback[data-state="error"],
+#tab-devices .wb-metrics .dev-kpi.wb-alarm,
+#tab-devices .wb-metrics .dev-kpi-sub.wb-alarm {
+  color: var(--chip-red-fg);
+  background: var(--chip-red-bg);
+}
+#tab-devices .wb-feedback[data-state="pending"],
+#tab-devices .wb-feedback[data-state="unknown"] {
+  color: var(--chip-orange-fg);
+  background: var(--chip-orange-bg);
+}
+#tab-devices .wb-meta,
+#tab-devices .wb-feedback,
+#tab-devices .wb-metrics .dev-kpi-sub,
+#tab-devices .wb-metrics .dev-kpi-idx {
+  color: var(--text-sec);
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-snug);
+  overflow-wrap: anywhere;
+}
+#tab-devices .wb-meta { margin-top: -6px; }
+#tab-devices .wb-feedback {
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-panel);
+}
+/* Collapse unused KPI tracks without orphaning the third DALI bus on phones. */
+#tab-devices .dev-card--wb .wb-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(calc((100% - 16px) / 3), 1fr));
+}
+#tab-devices .dev-card--wb .wb-buses {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+#tab-devices .wb-metrics .dev-kpi {
+  gap: 2px;
+  padding: 8px 5px;
+}
+#tab-devices .wb-metrics .dev-kpi-idx { font-weight: 700; }
+#tab-devices .wb-metrics .dev-kpi-sub { max-width: 100%; }
+#tab-devices .wb-metrics .wb-alarm .dev-kpi-val,
+#tab-devices .wb-metrics .wb-alarm .dev-kpi-idx { color: inherit; }
+#tab-devices .wb-dali-host {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  font-size: var(--fs-subhead);
+}
+#tab-devices .wb-dali-host .dev-fan-btn,
+#tab-devices .wb-dali-host .dev-mtd-set {
+  min-height: var(--tap);
+  overflow-wrap: anywhere;
+}
+#tab-devices .wb-relays,
+#tab-devices .wb-levels {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+}
+#tab-devices .wb-relays { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#tab-devices .wb-relay,
+#tab-devices .wb-level {
+  min-height: var(--tap);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: var(--bg-panel);
+  font-size: var(--fs-subhead);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+#tab-devices .wb-relay {
+  cursor: pointer;
+  padding: 6px 4px;
+  border: 1px solid var(--border-md);
+}
+#tab-devices .wb-relay[aria-pressed="true"] { border-color: currentColor; }
+#tab-devices .wb-relay:enabled:hover { border-color: var(--cyan); }
+#tab-devices .wb-level {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: 8px;
+  padding: 0 8px;
+}
+#tab-devices .wb-level output { min-width: 4ch; text-align: right; }
+#tab-devices .wb-level input[type="range"] {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--tap);
+  margin: 0;
+  accent-color: var(--cyan);
+  cursor: pointer;
+}
+#tab-devices .wb-relay:focus-visible,
+#tab-devices .wb-level input:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+#tab-devices .wb-signals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+#tab-devices .wb-signal {
+  max-width: 100%;
+  border-radius: var(--radius-xs);
+  padding: 4px 7px;
+  color: var(--text-sec);
+  background: var(--bg-panel);
+  font-size: var(--fs-footnote);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+#tab-devices .wb-relay:disabled,
+#tab-devices .wb-level input[type="range"]:disabled {
+  cursor: not-allowed;
+  border-style: dashed;
+}
+#tab-devices .dev-stale .wb-relay,
+#tab-devices .dev-stale .wb-signal,
+#tab-devices .dev-stale .wb-level {
+  color: var(--text-sec);
+  background: var(--bg-panel);
+  border-color: var(--border-md);
+}
+#tab-devices .dev-card--wb .dev-body > :empty { display: none; }
+
+#tab-devices .wb-lamp-line {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+#tab-devices .wb-lamp-line .wb-relay,
+#tab-devices .wb-lamp-line .wb-dali-add {
+  min-height: var(--tap);
+  padding: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#tab-devices .wb-lamp-line .wb-relay[aria-pressed="true"] {
+  color: var(--chip-green-fg);
+  background: var(--chip-green-bg);
+}
+#tab-devices .wb-lamp[data-home-id] .wb-dali-add:disabled {
+  opacity: 1;
+  color: var(--text-sec);
+  background: var(--bg-panel);
+  border-color: var(--border);
+}
+#tab-devices .wb-lamp .wb-level {
+  grid-template-columns: auto minmax(0, 1fr) 6ch;
+}
+#tab-devices .wb-lamp .wb-level output { white-space: nowrap; }
+#tab-devices .wb-lamp .wb-level input:disabled { opacity: .55; }
+
+/* The narrowest cards occur just above the three-column breakpoint. */
+@container (max-width: 295px) {
+  #tab-devices .wb-lamp .dev-card-title {
+    font-size: var(--fs-footnote);
+    line-height: 18px;
+    letter-spacing: 0;
+  }
+  #tab-devices .wb-lamp .wb-level {
+    grid-template-columns: minmax(0, 1fr) 6ch;
+    gap: 0;
+    padding-top: 8px;
+  }
+  #tab-devices .wb-lamp .wb-level input { grid-area: 2 / 1 / 3 / 3; }
+  #tab-devices .wb-lamp .wb-level output { grid-area: 1 / 2; }
+  #tab-devices .wb-relays { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #tab-devices .dev-card--wb .wb-metrics {
+    grid-template-columns: repeat(auto-fit, minmax(calc((100% - 8px) / 2), 1fr));
+  }
+  #tab-devices .dev-card--wb .wb-buses {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: auto;
+  }
+  #tab-devices .wb-buses .dev-kpi {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+  }
+  #tab-devices .wb-buses .dev-kpi-idx,
+  #tab-devices .wb-buses .dev-kpi-row { grid-column: 1 / -1; }
+}
+
+.wb-dali-scenes {min-width:0; width:100%}
+.dali-scene-panel {padding:8px 0; border-top:1px solid var(--border);margin-top:6px; font-size:13px}
+.dali-scene-panel summary {cursor:pointer; font-weight:600; padding:5px 0}
+.dali-scene-note {font-size:12px;margin-block:4px}
+.dali-row,.dali-create {display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px}
+.dali-scene-panel .btn {font-size:12px; min-height:36px; padding:6px 9px}
+.dali-row span {overflow-wrap:anywhere;flex:1 1 110px}
+.dali-create input {font:inherit; min-width:0; padding:6px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);min-height:36px}
+.dali-create .dali-name {flex:1 1 110px}
+.dali-create .dali-level {width:72px}
+
+@container (max-width: 305px) {
+  .wb-lamp .dali-row, .wb-lamp .dali-create {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .wb-lamp .dali-create { grid-template-columns: minmax(0, 1fr) auto; }
+  .wb-lamp .dali-row span,
+  .wb-lamp .dali-save { grid-column: 1 / -1; }
+}

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Create an offline pilot from committed bytes; never connects to a board."""
 import argparse
+import ast
 import hashlib
 import json
 from pathlib import Path
@@ -23,6 +24,24 @@ EXACT = (
     "etc/systemd/system/sa02m-home-api.service",
     "etc/systemd/system/sa02m-rules.service",
 )
+# The registry, Web picker and Rules must agree on the same receiver and
+# write policy. Older Home pilot commits predate WB and Zigbee entirely.
+WB_RUNTIME = (
+    "opt/sa02m-alice/sa02m_alice/client/converters.py",
+    "opt/sa02m-alice/sa02m_alice/client/mqtt_link.py",
+    "opt/sa02m-alice/sa02m_alice/config/api.py",
+    "opt/sa02m-alice/sa02m_alice/config/inventory.py",
+    "opt/sa02m-alice/sa02m_alice/config/models.py",
+    "opt/sa02m-alice/sa02m_alice/config/topics.py",
+    "opt/sa02m-alice/sa02m_alice/config/wb_dali.py",
+    "opt/sa02m-alice/sa02m_alice/config/wb_inventory.py",
+    "opt/sa02m-rules/sa02m_rules/capability_binding.py",
+    "opt/sa02m-rules/sa02m_rules/device_index.py",
+    "opt/sa02m-rules/sa02m_rules/engine.py",
+    "opt/sa02m-rules/sa02m_rules/lamp_scenes.py",
+    "opt/sa02m-rules/sa02m_rules/wb.py",
+)
+ZIGBEE = "opt/sa02m-alice/sa02m_alice/config/zigbee.py"
 PREFIX = "opt/sa02m-alice/sa02m_alice/home/"
 DOCS = ("docs/contracts/home-api-v1.md", "docs/contracts/home-api-v1-wire.json",
         "docs/contracts/home-api-v1-pilot.md")
@@ -48,7 +67,16 @@ def main():
     ref, base = commit(args.ref), commit(args.base)
     subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", base, ref], check=True)
     names = git("ls-tree", "-r", "--name-only", ref).decode().splitlines()
-    paths = sorted(set(EXACT) | {name for name in names if name.startswith(PREFIX) and name.endswith(".py")})
+    registry = git("show", ref + ":opt/sa02m-alice/sa02m_alice/client/device_registry.py")
+    imports = {alias.name for node in ast.walk(ast.parse(registry))
+               if isinstance(node, ast.ImportFrom) and node.module == "config"
+               for alias in node.names}
+    required = set(EXACT)
+    if imports.intersection(("wb_inventory", "wb_dali")):
+        required.update(WB_RUNTIME)
+    if "zigbee" in imports:
+        required.add(ZIGBEE)
+    paths = sorted(required | {name for name in names if name.startswith(PREFIX) and name.endswith(".py")})
     if not any(name.startswith(PREFIX) for name in paths) or not set(paths + list(DOCS)) <= set(names):
         raise ValueError("selected commit does not contain the complete Home API candidate")
     files = {"payload/" + name: git("show", ref + ":" + name) for name in paths}

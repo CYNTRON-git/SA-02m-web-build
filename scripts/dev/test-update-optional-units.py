@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # comment-mutation-proof-exempt: executes the shipped GitHub manifest builder, offline selector and full installers with real filesystem targets and a stateful systemctl adapter; no host service or network calls.
 """Web update followed by full refresh must preserve optional-service policy."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -118,13 +120,13 @@ install() {
             result = subprocess.run(['bash', str(target)], env=self.env, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, name+'\n'+result.stdout+result.stderr)
 
-    def offline_selection(self, inventory_paths):
+    def offline_selection(self, inventory_paths, *, dirty=False):
         spec = importlib.util.spec_from_file_location('offline_optional_unit_pack', ROOT/'scripts/pack-offline-update.py')
         pack = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(pack)
         inventory = subprocess.CompletedProcess([], 0, ('\0'.join(inventory_paths)+'\0').encode())
         with patch.object(pack, 'run', return_value=inventory):
-            return pack, pack.list_allowlisted_files(pack.load_allowlist_patterns())
+            return pack, pack.list_allowlisted_files(pack.load_allowlist_patterns(), dirty=dirty)
 
     def test_real_online_and_offline_manifests_exclude_only_optional_units(self):
         online = self.manifest()
@@ -141,6 +143,50 @@ install() {
         _, selected = self.offline_selection((*UNIT_PATHS, *CONTROLS))
         self.assertTrue(set(CONTROLS) <= set(selected))
         self.assertFalse(set(UNIT_PATHS) & set(selected))
+
+    def test_application_update_leaves_radio_installation_to_its_bundle(self):
+        panel = ('www/network_config/cgi-bin/zigbee.cgi', 'www/network_config/static/js/radios.js',
+                 'www/network_config/static/js/zigbee.js', 'www/network_config/static/css/zigbee.css',
+                 'opt/sa02m-alice/sa02m_alice/config/zigbee.py')
+        bundle = ('opt/sa02m-radio/service.py', 'opt/sa02m-radio/wheels-armhf.lock',
+                  'etc/systemd/system/sa02m-radio.service', 'etc/systemd/system/sa02m-radio.socket',
+                  'etc/systemd/system/sa02m-radio-manager.service', 'etc/systemd/system/sa02m-radio-manager.path',
+                  'etc/udev/rules.d/78-sa02m-radio.rules')
+        staged_only = ('opt/sa02m-radio/vendor/zigpy/__init__.py', 'opt/sa02m-radio/linux/bluez.deb',
+                       'etc/systemd/sa02m-radio.service', 'etc/systemd/system/sa02m-radio.socket.d/override.conf',
+                       'etc/systemd/system/sa02m-radio-hotplug.timer', 'opt/sa02m-radio-manager/manager.py')
+        for rel in (*panel, *bundle, *staged_only):
+            source = self.overlay/rel
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(b'fixture' if rel in staged_only else (ROOT/rel).read_bytes())
+        retained = ('opt/sa02m-radio/service.py', 'etc/systemd/system/sa02m-radio.socket',
+                    'var/lib/sa02m-radio/settings.json')
+        for rel in retained:
+            path = self.target/rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'previous')
+        online = self.apply_online()
+        for rel in retained:
+            self.assertEqual((self.target/rel).read_bytes(), b'previous')
+        self.assertFalse((self.target/'etc/systemd/system/sa02m-radio.service').exists())
+        tracked = (*CONTROLS, *panel, *bundle, *staged_only)
+        pack, selected = self.offline_selection(tracked)
+        self.assertFalse(set(selected) & set(bundle + staged_only))
+        self.assertEqual(selected, self.offline_selection(tracked, dirty=True)[1])
+        offline = pack.build_deploy_list(selected, pack.load_deploy_map())
+        for channel, deploy, services in [('online', online['deploy'], online['services']),
+                                          ('offline', offline, pack.build_services_block())]:
+            with self.subTest(channel=channel):
+                self.assertTrue(set(panel) <= {item['src'] for item in deploy})
+                self.assertFalse({item['src'] for item in deploy} & set(bundle + staged_only))
+                self.assertEqual([item['mode'] for item in deploy if item['src'] == panel[0]], ['0755'])
+                self.assertNotIn('sa02m-radio', json.dumps(services))
+        altered = pack.load_deploy_map()
+        altered['exact_rules'][panel[0]] = dict(dst='/opt/sa02m-radio/vendor/example.py',
+                                                owner='root:root', mode='0644')
+        with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            pack.build_deploy_list(selected, altered)
+        self.assertIn('radio installation', error.getvalue())
 
     def test_early_network_delivery_waits_for_boot(self):
         expected = {

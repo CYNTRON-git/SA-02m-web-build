@@ -76,9 +76,26 @@ class WbFactoryCatalog(unittest.TestCase):
                         self.assertTrue(item["hw"] and raw["enabled"] and not raw["wb_readonly"])
                         if raw["reg_type"] == "holding":
                             self.assertEqual((raw["min"], raw["max"], raw["format"]), (0, 100, "u16"))
+                            if key.startswith("wb-mao4"):
+                                suffix = "level" if "20ma" in key else "dimming_level"
+                                self.assertIn(raw["address"], range(16, 20))
+                                self.assertEqual(raw["name"], f"channel_{raw['address'] - 15}_{suffix}")
+                                self.assertEqual(raw.get("scale", 1), 0.1 if "20ma" in key else 1)
                         else:
-                            self.assertEqual(raw["reg_type"], "coil")
-                            self.assertEqual(raw["name"], f"relay_{raw['address'] + 1}")
+                            self.assertEqual((raw["reg_type"], raw["type"]), ("coil", "switch"))
+                            if key in ("wb-led", "wb-led-fw-3.8"):
+                                allowed = ("channel_1", "channel_2", "channel_3", "channel_4",
+                                           "channels_1_2", "channels_3_4", "channels_1_2_3_4",
+                                           "cct1", "cct2", "rgb_strip", None, "cct1_cct2")
+                                self.assertIn(raw["address"], range(12 if key.endswith("3.8") else 10))
+                                self.assertEqual(raw["name"], allowed[raw["address"]])
+                                self.assertIn("dimmer_mode", raw["condition"])
+                            elif key.startswith("wb-mao4"):
+                                suffix = "" if "20ma" in key else "_switch"
+                                self.assertIn(raw["address"], range(16, 20))
+                                self.assertEqual(raw["name"], f"channel_{raw['address'] - 15}{suffix}")
+                            else:
+                                self.assertEqual(raw["name"], f"relay_{raw['address'] + 1}")
                 self.assertTrue(active)
                 self.assertEqual(active, {c.name for c in parse_channels(dev, self.fail_channel)})
                 self.assertEqual(visible, {c["name"] for c in channel_catalog(doc)})

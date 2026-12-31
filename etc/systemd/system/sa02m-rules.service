@@ -30,7 +30,7 @@ ProtectHome=true
 PrivateTmp=true
 ProtectSystem=strict
 ReadWritePaths=/etc/sa02m-rules
-RuntimeDirectory=sa02m-rules
+RuntimeDirectory=sa02m-rules sa02m-rules-ui
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=restart
 

@@ -242,12 +242,24 @@ def path_matches(path: str, pattern: str) -> bool:
     return path == pattern or path.startswith(pattern.rstrip("/") + "/")
 
 
+def radio_installer_path(path: str) -> bool:
+    # A radio release is a single installer transaction. Its separately
+    # pinned wheelset, USB permissions and first-install policy travel together.
+    rel = Path(path).as_posix().lstrip("/")
+    return (rel.startswith(("opt/sa02m-radio/", "opt/sa02m-radio-")) or rel == "opt/sa02m-radio"
+            or rel == "etc/udev/rules.d/78-sa02m-radio.rules"
+            or (rel.startswith("etc/systemd/") and
+                any(part.startswith(("sa02m-radio.", "sa02m-radio@", "sa02m-radio-")) for part in rel.split("/"))))
+
+
 def list_allowlisted_files(patterns: list[str], *, dirty: bool = False) -> list[str]:
     options = ["--cached", "--others", "--exclude-standard"] if dirty else []
     r = run(["git", "ls-files", "-z", *options])
     tracked = [p.decode("utf-8").replace("\\", "/") for p in r.stdout.split(b"\0") if p]
     selected: list[str] = []
     for path in tracked:
+        if radio_installer_path(path):
+            continue
         # The optional adapter is installed with its complete runtime by its installer.
         if path == "etc/systemd/system/sa02m-phase-energy.service":
             continue
@@ -420,6 +432,8 @@ def build_deploy_list(
         if entry is None:
             skipped.append(rel)
             continue
+        if radio_installer_path(rel) or radio_installer_path(entry["dst"]):
+            _die(f"radio installation requires the complete ARM bundle: {rel}")
         if not DST_PREFIX_RE.match(entry["dst"]):
             _die(f"deploy dst not allowlisted by §2.2 regex: {entry['dst']} (src={rel})")
         tier = TIERED_DSTS.get(entry["dst"])

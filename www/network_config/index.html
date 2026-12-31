@@ -7,8 +7,10 @@
        iPhone top/bottom areas must match the page background, not a default). -->
   <meta name="theme-color" content="#161618" id="theme-color-meta">
   <title>СА-02м — Панель управления</title>
-  <link rel="icon" type="image/svg+xml" href="static/favicon_cyntron.svg?v=1.0.8.14&r=devhist1">
-  <link rel="stylesheet" href="static/css/main.css?v=1.0.8.14&r=ifwrite1">
+  <link rel="icon" type="image/svg+xml" href="static/favicon_cyntron.svg?v=1.0.8.15&r=devhist1">
+  <link rel="stylesheet" href="static/css/main.css?v=1.0.8.15&r=radio15">
+  <link rel="stylesheet" href="static/css/zigbee.css?v=1.0.8.15&r=radio2">
+  <link rel="stylesheet" href="static/css/wb-widgets.css?v=1.0.8.15&r=gears3">
   <script>try{var _lt=localStorage.getItem('sa02m-theme')==='light';if(_lt)document.documentElement.setAttribute('data-theme','light');var _m=document.getElementById('theme-color-meta');if(_m)_m.setAttribute('content',_lt?'#ececf3':'#161618');}catch(e){}</script>
 </head>
 <body>
@@ -21,8 +23,8 @@
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
     </button>
     <div class="topbar-logo">
-      <img class="topbar-logo-img" src="static/logo-vector_cyntron.svg?v=1.0.8.14&r=devhist1" height="28" width="120" alt="ЦИНТРОН" title="Сведения">
-      <img class="topbar-logo-chip" src="static/logo-chip_cyntron.svg?v=1.0.8.14&r=devhist1" height="28" width="28" alt="ЦИНТРОН" title="Сведения">
+      <img class="topbar-logo-img" src="static/logo-vector_cyntron.svg?v=1.0.8.15&r=devhist1" height="28" width="120" alt="ЦИНТРОН" title="Сведения">
+      <img class="topbar-logo-chip" src="static/logo-chip_cyntron.svg?v=1.0.8.15&r=devhist1" height="28" width="28" alt="ЦИНТРОН" title="Сведения">
     </div>
     <div class="topbar-branding">
       <span class="topbar-brand-text" id="device-title">Сервер автоматизации СА-02м</span><span class="topbar-brand-short" id="device-title-short">СА-02м</span><span class="topbar-brand-ver" id="app-version" title="Версия веб-интерфейса"></span>
@@ -79,6 +81,11 @@
         <svg viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M8 14a4 4 0 1 0 8 0c0-2.5-2-4-4-6-2 2-4 3.5-4 6z"/><path d="M13 2L4 14h7l-1 8 10-14h-7z" opacity=".35"/></svg>
         <span class="nav-label" data-i18n="Устройства">Устройства</span>
       </div>
+
+      <button type="button" class="nav-item" id="nav-zigbee" data-tab="zigbee" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="11" r="2"/><path d="M12 13v8M8 21h8M7.8 6.8a6 6 0 0 0 0 8.4m8.4-8.4a6 6 0 0 1 0 8.4M5 4a10 10 0 0 0 0 14M19 4a10 10 0 0 1 0 14"/></svg>
+        <span class="nav-label">Zigbee</span>
+      </button>
 
       <div class="nav-item" data-tab="mqtt">
         <svg viewBox="0 0 24 24"><path d="M3 12h18M3 6h18M3 18h18"/><circle cx="9" cy="6" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="9" cy="18" r="2" fill="currentColor"/></svg>
@@ -1300,7 +1307,157 @@
         </div>
       </div><!-- /tab-flasher -->
 
-      <!-- ═══════════════════════════════════ MQTT TAB ═══════════════════════ -->
+      <!-- Zigbee network and local devices -->
+      <div class="tab-pane" id="tab-zigbee">
+        <div class="page-header zb-row">
+          <h2 id="rf-title">Сеть Zigbee</h2>
+          <button type="button" id="zb-refresh" class="btn">Обновить</button>
+        </div>
+        <div id="rf-switch" class="rf-switch" role="group" aria-label="Радиопротокол" hidden></div>
+        <p id="zb-stale" class="zb-alert" role="alert" hidden>Нет свежих данных. Проверьте связь с сервером.</p>
+        <p id="zb-message" role="status" hidden></p>
+        <div id="rf-panel" hidden>
+          <section class="widget rf-status">
+            <div class="zb-row">
+              <div class="zb-row zb-left">
+                <h3 id="rf-model"></h3>
+                <span id="rf-state" class="badge badge-unk" role="status"></span>
+              </div>
+              <select id="rf-adapter" aria-label="USB-адаптер"></select>
+            </div>
+            <p class="zb-note mono" id="rf-port"></p>
+            <p id="rf-info" class="zb-note"></p>
+            <p id="rf-tip" role="status"></p>
+            <div id="rf-controls" class="zb-row zb-left"></div>
+            <progress max="120" value="0" id="rf-progress" aria-label="Оставшееся время поиска" hidden></progress>
+          </section>
+          <section id="rf-results" class="widget" hidden>
+            <h3>Найдены для подключения</h3>
+            <p class="zb-note">Сопряжение выполняется на сервере Matter. После допуска обновите список.</p>
+            <ul id="rf-discovered"></ul>
+          </section>
+          <section id="rf-inventory" hidden>
+            <div class="zb-row zb-toolbar">
+              <h3 id="rf-count"></h3>
+              <div class="zb-views" role="group" aria-label="Вид устройств">
+                <button id="rf-grid" type="button" aria-pressed="true">Виджеты</button>
+                <button id="rf-rows" type="button" aria-pressed="false">Список</button>
+              </div>
+            </div>
+            <div class="rf-filter">
+              <input type="search" id="rf-query" placeholder="Поиск устройств" aria-label="Поиск устройств">
+              <select id="rf-filter" aria-label="Фильтр устройств"></select>
+            </div>
+            <p id="rf-empty" class="zb-note" role="status"></p>
+            <div id="rf-cards"></div>
+          </section>
+        </div>
+        <dialog id="rf-dialog" aria-labelledby="rf-question" aria-describedby="rf-context">
+          <form id="rf-form">
+            <h3 id="rf-question"></h3>
+            <p id="rf-context"></p>
+            <input id="rf-input" aria-labelledby="rf-question" required hidden>
+            <div class="zb-row">
+              <button type="button" class="btn" id="rf-cancel">Отмена</button>
+              <button class="btn btn-primary" type="submit" id="rf-accept">Подтвердить</button>
+            </div>
+          </form>
+        </dialog>
+        <section class="widget zb-coordinator" aria-labelledby="zb-title">
+          <div class="zb-row">
+            <div class="zb-row zb-left">
+              <svg class="zb-radio" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="11" r="2"/><path d="M12 13v8M8 21h8M7.8 6.8a6 6 0 0 0 0 8.4m8.4-8.4a6 6 0 0 1 0 8.4M5 4a10 10 0 0 0 0 14M19 4a10 10 0 0 1 0 14"/></svg>
+              <h3 id="zb-title">Координатор</h3>
+              <span class="badge badge-unk" id="zb-state" role="status">…</span>
+            </div>
+            <div class="zb-row" id="zb-actions">
+              <button type="button" id="zb-start" class="btn btn-primary" hidden>Запустить</button>
+              <button type="button" id="zb-more" class="btn" aria-expanded="false" aria-controls="zb-port" hidden>Подробнее</button>
+              <button type="button" id="zb-stop" class="btn" hidden>Остановить</button>
+              <button type="button" id="zb-form" class="btn btn-primary" hidden>Создать сеть</button>
+            </div>
+          </div>
+          <div class="zb-row zb-info">
+            <select id="zb-adapter" aria-label="USB-адаптер" hidden></select>
+            <strong id="zb-model"></strong>
+            <span class="mono" id="zb-port"></span>
+          </div>
+          <p id="zb-issue" class="zb-note" hidden></p>
+          <div class="zb-row" id="zb-pair" hidden>
+            <div class="zb-grow">
+              <strong id="zb-join-state"></strong>
+              <p id="zb-join-hint" class="zb-note"></p>
+            </div>
+            <button type="button" class="btn btn-primary" id="zb-join">Добавить устройство</button>
+            <button type="button" class="btn btn-warn" id="zb-close" hidden>Закрыть доступ</button>
+          </div>
+          <div id="zb-discovery" hidden>
+            <progress id="zb-progress" max="120" value="0" aria-label="Оставшееся время поиска"></progress>
+            <p id="zb-discovery-note" role="status"></p>
+            <p class="zb-note" id="zb-interviews"></p>
+            <button id="zb-show-new" type="button" class="btn" hidden>Показать новые</button>
+          </div>
+        </section>
+        <section id="zb-devices" aria-labelledby="zb-dev-title" hidden>
+          <div class="zb-row zb-toolbar">
+            <div class="zb-row zb-left">
+              <h3 id="zb-dev-title">Устройства</h3>
+              <span id="zb-count" class="zb-note"></span>
+            </div>
+            <div class="zb-views" role="group" aria-label="Вид устройств">
+              <button type="button" id="zb-grid" aria-pressed="true">
+                <svg class="zb-symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>
+                <span>Виджеты</span>
+              </button>
+              <button type="button" id="zb-rows" aria-pressed="false">
+                <svg class="zb-symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h1m5 0h12M3 12h1m5 0h12M3 19h1m5 0h12"/></svg>
+                <span>Список</span>
+              </button>
+            </div>
+          </div>
+          <div class="zb-filters">
+            <button id="zb-options" type="button" class="btn" aria-expanded="false" aria-controls="zb-filter zb-sort">Фильтры</button>
+            <input type="search" id="zb-search" placeholder="Поиск устройств" title="Поиск по имени, модели или ID" aria-label="Поиск устройств">
+            <select id="zb-filter" aria-label="Фильтр устройств">
+              <option value="all">Все устройства</option>
+              <option value="new">Недавно добавленные</option>
+              <option value="online">В сети</option>
+              <option value="offline">Нет связи</option>
+              <option value="battery">Низкий заряд</option>
+              <option value="lights">Свет и реле</option>
+              <option value="sensors">Датчики</option>
+            </select>
+            <select id="zb-sort" aria-label="Сортировка устройств">
+              <option value="default">По подключению</option>
+              <option value="name">По названию</option>
+              <option value="last">По времени связи</option>
+              <option value="charge">По заряду</option>
+            </select>
+          </div>
+          <div class="zb-row zb-left" id="zb-empty-box" hidden>
+            <p class="zb-note" id="zb-empty"></p>
+            <button type="button" class="btn" id="zb-clear">Сбросить фильтры</button>
+          </div>
+          <div id="zb-list"></div>
+        </section>
+        <dialog id="zb-dialog" aria-labelledby="zb-question" aria-describedby="zb-context">
+          <form id="zb-edit">
+            <h3 id="zb-question"></h3>
+            <p id="zb-context" class="zb-note"></p>
+            <label id="zb-channel-label" hidden>
+              <span>Радиоканал</span>
+              <select id="zb-channel"></select>
+            </label>
+            <input type="text" id="zb-name" maxlength="64" aria-label="Имя устройства" hidden>
+            <input type="range" id="zb-range" aria-labelledby="zb-question" hidden>
+            <input type="number" id="zb-number" required inputmode="numeric" aria-labelledby="zb-question" hidden>
+            <div class="zb-row">
+              <button type="button" class="btn" id="zb-cancel">Отмена</button>
+              <button type="submit" class="btn btn-primary" id="zb-confirm">Сохранить</button>
+            </div>
+          </form>
+        </dialog>
+      </div>
 
       <!-- ═══════════════════════════════ DEVICES (ДТВ / СЭ) ══════════════ -->
       <div id="tab-devices" class="tab-pane">
@@ -1879,31 +2036,35 @@
   </div>
 </div>
 
-<script src="static/js/i18n.js?v=1.0.8.14&r=presence83"></script>
-<script src="static/js/app.js?v=1.0.8.14&r=audio1"></script>
-<script src="static/js/app/status.js?v=1.0.8.14&r=mplcdeploy1"></script>
-<script src="static/js/app/hw.js?v=1.0.8.14&r=usbclock2"></script>
-<script src="static/js/app/rs485.js?v=1.0.8.14&r=presence83"></script>
-<script src="static/js/app/forms.js?v=1.0.8.14&r=tzkeep1"></script>
-<script src="static/js/app/services.js?v=1.0.8.14&r=services83"></script>
-<script src="static/js/app/misc.js?v=1.0.8.14&r=console83"></script>
-<script src="static/js/app/init.js?v=1.0.8.14&r=cloud53a"></script>
-<script src="static/js/app/nav.js?v=1.0.8.14&r=navscroll2"></script>
-<script src="static/js/flasher/led.js?v=1.0.8.14&r=led1"></script>
-<script src="static/js/flasher/bridge-relink.js?v=1.0.8.14&r=mtd1"></script>
-<script src="static/js/flasher/mtd.js?v=1.0.8.14&r=mtd3"></script>
-<script src="static/js/flasher.js?v=1.0.8.14&r=fl3"></script>
-<script type="module" src="static/js/mqtt.js?v=1.0.8.14&r=dtvauto1"></script>
-<script src="static/js/gateway.js?v=1.0.8.14&r=gwport2"></script>
-<script type="module" src="static/js/devices.js?v=1.0.8.14&r=presence83"></script>
-<script src="static/js/cloud.js?v=1.0.8.14&r=audit39a"></script>
-<script src="static/js/app/alice.js?v=1.0.8.14&r=alicepoll2"></script>
-<script src="static/js/app/smarthome.js?v=1.0.8.14&r=modalreader1"></script>
-<script src="static/js/app/homekit.js?v=1.0.8.14&r=syssub1"></script>
-<script src="static/js/app/homeconnect.js?v=1.0.8.14&r=syssub1"></script>
-<script src="static/js/app/agentapi.js?v=1.0.8.14&r=lean1"></script>
-<script src="static/js/app/audio.js?v=1.0.8.14&r=lmguard1"></script>
-<script src="static/js/devices-kpi-fit.js?v=1.0.8.14&r=kpifit1"></script>
+<script src="static/js/i18n.js?v=1.0.8.15&r=radio2"></script>
+<script src="static/js/app.js?v=1.0.8.15&r=multi1"></script>
+<script src="static/js/app/status.js?v=1.0.8.15&r=mplcdeploy1"></script>
+<script src="static/js/app/hw.js?v=1.0.8.15&r=usbclock2"></script>
+<script src="static/js/app/rs485.js?v=1.0.8.15&r=presence83"></script>
+<script src="static/js/app/forms.js?v=1.0.8.15&r=tzkeep1"></script>
+<script src="static/js/app/services.js?v=1.0.8.15&r=services83"></script>
+<script src="static/js/app/misc.js?v=1.0.8.15&r=console83"></script>
+<script src="static/js/app/init.js?v=1.0.8.15&r=cloud53a"></script>
+<script src="static/js/app/nav.js?v=1.0.8.15&r=navscroll2"></script>
+<script src="static/js/flasher/led.js?v=1.0.8.15&r=led1"></script>
+<script src="static/js/flasher/bridge-relink.js?v=1.0.8.15&r=mtd1"></script>
+<script src="static/js/flasher/mtd.js?v=1.0.8.15&r=mtd3"></script>
+<script src="static/js/flasher.js?v=1.0.8.15&r=wbmr15"></script>
+<script type="module" src="static/js/mqtt.js?v=1.0.8.15&r=gears3"></script>
+<script src="static/js/gateway.js?v=1.0.8.15&r=gwport2"></script>
+<script type="module" src="static/js/wb-dali-widget.js?v=1.0.8.15&r=wbcom1b"></script>
+<script type="module" src="static/js/wb-scenes.js?v=1.0.8.15&r=gears3"></script>
+<script type="module" src="static/js/devices.js?v=1.0.8.15&r=gears3"></script>
+<script src="static/js/cloud.js?v=1.0.8.15&r=audit39a"></script>
+<script src="static/js/app/alice.js?v=1.0.8.15&r=alicepoll2"></script>
+<script src="static/js/app/smarthome.js?v=1.0.8.15&r=radio2"></script>
+<script src="static/js/radios.js?v=1.0.8.15&r=radio2"></script>
+<script src="static/js/zigbee.js?v=1.0.8.15&r=multi1"></script>
+<script src="static/js/app/homekit.js?v=1.0.8.15&r=syssub1"></script>
+<script src="static/js/app/homeconnect.js?v=1.0.8.15&r=syssub1"></script>
+<script src="static/js/app/agentapi.js?v=1.0.8.15&r=lean1"></script>
+<script src="static/js/app/audio.js?v=1.0.8.15&r=lmguard1"></script>
+<script src="static/js/devices-kpi-fit.js?v=1.0.8.15&r=kpifit1"></script>
 
 <div id="dev-modal" class="dev-modal" hidden>
   <div class="dev-modal-backdrop" id="dev-modal-backdrop"></div>

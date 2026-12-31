@@ -161,6 +161,25 @@ def _publish(staged: Path, destination: Path) -> None:
         os.close(fd)
 
 
+def _check_application_scope(manifest: dict) -> None:
+    """Reject prebuilt installer-only changes before creating an application FIT."""
+    paths = [entry["dst"] for entry in manifest["deploy"]] + manifest["delete"]
+    for path in paths:
+        dst = Path(path).as_posix()
+        if dst == "/opt/sa02m-radio" or dst.startswith((
+            "/opt/sa02m-radio/", "/opt/sa02m-radio-", "/etc/systemd/system/sa02m-radio.",
+            "/etc/systemd/system/sa02m-radio@", "/etc/systemd/system/sa02m-radio-",
+        )):
+            raise PackageError("E_COMPAT", "radio installation requires the complete ARM bundle")
+    services = manifest["services"]
+    units = set(services["health"]["units_active"])
+    for action in ("enable", "stop_before_apply", "restart", "restart_if_active", "restart_if_changed"):
+        units.update(services.get(action) or ())
+    if any(name == "sa02m-radio" or name.startswith(("sa02m-radio.", "sa02m-radio@", "sa02m-radio-"))
+           for name in units):
+        raise PackageError("E_COMPAT", "radio unit policy belongs to the ARM installer")
+
+
 def _process(source, *, wrapped, destination, **validator_options):
     target = Path(destination) if destination is not None else None
     if target is not None and (target.exists() or target.is_symlink()):
@@ -173,6 +192,8 @@ def _process(source, *, wrapped, destination, **validator_options):
             manifest = info["manifest"]
             if not info["signature_ok"] or info["signature_key"] != manifest["signing_key_id"]:
                 raise PackageError("E_SIG", "unexpected package signing key")
+            if not wrapped:
+                _check_application_scope(manifest)
             expected = _header(manifest, size, digest)
             if wrapped and supplied != expected:
                 raise PackageError("E_HASH", "FIT metadata or package digest mismatch")

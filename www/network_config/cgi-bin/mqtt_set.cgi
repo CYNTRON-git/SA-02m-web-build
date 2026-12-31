@@ -81,7 +81,23 @@ fi
 # zeros so the JSON value and the MQTT payload stay a number. Fail-closed:
 # VAL never reaches a shell word as attacker text.
 case "$CONTROL" in
-    channel_[1-3]|*_brightness)
+    channel_[1-4]_level|dali_*_level)
+        # MAO4-20mA: 0..100 percent, exactly one tenth per wire step.
+        if ! [[ "$VAL" =~ ^([0-9]{1,3})(\.[0-9])?$ ]]; then
+            echo '{"ok":false,"error":"bad_value"}'
+            exit 0
+        fi
+        _w=$((10#${BASH_REMATCH[1]}))
+        _f="${BASH_REMATCH[2]:-}"
+        if (( _w > 100 )) || { (( _w == 100 )) && [ -n "$_f" ] && [ "$_f" != ".0" ]; }; then
+            echo '{"ok":false,"error":"bad_value"}'
+            exit 0
+        fi
+        VAL="${_w}${_f}"
+        ;;
+    # channel_1..3 are MDM3 integer levels but LED/MAO4-20mA switches.
+    # The bridge checks the actual selected template and rejects non-bits.
+    channel_[1-3]|channel_[1-4]_dimming_level|*_brightness)
         if ! [[ "$VAL" =~ ^[0-9]{1,3}$ ]] || (( 10#$VAL > 100 )); then
             echo '{"ok":false,"error":"bad_value"}'
             exit 0
@@ -102,7 +118,7 @@ case "$CONTROL" in
         fi
         VAL=$((10#$VAL))
         ;;
-    unit_on)
+    unit_on|dali_*_power)
         if [ "$VAL" != "0" ] && [ "$VAL" != "1" ]; then
             echo '{"ok":false,"error":"bad_value"}'
             exit 0

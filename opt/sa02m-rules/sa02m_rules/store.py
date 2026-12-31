@@ -21,7 +21,7 @@ import tempfile
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from sa02m_rules import device_index, http_guard
+from sa02m_rules import device_index, http_guard, wb
 from sa02m_rules.document_lock import command_lock
 
 LOG = logging.getLogger("sa02m-rules.store")
@@ -33,7 +33,7 @@ ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 #: publish out of on_boot into a restart loop).
 CAP_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,32}$")
 TEMPLATE_RE = re.compile(r"^[a-z0-9_]{2,32}$")
-BUTTON_INPUT_RE = re.compile(r"^di_\d{1,2}$")
+BUTTON_INPUT_RE = re.compile(r"^(?:di_\d{1,2}|" + wb.INPUT + r")$")
 DEFAULT_PATH = os.environ.get("SA02M_RULES_PATH", "/etc/sa02m-rules/scenarios.json")
 RUNS_MAX = 50
 NOTIFY_MAX = 20
@@ -667,6 +667,8 @@ def _trigger_item(item: Any) -> Tuple[Optional[Dict[str, Any]], str]:
         inp = item.get("input")
         if isinstance(inp, str) and BUTTON_INPUT_RE.match(inp):
             row["input"] = inp
+        elif isinstance(inp, str) and inp.startswith(("input_", "front_panel_button_", "button_", "count_")):
+            return None, "bad_value"
     elif kind == "presence":
         if item.get("event") not in ("arrive", "leave"):
             return None, "bad_value"
@@ -831,10 +833,23 @@ def _action_item(item: Any, scene_only: bool,
         row["method"] = "POST" if str(item.get("method") or "").upper() == "POST" else "GET"
         if item.get("body") is not None:
             row["body"] = str(item.get("body"))[:2000]
+    if kind in _WRITE_KINDS and device_index.cap_short(row["cap"]).startswith("dali_da"):
+        return None, "unknown_target"
     if targets is not None and kind in _WRITE_KINDS:
         _topic, reason = targets.resolve(row["device"], row["cap"], row.get("instance", ""))
         if reason:
             return None, reason
+        key = device_index.state_key(device_index.cap_short(row["cap"]), row.get("instance"))
+        binding = getattr(targets, "bindings", {}).get((row["device"], key), {})
+        if kind == "ramp" or (kind == "set" and row.get("transition_s")):
+            if "wb_binding" in binding and not wb.valid_level(binding, row.get("to", row.get("value"))):
+                return None, "bad_value"
+        elif wb.gear_binding(binding):
+            if kind == "toggle":
+                if binding.get("type") != "devices.capabilities.on_off":
+                    return None, "bad_value"
+            elif not wb.valid_gear_value(binding, row.get("value")):
+                return None, "bad_value"
     return row, ""
 
 

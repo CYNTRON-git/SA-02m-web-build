@@ -1,0 +1,11 @@
+[Unit]
+Description=Observe SA-02m USB radio hotplug and operator policy
+
+[Path]
+PathChanged=/run/sa02m-radio-usb-event
+PathChanged=/etc/sa02m-radio-policy.json
+PathChanged=/etc/sa02m-matter.json
+Unit=sa02m-radio-manager.service
+
+[Install]
+WantedBy=multi-user.target

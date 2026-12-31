@@ -1,0 +1,29 @@
+[Unit]
+Description=Dedicated SA-02m BlueZ Mesh controller %i
+After=dbus.service
+Requires=dbus.service
+ConditionFileIsExecutable=/usr/libexec/bluetooth/bluetooth-meshd
+
+[Service]
+Type=dbus
+BusName=org.bluez.mesh
+ExecStart=/usr/bin/python3.12 -IB /opt/sa02m-radio/mesh_daemon.py %i
+User=root
+Group=root
+StateDirectory=sa02m-mesh-%i
+StateDirectoryMode=0700
+RuntimeDirectory=sa02m-mesh-%i
+RuntimeDirectoryMode=0755
+UMask=0077
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_BLUETOOTH AF_ALG AF_NETLINK
+Restart=no
+TimeoutStartSec=25
+TimeoutStopSec=10

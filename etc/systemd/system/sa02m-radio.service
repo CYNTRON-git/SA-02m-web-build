@@ -1,0 +1,37 @@
+[Unit]
+Description=SA-02m USB radio adapters
+Requires=sa02m-radio.socket
+After=mosquitto.service sa02m-radio.socket
+Wants=mosquitto.service
+
+[Service]
+Type=simple
+User=sa02m-radio
+Group=sa02m-radio
+StateDirectory=sa02m-radio
+StateDirectoryMode=0700
+RuntimeDirectory=sa02m-radio
+RuntimeDirectoryMode=0755
+UMask=0077
+ExecStart=/usr/bin/python3.12 -IB /opt/sa02m-radio/service.py
+# The hotplug manager retries with per-service backoff.
+Restart=no
+TimeoutStopSec=35
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryHigh=85M
+MemoryMax=110M
+TasksMax=28
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

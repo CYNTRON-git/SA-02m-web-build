@@ -1,0 +1,9 @@
+{
+    "name":"sa02m-matter-service",
+    "version":"1.0.0",
+    "private": true,
+    "dependencies": {
+        "@matter/nodejs":"0.18.2",
+        "matter-server":"1.6.2"
+    }
+}

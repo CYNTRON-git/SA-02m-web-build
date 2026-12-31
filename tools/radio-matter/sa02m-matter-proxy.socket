@@ -1,0 +1,13 @@
+[Unit]
+Description=Local SA-02m Matter Server WebSocket entry
+
+[Socket]
+ListenStream=/run/sa02m-matter.sock
+SocketUser=root
+SocketGroup=sa02m-radio
+SocketMode=0660
+RemoveOnStop=yes
+Backlog=8
+
+[Install]
+WantedBy=sockets.target

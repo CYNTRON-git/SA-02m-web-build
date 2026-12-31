@@ -5,7 +5,7 @@ from collections import defaultdict
 import json
 from pathlib import Path
 
-from generate import ROOT, sources
+from generate import ROOT, sources, writable
 
 
 def verify_register(model, raw, target, shift):
@@ -42,6 +42,8 @@ def verify_register(model, raw, target, shift):
 def verify(model, original, profile):
     rows = defaultdict(list)
     for row in profile["channels"]:
+        if row.get("readonly") is not (not writable(model, row)):
+            raise ValueError(f"unexpected output permission {model}/{row['name']}")
         for variant in row.get("wb_variants", [row]):
             rows[variant["wb_index"]].append((row, variant))
     if sorted(rows) != list(range(len(original["channels"]))):
@@ -63,6 +65,8 @@ def verify(model, original, profile):
     if len(params) != len(profile["parameters"]):
         raise ValueError(f"missing source parameter in {model}")
     for raw, target in zip(params, profile["parameters"]):
+        if target.get("readonly") is not True:
+            raise ValueError(f"writable parameter {model}/{target['id']}")
         if raw["id"] != target["id"] or raw.get("condition") != target.get("condition"):
             raise ValueError(f"parameter mismatch {model}/{target['id']}")
         verify_register(model, raw, target, shift)
@@ -77,16 +81,25 @@ def main():
     keys = json.loads((ROOT / "wb_profiles.json").read_text())
     totals = [0, 0]
     count = 0
+    outputs = 0
     for model in keys:
         profile = json.loads((ROOT / "templates" / f"config-{model}.json").read_text())
         wb = profile["wb"]
+        if wb["hw"] != keys[model]["hw"]:
+            raise ValueError(f"hardware index mismatch {model}")
+        for row in profile["device"]["channels"]:
+            if not row["readonly"]:
+                if not wb["hw"] or wb.get("subset"):
+                    raise ValueError(f"unidentified writable profile {model}")
+                outputs += 1
         if wb.get("subset"):
             continue  # The narrower TH variant has a dedicated offline test.
         channels, parameters = verify(model, source[wb["source"]], profile["device"])
         count += 1
         totals[0] += channels
         totals[1] += parameters
-    print(f"{count} source profiles, {totals[0]} channels, {totals[1]} parameters verified")
+    print(f"{count} source profiles, {totals[0]} channels, {totals[1]} parameters verified, "
+          f"{outputs} command targets")
 
 
 if __name__ == "__main__":

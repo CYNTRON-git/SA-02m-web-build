@@ -6,7 +6,7 @@
 'use strict';
 
 /** Версия веб-интерфейса — см. www/network_config/VERSION или scripts/sync-app-version.py */
-const APP_VERSION = '1.0.8.14';
+const APP_VERSION = '1.0.8.15';
 
 function uiT(s) {
   return window.sa02mI18n ? window.sa02mI18n.t(String(s)) : String(s);
@@ -488,6 +488,7 @@ function systemBindSubNav() {
 
 function switchTab(tab) {
   const navEl = document.querySelector('.nav-item[data-tab="' + tab + '"]');
+  if (tab === 'zigbee' && (!navEl || navEl.hidden)) return;
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
   document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
   if (navEl) navEl.classList.add('active');
@@ -517,6 +518,7 @@ function switchTab(tab) {
     refreshTimeReadouts();
   }
   if (tab === 'flasher' && window.flasherInit) window.flasherInit();
+  if (window.zigbeeTabChange) window.zigbeeTabChange(tab === 'zigbee');
   if (tab === 'devices' && window.devicesTabInit) window.devicesTabInit();
   if (tab !== 'devices' && window.devicesTabDestroy) window.devicesTabDestroy();
   if (tab === 'mqtt' && window.mqttTabInit) window.mqttTabInit();

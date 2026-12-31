@@ -147,6 +147,11 @@ def load_index(path: Optional[str] = None, *, write_blocker=None) -> DeviceIndex
         if not did:
             continue
         ix.devices.add(did)
+        invalid_device = getattr(ix.write_blocker, "invalid_device", None)
+        if invalid_device and invalid_device(d):
+            # Keep the ID reserved even for a broken pair. Do not fall back
+            # to the raw MQTT path or mirror the other lamp as its state.
+            continue
         caps = [c for c in d.get("capabilities") or [] if isinstance(c, dict)
                 and str(c.get("mqtt") or "").rstrip("/")]
         count: Dict[str, int] = {}
@@ -157,7 +162,10 @@ def load_index(path: Optional[str] = None, *, write_blocker=None) -> DeviceIndex
             topic = str(cap.get("mqtt")).rstrip("/")
             short = cap_short(str(cap.get("type") or ""))
             inst = _instance(cap)
-            readonly = cap.get("writable") is False or bool(ix.write_blocker(topic))
+            incompatible = getattr(ix.write_blocker, "incompatible", None)
+            mismatch = (bool(incompatible and incompatible(cap))
+                        or ("wb_binding" in cap and not incompatible))
+            readonly = cap.get("writable") is False or mismatch or bool(ix.write_blocker(topic))
             if not readonly:
                 ix.cap_types.setdefault(did, set()).add(short)
             keys: List[str] = []
@@ -185,7 +193,10 @@ def load_index(path: Optional[str] = None, *, write_blocker=None) -> DeviceIndex
                     continue
                 ix.cap_topics[(did, key)] = topic
                 ix.bindings[(did, key)] = copy.deepcopy(cap)
-                ix._add_topic(topic, (did, key))
+                # Do not accept observations from a replacement module as
+                # feedback for the previous module's saved action.
+                if not (mismatch and "wb_binding" in cap):
+                    ix._add_topic(topic, (did, key))
                 if readonly:
                     ix.readonly.add((did, key))
         for prop in d.get("properties") or []:

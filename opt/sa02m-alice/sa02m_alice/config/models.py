@@ -8,7 +8,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..common import constants as C
 from .device_types import CATALOG_DEVICE_TYPES
+from . import zigbee
 from .inventory import led_readonly_source
+from .wb_inventory import device_error, prepare_item
 
 # Tile icon allow-list (docs/contracts/alice-mqtt-mapping.md §Device document).
 DEVICE_ICONS = frozenset(C.DEVICE_ICONS)
@@ -523,8 +525,11 @@ def protect_led_readings(doc: Dict[str, Any], readonly=None) -> Dict[str, Any]:
     for dev in doc.get("devices") or ():
         if isinstance(dev, dict) and isinstance(dev.get("capabilities"), list):
             guarded = None
+            invalid_pair = device_error(dev)
             for index, cap in enumerate(dev["capabilities"]):
-                if isinstance(cap, dict) and cap.get("writable") is not False and readonly(cap.get("mqtt")):
+                if not isinstance(cap, dict) or cap.get("writable") is False:
+                    continue
+                if invalid_pair or readonly(cap.get("mqtt"), capability=cap):
                     if guarded is None:
                         guarded = list(dev["capabilities"])
                     guarded[index] = dict(cap, writable=False)
@@ -645,7 +650,15 @@ def validate_device(dev: Dict[str, Any], *, partial: bool = False) -> Tuple[Opti
                 normalised, err = _validate_mqtt_item(item, kind)
                 if err:
                     return None, err
-                if kind == "capability":
+                if zigbee.split(normalised["mqtt"])[0]:
+                    if not zigbee.valid_binding(normalised):
+                        return None, "invalid Zigbee binding"
+                    out.setdefault("alice_visible", False)
+                channel = led_readonly.wb_channel(normalised["mqtt"])
+                normalised, err = prepare_item(normalised, kind, channel)
+                if err:
+                    return None, err
+                if channel is None and kind == "capability":
                     normalised, err = _readonly_source_item(normalised, led_readonly)
                     if err:
                         return None, err
@@ -657,6 +670,9 @@ def validate_device(dev: Dict[str, Any], *, partial: bool = False) -> Tuple[Opti
             out[key] = cleaned
         else:
             out.setdefault(key, [])
+    err = device_error(out)
+    if err:
+        return None, err
     if _carel_mqtt_bound(out) and out.get("icon") in (None, "", "generic"):
         out["icon"] = "fan"
     if _led_mqtt_bound(out) and out.get("icon") in (None, "", "generic"):

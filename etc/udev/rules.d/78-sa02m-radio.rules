@@ -1,0 +1,21 @@
+# Grant access to documented models only. The service checks manufacturer,
+# serial number, duplicates and sysfs ancestry separately before opening.
+SUBSYSTEM=="tty", KERNEL=="ttyUSB[0-9]*", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ATTRS{product}=="SONOFF Dongle Plus MG24|SONOFF Dongle Lite MG21", GROUP="sa02m-radio", MODE="0660", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+SUBSYSTEM=="tty", KERNEL=="ttyUSB[0-9]*", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ATTRS{product}=="SONOFF Zigbee 3.0 USB Dongle Plus|SONOFF Zigbee 3.0 USB Dongle Plus V2|Sonoff Zigbee 3.0 USB Dongle Plus|Sonoff Zigbee 3.0 USB Dongle Plus V2", GROUP="sa02m-radio", MODE="0660", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+SUBSYSTEM=="tty", KERNEL=="ttyACM[0-9]*", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d4", ATTRS{product}=="SONOFF Zigbee 3.0 USB Dongle Plus V2", GROUP="sa02m-radio", MODE="0660", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+# Nordic firmware-specific CDC profiles. The DFU bootloader is deliberately absent.
+SUBSYSTEM=="tty", KERNEL=="ttyACM[0-9]*", ATTRS{idVendor}=="1915", ATTRS{idProduct}=="cafe", ATTRS{product}=="nRF528xx OpenThread Device", GROUP="sa02m-radio", MODE="0660", ENV{ID_MM_PORT_IGNORE}="1"
+SUBSYSTEM=="tty", KERNEL=="ttyACM[0-9]*", ATTRS{idVendor}=="2fe3", ATTRS{idProduct}=="0001", ATTRS{product}=="Zigbee NCP", GROUP="sa02m-radio", MODE="0660", ENV{ID_MM_PORT_IGNORE}="1"
+# The controller image uses devtmpfs without POSIX ACLs. Preserve dialout access.
+# Administrative selection is mandatory before a Serial API probe.
+SUBSYSTEM=="tty", KERNEL=="ttyACM[0-9]*", ATTRS{idVendor}=="0658", ATTRS{idProduct}=="0200|0280", OWNER="sa02m-radio", MODE="0660"
+SUBSYSTEM=="tty", KERNEL=="ttyUSB[0-9]*", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea70", ATTRS{product}=="*CP2105*|*Z-Station*", OWNER="sa02m-radio", MODE="0660"
+
+# Wake the systemd path only on candidate devices. The manager validates
+# strings, interfaces and identities. No device text is passed to a shell.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="10c4", ATTR{idProduct}=="ea60|ea70", RUN+="/usr/bin/touch /run/sa02m-radio-usb-event"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0658", ATTR{idProduct}=="0200|0280", RUN+="/usr/bin/touch /run/sa02m-radio-usb-event"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1915", ATTR{idProduct}=="cafe|521f|520f", RUN+="/usr/bin/touch /run/sa02m-radio-usb-event"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2fe3", ATTR{idProduct}=="0001|000b", RUN+="/usr/bin/touch /run/sa02m-radio-usb-event"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0b05", ATTR{idProduct}=="190e", RUN+="/usr/bin/touch /run/sa02m-radio-usb-event"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1a86", ATTR{idProduct}=="55d4", RUN+="/usr/bin/touch /run/sa02m-radio-usb-event"

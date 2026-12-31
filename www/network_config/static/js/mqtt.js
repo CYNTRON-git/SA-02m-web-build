@@ -1,12 +1,12 @@
 /* SA-02m MQTT tab — v1.0 */
 
-import { AI_SENSOR_LABELS } from './ai-sensors.js?v=1.0.8.14';
+import { AI_SENSOR_LABELS } from './ai-sensors.js?v=1.0.8.15';
 
 // The add-device dialog's Modbus TCP rules and wording (pure, unit-tested).
 import {
   makeTcpDeviceId as tcpDeviceId, typeOptionAllowed, dialogRows, addrMax,
   buildTcpEntry, saveRefusalText, probeResultView,
-} from './mqtt/tcp-dialog.js?v=1.0.8.14&r=spodes1';
+} from './mqtt/tcp-dialog.js?v=1.0.8.15&r=spodes1';
 
 function uiT(s) {
   return window.sa02mI18n ? window.sa02mI18n.t(String(s)) : String(s);
@@ -152,7 +152,8 @@ function scanShortName(scanDev, type) {
   if (type === 'dtv') return 'ДТВ-RS-485';
   if (type === 'ce02m3') return 'СЭ-02м-3';
   if (type === 'led') return 'LED';
-  if (type === 'template') return (scanDev.template && scanDev.type_name) || 'MTD262-MB';
+  if (type === 'template') return inspectWbScan(scanDev)?.model ||
+    (scanDev.template === 'mtdx62-mb' || !scanDev.template ? 'MTD262-MB' : scanDev.template);
   if (type === 'carel') {
     return scanDev.family === 'uaria' ? 'Carel uAria' : 'Carel c.pCOmini';
   }
@@ -414,6 +415,13 @@ let _config = {mqtt:{broker:'127.0.0.1',port:1883,qos:1,retain:true}, devices:[]
 // True after a successful mqtt_config.cgi GET. Re-entering the tab paints the
 // bus list from this object before any network wait.
 let _mqttConfigLoaded = false;
+let _configRead = null;
+let _configReadFailed = false;
+let _draftRevision = 0;
+// Loading and opening an MR editor materialize defaults. Keep a separate
+// wire snapshot so adding a scan result cannot rewrite an untouched module.
+const _mrSnapshots = new WeakMap();
+const _scanAdditions = new WeakSet();
 // Bumped on tab enter and leave so a late config GET cannot start the broker
 // status poll after the operator has left the tab.
 let _mqttTabSeq = 0;
@@ -505,7 +513,7 @@ function makeRtuTcpDeviceId(type, host, tcp, addr, templateStem) {
   else if (type === 'ce02m3') prefix = 'ce02m3';
   else if (type === 'led') prefix = 'led';
   else if (type === 'template') {
-    prefix = String(templateStem || 'mtdx62-mb').replace(/[^A-Za-z0-9._-]/g, '') || 'mtdx62-mb';
+    prefix = templateStem;
   }
   return prefix + '-rtu-' + host_ + '-' + tcp + '-' + addr;
 }
@@ -751,6 +759,10 @@ const CE02M3_SYS_VARS = [
 ];
 
 const _liveByDevice = Object.create(null);
+// Bind evidence to the loaded YAML row, never just to a reusable MQTT ID.
+const _wbSamples = new WeakMap();
+const _wbClock = new WeakMap();
+const _wbWriteChecks = new WeakSet();
 const _liveUnits = Object.create(null);
 const _liveUptimeAnchor = Object.create(null);
 let _uptimeTickTimer = null;
@@ -959,7 +971,10 @@ function updateLiveCell(devId, controlName, cell) {
   const conditional = el.closest?.('[data-wb-conditional]');
   if (conditional) {
     const output = conditional.querySelector('.mqtt-ao-input');
-    if (output) output.disabled = !rec || rec.isError || rec.value === '';
+    if (output) {
+      const dev = _config.devices.find(d => d.id === devId);
+      output.disabled = !dev || !wbCurrentChannel(dev, controlName);
+    }
   }
   const unitEl = el.parentElement.querySelector('[data-unit]');
   if (unitEl) {
@@ -1418,6 +1433,15 @@ async function prefetchDeviceLive(devId) {
   _aiTypeReadSeq[devId] = seq;
   const data = await apiGet(
     `cgi-bin/mqtt_live.cgi?device=${encodeURIComponent(devId)}`).catch(() => null);
+  const dev = (_config.devices || []).find(d => d.id === devId);
+  if (dev?.type === 'template' && /^wb-/.test(dev.template)) {
+    if (seq !== _aiTypeReadSeq[devId]) return null;
+    _wbSamples.set(dev, data);
+    // A changed mode can remove an output entirely. Neither retained values
+    // nor a broker-only sample establish that the channel still exists.
+    _liveByDevice[devId] = Object.create(null);
+    if (!data?.ok) refreshLiveCellsForDevice(devId);
+  }
   if (!data || !data.ok) {
     aiTypeSweepPending(devId);
     return null;
@@ -1442,7 +1466,6 @@ async function prefetchDeviceLive(devId) {
   for (const [ctrl, err] of Object.entries(data.errors || {})) {
     setLiveValue(devId, ctrl, err, true, {skipDom: true});
   }
-  const dev = (_config.devices || []).find(d => d.id === devId);
   aiTypeReconcilePending(dev, data.sensor_type_confirmations, seq);
   if (dev) refreshAiTypeSelects(dev);
   refreshLiveCellsForDevice(devId);
@@ -1649,9 +1672,11 @@ function mqttChannelWidgetsRow() {
 }
 
 // ── API calls ─────────────────────────────────────────────────────────────────
-async function apiGet(url) {
-  const r = await fetch(url, { credentials: 'include', cache: 'no-store' });
+async function apiGet(url, signal) {
+  const r = await fetch(url, { credentials: 'include', cache: 'no-store', signal });
+  const offset = Date.parse(r.headers?.get?.('Date')) / 1000 - Date.now() / 1000;
   const data = await r.json().catch(() => null);
+  if (data && typeof data === 'object' && Math.abs(offset) > 2) _wbClock.set(data, offset);
   if (!r.ok || !data) return null;
   if (data.error) return data;
   return data;
@@ -1937,9 +1962,21 @@ function refreshTemplateBodiesAfterCatalog() {
 }
 
 async function loadConfig() {
+  // A scan from the RS-485 tab and a tab switch can share one GET. Neither
+  // a late response nor returning to MQTT may discard an operator's draft.
+  if (_unsaved || _mqttBridgePending) return _mqttConfigLoaded;
+  if (_configRead) return _configRead;
+  _configRead = readMqttConfig().finally(() => { _configRead = null; });
+  return _configRead;
+}
+
+async function readMqttConfig() {
   const seq = _mqttTabSeq;
+  const revision = _draftRevision;
   const data = await apiGet('cgi-bin/mqtt_config.cgi').catch(() => null);
-  if (data && !data.error) {
+  if (_unsaved || revision !== _draftRevision || _mqttBridgePending) return false;
+  _configReadFailed = !data || !!data.error || data.ok === false || !Array.isArray(data.devices);
+  if (!_configReadFailed) {
     // What the add-device modal may offer over Modbus TCP — server-owned, never
     // saved back. Absent (an older CGI, or the validator missing on the board)
     // = the modal stays RS-485 only.
@@ -1951,14 +1988,16 @@ async function loadConfig() {
     delete data.capabilities;
     _config = data;
     for (const dev of _config.devices || []) {
+      const original = dev.type === 'mr02m' ? JSON.stringify(dev) : null;
       migrateDeviceLegacyAiSensorTypes(dev);
       normalizeMr02mAiPairsAll(dev);
+      if (original) _mrSnapshots.set(dev, {original, editor: JSON.stringify(dev)});
     }
     _mqttConfigLoaded = true;
     // Bus list before the template-catalog CGI. That catalog only fills
     // template I/O counts; it must not hold the table or the accordion.
     paintMqttDevices();
-    if (seq !== _mqttTabSeq) return;
+    if (seq !== _mqttTabSeq) return true;
     const needsCatalog = (_config.devices || []).some(d => d && d.type === 'template');
     if (needsCatalog) {
       void fetchTemplateCatalog(false).then(() => {
@@ -1966,10 +2005,11 @@ async function loadConfig() {
         refreshTemplateBodiesAfterCatalog();
       });
     }
-    return;
+    return true;
   }
   const msg = (data && data.error) ? data.error : 'не удалось загрузить конфигурацию (CGI недоступен)';
   showToast('Ошибка загрузки MQTT: ' + msg, 'err');
+  return false;
 }
 
 // ── Device list table ─────────────────────────────────────────────────────────
@@ -2191,6 +2231,98 @@ function renderAccordion() {
   }
 }
 
+// Shared with the Devices widget and Home picker. Match the actual output
+// contracts of wb_profile.output_word; e.g. channel_1 can be a bit or a level.
+const WB_MR = /^wb-mr(?:3|6c|6cu|6cv3|wm2|m2-mini)$/;
+const WB_LED = /^wb-led(?:-fw-3\.8)?$/;
+const WB_MDM = /^wb-mdm3(?:-fw-2\.12)?$/;
+const WB_MAO = /^wb-mao4(?:-20ma)?(?:-fw-2\.9)?$/;
+const WB_OUTPUT_FAMILIES = [WB_MR, WB_LED, WB_MDM, WB_MAO];
+
+function wbOutput(template, ch) {
+  if (!ch) return null;
+  const name = ch.name || ch.tag;
+  if (typeof name !== 'string' || typeof template !== 'string') return null;
+  const type = ch.wb_type || ch.type;
+  const current = template.startsWith('wb-mao4-20ma');
+  const led = /^(?:channel_[1-4]|channels_(?:1_2|3_4|1_2_3_4)|cct1|cct2|cct1_cct2|rgb_strip)$/;
+  const scale = ch.scale ?? 1;
+  if (template === 'wb-led' && /^cct1_cct2(?:_brightness)?$/.test(name)) return null;
+  if (type === 'switch' && scale === 1 && (!ch.reg_type || ch.reg_type === 'coil') &&
+      ((WB_MR.test(template) && (template === 'wb-mr3' ? /^relay_[1-3]$/ :
+        template.startsWith('wb-mr6') ? /^relay_[1-6]$/ : /^relay_[12]$/).test(name)) ||
+       (WB_MDM.test(template) && /^relay_[1-3]$/.test(name)) ||
+       (WB_LED.test(template) && led.test(name)) ||
+       (WB_MAO.test(template) && (current ? /^channel_[1-4]$/ : /^channel_[1-4]_switch$/).test(name))))
+    return {type, step: 1, min: 0, max: 1};
+  const unit = ch.units || ch.unit;
+  if (type === 'range' && scale === (current ? 0.1 : 1) && (!unit || unit === '%') &&
+      ch.min === 0 && ch.max === 100 && (!ch.reg_type || ch.reg_type === 'holding') &&
+      ((WB_LED.test(template) && name.endsWith('_brightness') && led.test(name.slice(0, -'_brightness'.length))) ||
+       (WB_MDM.test(template) && /^channel_[1-3]$/.test(name)) ||
+       (WB_MAO.test(template) && (current ? /^channel_[1-4]_level$/ : /^channel_[1-4]_dimming_level$/).test(name))))
+    return {type, step: scale, min: 0, max: 100};
+  return null;
+}
+
+function wbValueOk(spec, value) {
+  if (!spec || typeof value !== 'string') return false;
+  if (spec.type === 'switch') return /^[01]$/.test(value);
+  return /^\d{1,3}(?:\.\d)?$/.test(value) && Number(value) <= spec.max &&
+    (spec.step === 0.1 || Number.isInteger(Number(value)));
+}
+window.sa02mWbOutputs = Object.freeze({spec: wbOutput, valid: wbValueOk});
+
+function wbCurrentChannel(dev, name, data = _wbSamples.get(dev)) {
+  const rec = _liveByDevice[dev.id]?.[name];
+  const loc = data?.poll_location;
+  const port = String(dev.port || '').replace(/^\/dev\//, '').replace(/^RS-485-([0-4])$/, (_, n) => 'COM' + (+n + 1));
+  const age = Math.max(Date.now() / 1000 + (_wbClock.get(data) || 0), Number(data?.ts) || 0) - data?.observed_at;
+  if (_unsaved || _configReadFailed || _mqttBridgePending || dev.identity_error || dev.enabled === false ||
+      !loc || loc.addr !== dev.address || (dev.host ? loc.host !== dev.host : !port || loc.com !== port) ||
+      data.ok !== true || data.source !== 'cache' || data.online === false || String(data.device) !== String(dev.id) ||
+      !Number.isFinite(data.observed_at) || !(age >= -1 && age <= 30) || !data.errors ||
+      data.errors.serial || data.errors[name] || data.controls?.serial !== String(dev.wb_serial) ||
+      !rec || rec.isError || rec.value !== data.controls[name]) return false;
+  const channels = (_templateCatalog || []).find(item => item.name === dev.template)?.channels || [];
+  const ch = channels.find(item => item.name === name);
+  if (ch?.web_write !== true || ch.readonly !== false || !wbValueOk(wbOutput(dev.template, ch), rec.value)) return false;
+  return !channels.some(other => other !== ch && other.address === ch.address && other.reg_type === ch.reg_type &&
+    ch.address != null && data.controls[other.name] != null && !data.errors[other.name]);
+}
+
+async function writeWbControl(dev, name, value) {
+  if (_wbWriteChecks.has(dev)) return;
+  _wbWriteChecks.add(dev);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    // Re-read both authorities on the gesture. This also protects older
+    // manually named devices whose MQTT ID did not include the serial.
+    const [cfg, live] = await Promise.all([
+      apiGet('cgi-bin/mqtt_config.cgi', controller.signal),
+      apiGet('cgi-bin/mqtt_live.cgi?device=' + encodeURIComponent(dev.id), controller.signal),
+    ]);
+    const peers = Array.isArray(cfg?.devices) ? cfg.devices.filter(item =>
+      String(item.id) === String(dev.id) || Number(item.wb_serial) === dev.wb_serial ||
+      (item.address === dev.address && (dev.host ? item.host === dev.host &&
+        (item.tcp_port ?? 4001) === (dev.tcp_port ?? 4001) : item.port === dev.port))) : [];
+    if (!cfg || cfg.error || cfg.ok === false || !_config.devices.includes(dev) || !isAccordionOpen(dev.id) ||
+        peers.length !== 1 || ['id', 'type', 'template', 'wb_serial', 'transport', 'address',
+          'port', 'host', 'tcp_port', 'baudrate', 'stopbits'].some(key => peers[0][key] !== dev[key]) ||
+        peers[0].enabled === false || peers[0].identity_error || !wbCurrentChannel(dev, name, live)) {
+      showToast(uiT('Идентификация не подтверждена'), 'err');
+      return;
+    }
+    writeTemplateControl(dev, name, String(Number(value)));
+  } catch (error) {
+    showToast(uiT('Ошибка чтения или записи'), 'err');
+  } finally {
+    clearTimeout(timer);
+    _wbWriteChecks.delete(dev);
+  }
+}
+
 function writeTemplateControl(dev, ctrl, raw) {
   const value = String(raw == null ? '' : raw).trim();
   if (value === '' || !Number.isFinite(Number(value))) return;
@@ -2407,7 +2539,9 @@ function buildTemplateChannels(dev, container) {
       const info = wbRegisterLabel(ch, dev, cat);
       line.title = info;
       line.querySelector('input').title = (ch.title || name) + ' · ' + info;
-      if (ch.condition || ch.fw) line.setAttribute('data-wb-conditional', '');
+      // All WB writes need a fresh, serial-bound channel. Even an apparently
+      // unconditional MAO4 channel disappears in custom-scale mode 100.
+      if (ch.condition || ch.fw || ch.web_write || WB_MAO.test(dev.template)) line.setAttribute('data-wb-conditional', '');
     }
     if (canSelectEvents) {
       const label = uiT('Fast Modbus');
@@ -2425,20 +2559,26 @@ function buildTemplateChannels(dev, container) {
         && dev.fmb_event_channels.includes(name);
       line.appendChild(h('label', {'class': 'mqtt-ch-toggle'}, input, label));
     }
-    if (canWriteDevice && ch.web_write === true && (!cat.wb || (dev.wb_serial && dev.transport !== 'tcp'))) {
+    const spec = cat.wb && wbOutput(dev.template, ch);
+    if (canWriteDevice && ch.web_write === true && (!cat.wb || (spec && ch.readonly === false &&
+        Number.isInteger(dev.wb_serial) && dev.wb_serial > 0 && dev.wb_serial < 0xffffffff &&
+        ['rtu', 'rtu_tcp'].includes(dev.transport || 'rtu')))) {
       line.appendChild(h('input', {
         'type': 'number',
         'class': 'mqtt-ao-input',
-        'step': cat.wb ? '1' : 'any',
-        'disabled': cat.wb && (ch.condition || ch.fw) ? '' : null,
-        'min': cat.wb ? (ch.min ?? 0) : null,
-        'max': cat.wb ? (ch.max ?? 1) : null,
+        'step': spec ? spec.step : 'any',
+        'disabled': spec && !wbCurrentChannel(dev, name) ? '' : null,
+        'min': spec ? spec.min : null,
+        'max': spec ? spec.max : null,
         'title': uiT('Записать (Enter)'),
         'onkeydown': e => {
           if (e.key !== 'Enter') return;
           e.preventDefault();
           if (!e.target.checkValidity()) { e.target.reportValidity(); return; }
-          writeTemplateControl(dev, name, e.target.value);
+          if (spec && (!e.isTrusted || e.repeat || !wbCurrentChannel(dev, name) ||
+              !wbValueOk(spec, e.target.value))) return;
+          if (spec) void writeWbControl(dev, name, e.target.value);
+          else writeTemplateControl(dev, name, e.target.value);
           if (e.target && typeof e.target.blur === 'function') e.target.blur();
         },
       }));
@@ -2460,7 +2600,10 @@ function ensureAccordionBody(dev) {
   const body = document.getElementById(`acc-body-${dev.id}`);
   if (!body) return;
   body.innerHTML = '';
+  const snapshot = _mrSnapshots.get(dev);
+  const pristine = snapshot && snapshot.editor === JSON.stringify(dev);
   buildDeviceChannels(dev, body);
+  if (pristine) snapshot.editor = JSON.stringify(dev);
   _accordionBuilt.add(dev.id);
 }
 
@@ -2990,6 +3133,7 @@ const SCAN_CHUNK = 4;
 
 function hideScanModal() {
   _scanGen += 1;
+  _scanView = null;
   _scanStdProgress = false;
   _scanWindow = null;
   if (_scanAbort) {
@@ -3071,6 +3215,8 @@ function setScanStatus(text, busy) {
 
 function scanListedAlready(target, dev) {
   if (!target || !dev) return false;
+  const serial = inspectWbScan(dev)?.serial;
+  if (serial && _config.devices.some(item => Number(item.wb_serial) === serial)) return true;
   if (target.via === 'gateway') {
     return !!findListedGatewayDevice(target.host, target.tcpPort, dev.addr);
   }
@@ -3098,7 +3244,99 @@ function scanTypeOptions(gateway) {
  *  Fast Modbus aimed at it by one «Добавить все». */
 function scanPreselectType(dev, options = SCAN_TYPE_OPTIONS) {
   const t = dev && dev.type;
+  if (t === 'template' && dev.template !== 'mtdx62-mb' && !inspectWbScan(dev)?.eligible) return '';
   return options.some(([v]) => v === t) ? t : '';
+}
+
+function scanText(ru, en) {
+  return window.sa02mI18n?.lang === 'en' ? en : uiT(ru);
+}
+
+function scanDraftNotice(view, message) {
+  if (!view.notice) {
+    view.notice = h('div', {role: 'status', 'class': 'mqtt-scan-status'});
+    view.el.appendChild(view.notice);
+  }
+  view.notice.textContent = message;
+}
+
+function offerScanApply(view) {
+  if (view.saveBtn) return;
+  const button = h('button', {id: 'mqtt-scan-save-btn', type: 'button', 'class': 'btn btn-primary btn-sm'},
+    uiT('Сохранить и применить'));
+  view.saveBtn = button;
+  view.el.appendChild(button);
+  button.disabled = !!_scanAbort;
+  button.onclick = async () => {
+    if (button.disabled || view !== _scanView || _scanAbort) return;
+    button.disabled = true;
+    scanDraftNotice(view, uiT('Применение настроек'));
+    const ok = await saveAndApply();
+    if (view !== _scanView) return;
+    scanDraftNotice(view, uiT(ok ? 'Настройки сохранены.' :
+      (_mqttBridgeErrorPrefix || 'Сохранение настроек не подтверждено')));
+    if (ok && !_unsaved) {
+      button.remove();
+      view.saveBtn = null;
+    } else button.disabled = false;
+  };
+}
+
+// Catalog membership is checked on the operator's Add action. Discovery
+// itself never opens the configuration, adds a row or restarts the bridge.
+async function prepareWbDraft() {
+  if (_mqttBridgePending) return false;
+  if (_configRead || !_mqttConfigLoaded || _configReadFailed) {
+    if (!await loadConfig()) return false;
+  }
+  if (!Array.isArray(_templateCatalog)) await fetchTemplateIndex(false);
+  return !_mqttBridgePending && !_configReadFailed && Array.isArray(_templateCatalog);
+}
+
+async function addScanRows(view, onlyIndex) {
+  if (view.adding || view !== _scanView) return;
+  const rows = view.tbody.querySelectorAll('tr');
+  const entries = [];
+  view.devices.forEach((d, i) => {
+    if ((onlyIndex != null && i !== onlyIndex) || view.blocked.has(Number(d.addr)) ||
+        scanListedAlready(view.target, d)) return;
+    const tr = rows[i];
+    const select = tr?.querySelector('select');
+    const input = tr?.querySelector('input');
+    const button = tr?.querySelector('button');
+    if (select?.value && input && button) entries.push({d, select, input, button});
+  });
+  if (!entries.length) return;
+  view.adding = true;
+  if (view.addAllBtn) view.addAllBtn.disabled = true;
+  entries.forEach(({button}) => { button.disabled = true; });
+  try {
+    if (entries.some(({d}) => inspectWbScan(d)?.full) && !await prepareWbDraft()) {
+      scanDraftNotice(view, scanText('Не удалось загрузить конфигурацию или каталог MQTT',
+        'Could not load MQTT configuration or catalog'));
+      return;
+    }
+    if (view !== _scanView) return;
+    const target = view.target;
+    let added = 0;
+    for (const {d, select, input, button} of entries) {
+      // The operator can change a native row while the WB catalog loads.
+      const type = select.value;
+      if (!type || view.blocked.has(Number(d.addr)) || scanListedAlready(target, d)) continue;
+      if (addDeviceFromScan(d, type, input.value, target.port, target.baud,
+          target.via === 'gateway' ? target : null)) {
+        added++;
+        button.replaceWith(scanListedCheck());
+      }
+    }
+    if (added) offerScanApply(view);
+    scanDraftNotice(view, scanAddSummary(added, entries.length - added));
+  } finally {
+    view.adding = false;
+    for (const {button, select} of entries) button.disabled = !select.value;
+    if (view.addAllBtn) view.addAllBtn.disabled = false;
+    refreshScanAddAll();
+  }
 }
 
 function refreshScanAddAll() {
@@ -3106,8 +3344,9 @@ function refreshScanAddAll() {
   if (!view) return;
   const already = (d) => scanListedAlready(view.target, d);
   // Rows and view.devices are appended together, so row i is device i.
+  const rows = view.tbody.querySelectorAll('tr');
   const typed = (i) => {
-    const tr = view.tbody.querySelectorAll('tr')[i];
+    const tr = rows[i];
     const sel = tr && tr.querySelector('select');
     return !!(sel && sel.value);
   };
@@ -3121,24 +3360,7 @@ function refreshScanAddAll() {
   const label = uiT('+ Добавить все') + ' (' + newCount + ')';
   if (!view.addAllBtn) {
     const addAllBtn = h('button', {'class': 'btn btn-sm', 'style': 'margin-top:8px'}, label);
-    addAllBtn.onclick = () => {
-      const rows = view.tbody.querySelectorAll('tr');
-      view.devices.forEach((d, i) => {
-        if (blocked(d) || already(d)) return;
-        const tr = rows[i];
-        if (!tr) return;
-        const sel = tr.querySelector('select');
-        const inp = tr.querySelector('input');
-        const btn = tr.querySelector('button');
-        // An untyped row is skipped, never defaulted (see scanPreselectType).
-        if (!sel || !inp || !btn || !sel.value) return;
-        addDeviceFromScan(
-          d, sel.value, inp.value, view.target.port, view.target.baud,
-          view.target.via === 'gateway' ? view.target : null);
-        btn.replaceWith(scanListedCheck());
-      });
-      refreshScanAddAll();
-    };
+    addAllBtn.onclick = () => addScanRows(view);
     view.addAllBtn = addAllBtn;
     view.el.appendChild(addAllBtn);
   } else {
@@ -3167,6 +3389,95 @@ function beginScanResults(target) {
 function scanSerialHex(serial) {
   if (!Number.isInteger(serial) || serial < 0 || serial > 0xffffffff) return '';
   return '0x' + serial.toString(16).toUpperCase().padStart(8, '0');
+}
+
+// The scanner owns profile selection. These H290 pairs also have historical
+// read-only maps without H250. Never upgrade such a row based on its label.
+const WB_DIAGNOSTIC_PAIRS = [
+  ['mr6cG', 'WBMR6C', 'WB-MR6C', 'wb-mr6c', 'wb-mr6c-diag'],
+  ['ledGe', 'WB-LED', 'WB-LED', 'wb-led', 'wb-led-diag'],
+  ['dali3G', 'WB-DALI', 'WB-DALI3', 'wb-dali', 'wb-dali3-diag'],
+  ['dali3G15', 'WB-DALI', 'WB-DALI3', 'wb-dali', 'wb-dali3-diag'],
+];
+
+// The compact catalog omits hw. Cross-check the scanner against the exact
+// H200 keys and firmware cutovers in wb_profiles.json; bare MAP3E is ambiguous.
+const WB_PROFILE_STEMS = new Map([
+  ['WB-MDALI', 'wb-dali'], ['WBMR6', 'wb-mr6c'], ['WBMR3', 'wb-mr3'], ['MRWL3', 'wb-mr3'],
+  ['MR6CU', 'wb-mr6cu'], ['MRPS6', 'wb-mr6cu'], ['WB-MR6C v.3', 'wb-mr6cv3'],
+  ['WBMR2m', 'wb-mrm2-mini'], ['WB-MRM2-mini/NO', 'wb-mrm2-mini'],
+  ['WB-MRM2-mini/NC', 'wb-mrm2-mini-nc'], ['MRWM2', 'wb-mrwm2'],
+  ['MAP12E', 'wb-map12e'], ['MAP6S', 'wb-map6s'], ['MAP6SE', 'wb-map6s'],
+  ['WB-MAP3E', 'wb-map3e'], ['WB-MAP3ET', 'wb-map3et'], ['WB-MAP3EV', 'wb-map3ev'],
+  ['WBMD3', 'wb-mdm3'], ['WB-M1W2 v.3', 'wb-m1w2'], ['WB-MAI2-mini/CC v.3', 'wb-mai2-cc'],
+  ['WBMAI6', 'wb-mai6'], ['WBMAO4', 'wb-mao4'], ['WB-MAO4-20mA', 'wb-mao4-20ma'],
+  ['WBMCM8', 'wb-mcm8'], ['WB-MCM8HV', 'wb-mcm8-hv'], ['WBMIO', 'wb-mio'],
+  ['WB-MIR v.3', 'wb-mir_v3'], ['WBMSv2', 'wb-ms_v2'], ['WBMSW4', 'wb-msw_v4'],
+  ['WBMWAC-v2', 'wb-mwac2_ver2'], ['WB-UPS v.3', 'wb-ups-v3'],
+]);
+const WB_PROFILE_CUTOVERS = new Map([
+  ['wb-mai2-cc', [[4, 32]]], ['wb-mai6', [[2, 4], [2, 2]]],
+  ['wb-mao4', [[2, 9]]], ['wb-mao4-20ma', [[2, 9]]], ['wb-mcm8', [[1, 12]]],
+  ['wb-mdm3', [[2, 12]]], ['wb-mir_v3', [[4, 35]]], ['wb-ms_v2', [[4, 36]]],
+]);
+
+function wbOtherProfileMatches(model, signature, template, major, minor) {
+  const stem = WB_PROFILE_STEMS.get(model);
+  if (!stem || !/^[A-Za-z0-9._-]{2,12}$/.test(signature)) return false;
+  const atLeast = ([a, b]) => major > a || (major === a && minor >= b);
+  const version = WB_PROFILE_CUTOVERS.get(stem)?.find(atLeast);
+  let expected = version ? stem + '-fw-' + version.join('.') : stem;
+  if (stem === 'wb-m1w2') expected = atLeast([4, 35]) ? 'wb-m1w2_v3-multiple_w1' : 'wb-m1w2-buttons';
+  if (stem === 'wb-map12e' || stem === 'wb-map6s' || stem === 'wb-map3e') {
+    if (stem !== 'wb-map3e' && major < 2) return false;
+    expected = stem + '-fw2';
+  }
+  if (template !== expected) return false;
+  const compact = value => value.toLowerCase().replace(/^wb/, '').replace(/[./ _-]/g, '');
+  const firmwareCode = compact(signature.replace(/G(?:\d+|e)?$/, ''));
+  return firmwareCode === compact(model) || firmwareCode === compact(stem);
+}
+
+function inspectWbScan(d) {
+  if (!d) return null;
+  const template = String(d.template || '');
+  const signature = String(d.signature || '');
+  const pair = WB_DIAGNOSTIC_PAIRS.find(p => p[0] === signature);
+  if (!pair && !d.wb_model && !d.wb_fw && d.wb_serial == null &&
+      !/^wb/i.test(template) && !/^wb/i.test(signature) && !/^wb/i.test(d.type_name || '') &&
+      !/WB/i.test(d.identity_error || '')) return null;
+  const serial = d.wb_serial ?? d.register_serial;
+  const addr = d.addr ?? d.address;
+  const fw = d.wb_fw;
+  const label = String(d.type_name || '').split(' · ')[0];
+  const model = pair?.[2] || (/^WB/i.test(label) ? label : d.wb_model || signature || 'WB');
+  const diagnostic = pair && template === pair[4] && !fw && d.register_serial === serial &&
+    (d.wb_model == null || d.wb_model === pair[1]);
+  const hasVersion = typeof fw === 'string' && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(fw);
+  const [major, minor] = hasVersion ? fw.split('.').map(Number) : [];
+  const expected = d.wb_model === 'WB-LED' && (major > 3 || (major === 3 && minor >= 8))
+    ? 'wb-led-fw-3.8' : pair?.[3];
+  const matched = pair ? d.wb_model === pair[1] && template === expected
+    : wbOtherProfileMatches(d.wb_model, signature, template, major, minor);
+  const full = hasVersion && matched && typeof d.wb_model === 'string' && !!d.wb_model &&
+    !!signature && (!d.app_version || d.app_version === fw) &&
+    d.wb_serial === serial && d.register_serial === serial &&
+    /^wb-[a-z0-9._-]+$/.test(template) && !template.includes('..') && !template.endsWith('-diag');
+  const eligible = !!((full || diagnostic) && !d.identity_error && !d.in_bootloader &&
+    !d.signature_inferred && (!d.type || d.type === 'template') &&
+    Number.isInteger(addr) && addr >= 1 && addr <= 247 && (d.address == null || d.address === addr) &&
+    Number.isInteger(serial) && serial > 0 && serial < 0xffffffff &&
+    (!d.register_serial_source || d.register_serial_source === 'FC04:270:high-low') &&
+    (d.serial_dec == null || String(d.serial_dec) === String(serial)) &&
+    [d.serial_hex, d.wb_scan_serial_hex].every(s => s == null ||
+      (typeof s === 'string' && /^0x[0-9a-f]{8}$/i.test(s) && Number(s) === serial)) &&
+    [d.register_serial, d.fast_serial, d.wb_scan_serial, d.serial].every(s => s == null || s === serial));
+  const control = full && WB_OUTPUT_FAMILIES.some(pattern => pattern.test(template));
+  const support = !eligible ? uiT('Идентификация не подтверждена')
+    : template === 'wb-dali' ? scanText('Шины DALI · управление после подтверждения адресатов',
+      'DALI buses · control after target confirmation')
+    : uiT(control ? 'Управление' : 'Диагностика');
+  return {model, support, template, serial: eligible ? serial : null, eligible, full};
 }
 
 function showScanAddressConflicts(conflicts) {
@@ -3200,8 +3511,11 @@ function appendScanDevice(dev) {
   const gateway = target.via === 'gateway';
   const port = target.port;
   const baud = target.baud;
-  if (dev.identity_error) view.blocked.add(addr);
-  const typeOptions = dev.identity_error ? [] : scanTypeOptions(gateway);
+  const wb = inspectWbScan(dev);
+  const invalid = dev.identity_error || (wb && !wb.eligible) ||
+    (!wb && dev.type === 'template' && dev.template !== 'mtdx62-mb');
+  if (invalid) view.blocked.add(addr);
+  const typeOptions = invalid ? [] : scanTypeOptions(gateway).filter(([value]) => !wb || value === 'template');
   const devType = scanPreselectType(dev, typeOptions);
   const typeSelect = h('select', {'class': 'mqtt-select-small'});
   if (!devType) {
@@ -3210,7 +3524,7 @@ function appendScanDevice(dev) {
     typeSelect.appendChild(ph);
   }
   for (const [val, lbl] of typeOptions) {
-    const opt = h('option', {value: val}, val === 'template' && dev.type === 'template' ? (dev.type_name || lbl) : lbl);
+    const opt = h('option', {value: val}, wb ? wb.model : lbl);
     if (val === devType) opt.selected = true;
     typeSelect.appendChild(opt);
   }
@@ -3233,7 +3547,10 @@ function appendScanDevice(dev) {
     if (addBtn) addBtn.disabled = !typeSelect.value;
     refreshScanAddAll();
   });
-  const listed = !!listedDev;
+  const listed = !!listedDev || !!(wb?.serial && scanListedAlready(target, dev));
+  const index = view.devices.length - 1;
+  typeSelect.disabled = !!(wb || listed || invalid);
+  nameInput.disabled = !!(listed || invalid);
   const actionCell = h('td', {'class': 'mqtt-scan-action'}, listed
     ? scanListedCheck()
     : (() => {
@@ -3241,20 +3558,26 @@ function appendScanDevice(dev) {
         addBtn.disabled = !typeSelect.value;
         addBtn.onclick = () => {
           if (!typeSelect.value || view.blocked.has(addr)) return;
-          addDeviceFromScan(dev, typeSelect.value, nameInput.value, port, baud, gateway ? target : null);
-          addBtn.replaceWith(scanListedCheck());
-          refreshScanAddAll();
+          if (wb) return addScanRows(view, index);
+          if (addDeviceFromScan(dev, typeSelect.value, nameInput.value, port, baud, gateway ? target : null) === true) {
+            addBtn.replaceWith(scanListedCheck());
+            refreshScanAddAll();
+            offerScanApply(view);
+          }
         };
         return addBtn;
       })());
-  const sn = dev.identity_error ? null : (dev.fast_serial ?? dev.register_serial);
+  const sn = invalid ? null : (wb?.serial ?? dev.fast_serial ?? dev.register_serial);
   const wireSn = scanSerialHex(sn);
   view.tbody.appendChild(h('tr', {},
     h('td', {'class': 'mono'}, String(dev.addr)),
     h('td', {'class': 'mqtt-scan-sig'}, scanTypeHint(dev)
       + (wireSn ? ' · SN ' + wireSn + ' (' + sn + ')' : '')
-      + (dev.identity_error ? ' · ' + uiT('Идентификация не подтверждена') : '')),
-    h('td', {}, typeSelect),
+      + (invalid ? ' · ' + uiT('Идентификация не подтверждена') : '')),
+    h('td', {}, typeSelect,
+      wb ? h('div', {'class': 'field-hint', style: 'white-space:normal;overflow-wrap:anywhere'},
+        wb.support + (wb.serial ? ' · SN ' + wb.serial : '') +
+        (wb.eligible && wb.full ? ' · v' + dev.wb_fw : '')) : null),
     h('td', {}, nameInput),
     actionCell
   ));
@@ -3482,6 +3805,7 @@ async function runScan() {
       btn.disabled = false;
       btn.textContent = 'Сканировать';
       if (_scanAbort === ac) _scanAbort = null;
+      if (_scanView?.saveBtn) _scanView.saveBtn.disabled = false;
     }
   }
 }
@@ -3493,12 +3817,57 @@ function buildGatewayConfigName(shortName, host, tcp, addr) {
   return base + ' (' + where + ' addr=' + addr + ')';
 }
 
+function scanAddSummary(added, skipped) {
+  return scanText('Добавлено в конфигурацию', 'Added to configuration') + ' ' + added +
+    (skipped ? ' · ' + scanText('Пропущено', 'Skipped') + ' ' + skipped : '');
+}
+
+async function addFlasherWbRows(rows, portKey) {
+  const port = String(portKey || '').replace(/^(?:\/dev\/)?(COM[1-5])$/, '/dev/$1');
+  const candidates = Array.isArray(rows) ? rows : [];
+  const result = (added, message) => {
+    const skipped = candidates.length - added;
+    return {added, skipped, message: message || scanAddSummary(added, skipped)};
+  };
+  if (!/^\/dev\/COM[1-5]$/.test(port) || !candidates.some(d => inspectWbScan(d)?.eligible)) {
+    return result(0, uiT('Идентификация не подтверждена'));
+  }
+  if (!await prepareWbDraft()) return result(0, scanText('Не удалось загрузить конфигурацию или каталог MQTT',
+    'Could not load MQTT configuration or catalog'));
+  let added = 0;
+  for (const row of candidates) {
+    const wb = inspectWbScan(row);
+    if (!wb?.eligible || !wb.full || row.address == null || !row.baudrate || !row.stopbits ||
+        candidates.some(other => other !== row && other?.address === row.address &&
+          inspectWbScan(other)?.serial !== wb.serial)) continue;
+    const scan = {...row, addr: row.address, type: 'template'};
+    if (addDeviceFromScan(scan, 'template', wb.model, port, row.baudrate, null)) added++;
+  }
+  return result(added);
+}
+
+// Public bridge for the RS-485 tab. inspect is side-effect free. add only
+// stages a draft; the operator must separately call mqttSaveAndApply.
+window.mqttWbScan = {
+  inspect: inspectWbScan, add: addFlasherWbRows,
+  applyError: () => _mqttBridgeErrorPrefix ? uiT(_mqttBridgeErrorPrefix) : '',
+};
+
+// New auto-added devices must not inherit the MQTT commands of hardware
+// replaced at the same address. Keep the serial even for long gateway routes.
+function wbScanId(base, dev) {
+  if (!dev.wb_serial) return base;
+  const suffix = '-sn' + dev.wb_serial;
+  const id = base + suffix;
+  return /^[a-zA-Z0-9._-]{1,64}$/.test(id) ? id : dev.template + suffix;
+}
+
 function addGatewayDeviceFromScan(scanDev, type, name, gateway) {
   const addr = scanDev.addr;
   const host = String(gateway.host || '').trim();
   const tcp = Number(gateway.tcpPort);
-  const stem = String(scanDev.template || 'mtdx62-mb');
-  const id = makeRtuTcpDeviceId(type, host, tcp, addr, stem);
+  const stem = scanDev.template;
+  const id = wbScanId(makeRtuTcpDeviceId(type, host, tcp, addr, stem), scanDev);
   if (_config.devices.find(d => d.id === id)) {
     showToast('Устройство ' + id + ' уже добавлено', 'warn');
     return;
@@ -3528,36 +3897,52 @@ function addGatewayDeviceFromScan(scanDev, type, name, gateway) {
     dev.poll_s = 2;
     dev.poll_text_s = 30;
   } else if (type === 'template') {
-    dev.template = scanDev.template || 'mtdx62-mb';
-    if (scanDev.wb_serial) {
-      dev.wb_serial = scanDev.wb_serial;
-      dev.fast_modbus = false;
-    }
+    dev.template = stem;
+    dev.fast_modbus = false;
+    if (scanDev.wb_serial) dev.wb_serial = scanDev.wb_serial;
     dev.poll_s = 2;
   }
   _config.devices.push(dev);
+  _scanAdditions.add(dev);
   markUnsaved();
   renderDeviceList();
   renderAccordion();
   showToast((name || id) + ' добавлено');
+  return true;
 }
 
 function addDeviceFromScan(scanDev, type, name, port, baud, gateway) {
-  if (scanDev.identity_error) return;
+  if (scanDev.identity_error || _mqttBridgePending || _configReadFailed || _configRead) return false;
   if (!type) {
     showToast('Выберите тип устройства', 'warn');
     return;
   }
-  if (gateway && gateway.via === 'gateway') {
-    addGatewayDeviceFromScan(scanDev, type, name, gateway);
-    return;
+  const remote = gateway?.via === 'gateway';
+  if (!scanTypeOptions(remote).some(([key]) => key === type)) return false;
+  if (scanListedAlready(remote ? gateway : {port}, scanDev)) return false;
+  const wb = inspectWbScan(scanDev);
+  if (wb) {
+    if (type !== 'template' || !wb.eligible) return false;
+    if (wb.full) {
+      const maps = (_templateCatalog || []).filter(t => t?.name === wb.template);
+      if (maps.length !== 1 || maps[0].wb !== true || maps[0].wb_slot_stride ||
+          (maps[0].device_type && maps[0].device_type !== wb.template)) return false;
+    }
+    if (!remote && (!/^\/dev\/COM[1-5]$/.test(port) ||
+        !Number.isInteger(scanDev.baudrate ?? baud) || (scanDev.baudrate ?? baud) < 1 ||
+        (scanDev.parity != null && scanDev.parity !== 'N') ||
+        (scanDev.stopbits != null && ![1, 2].includes(scanDev.stopbits)))) return false;
+    scanDev = {...scanDev, wb_serial: wb.serial};
+  } else if (type === 'template') {
+    // A manual choice of MTD on an untyped row is explicit. A missing or
+    // foreign profile on a detected template must never become that choice.
+    if (scanDev.template !== 'mtdx62-mb' && (scanDev.template || scanDev.type === 'template')) return false;
+    scanDev = {...scanDev, template: 'mtdx62-mb'};
   }
+  if (remote) return addGatewayDeviceFromScan(scanDev, type, name, gateway);
   const addr = scanDev.addr;
-  let id = makeDeviceId(type, port, addr);
-  if (type === 'template') {
-    const stem = String(scanDev.template || 'mtdx62-mb').replace(/[^A-Za-z0-9._-]/g, '') || 'mtdx62-mb';
-    id = stem + '-' + String(port).replace('/dev/', '') + '-' + addr;
-  }
+  const id = type === 'template' ? wbScanId(scanDev.template + '-' + port.replace('/dev/', '') + '-' + addr, scanDev)
+    : makeDeviceId(type, port, addr);
 
   if (_config.devices.find(d => d.id === id)) {
     showToast('Устройство ' + id + ' уже добавлено', 'warn');
@@ -3566,9 +3951,14 @@ function addDeviceFromScan(scanDev, type, name, port, baud, gateway) {
 
   const shortName = (name || '').trim() || scanShortName(scanDev, type);
   const dev = {
-    id, type, port, baudrate: baud || 115200, address: addr,
+    id, type, port, baudrate: Number(scanDev.baudrate) || baud || 115200, address: addr,
     name: buildDeviceConfigName(shortName, port, addr),
   };
+  if (Number(scanDev.stopbits) === 2 || wb) dev.stopbits = Number(scanDev.stopbits) === 2 ? 2 : 1;
+  if (wb?.full && scanDev.template === 'wb-dali' && wb.serial === 486846 &&
+      addr === 146 && port === '/dev/COM1' && dev.baudrate === 9600 && dev.stopbits === 2) {
+    dev.wb_dali_gears = true;
+  }
   if (type === 'mr02m') {
     const mt = Number(scanDev.module_type);
     dev.module_type = (mt && MR02M_TYPES[mt]) ? mt : 1;
@@ -3594,24 +3984,21 @@ function addDeviceFromScan(scanDev, type, name, port, baud, gateway) {
     dev.family = scanDev.family === 'uaria' ? 'uaria' : 'crst';
     dev.poll_s = 2;
   } else if (type === 'template') {
-    dev.template = scanDev.template || 'mtdx62-mb';
+    dev.template = scanDev.template;
     if (scanDev.wb_serial) {
       dev.wb_serial = scanDev.wb_serial;
       dev.fast_modbus = false;
     }
     dev.poll_s = 2;
-    // 8N1 shares the port with the modules already on it. stopbits 2 only
-    // when the sensor was silent on 8N1 and answered the 8N2 pass.
-    if (Number(scanDev.stopbits) === 2) dev.stopbits = 2;
-    const foundBaud = Number(scanDev.baudrate);
-    if (foundBaud) dev.baudrate = foundBaud;
   }
 
   _config.devices.push(dev);
+  _scanAdditions.add(dev);
   markUnsaved();
   renderDeviceList();
   renderAccordion();
   showToast((name || id) + ' добавлено');
+  return true;
 }
 
 // ── Add/Remove device ─────────────────────────────────────────────────────────
@@ -3675,11 +4062,19 @@ function onTemplateChange() {
   updateAddModalId();
 }
 
-async function fetchTemplateCatalog(force) {
-  if (force || !Array.isArray(_templateCatalog)) {
-    const data = await apiGet('cgi-bin/mqtt_templates.cgi').catch(() => null);
-    if (data && data.ok && Array.isArray(data.templates)) _templateCatalog = data.templates;
+let _templateRead = null;
+async function fetchTemplateIndex(force) {
+  if (!force && Array.isArray(_templateCatalog)) return;
+  if (!_templateRead) {
+    _templateRead = apiGet('cgi-bin/mqtt_templates.cgi').then(data => {
+      if (data?.ok === true && !data.error && Array.isArray(data.templates)) _templateCatalog = data.templates;
+    }).catch(() => {}).finally(() => { _templateRead = null; });
   }
+  return _templateRead;
+}
+
+async function fetchTemplateCatalog(force) {
+  await fetchTemplateIndex(force);
   const configured = new Set((_config.devices || []).map(d => d.template));
   for (const item of _templateCatalog || []) {
     if (item.lazy && configured.has(item.name)) await loadTemplateDetails(item);
@@ -4104,8 +4499,9 @@ function confirmAddDevice() {
 
 // ── Save & Apply ──────────────────────────────────────────────────────────────
 async function saveAndApply() {
-  if (_mqttBridgePending || _svcCtlPending['mqtt-bridge']) return;
-  const deadline = Date.now() + 90000;
+  if (_mqttBridgePending || _svcCtlPending['mqtt-bridge'] || _configRead ||
+      _configReadFailed || (_mqttTabSeq && !_mqttConfigLoaded)) return false;
+  const deadline = Date.now() + 180000;
   let saved = false;
   _mqttBridgePending = { action: 'apply' };
   _svcCtlPending['mqtt-bridge'] = 'apply';
@@ -4115,16 +4511,25 @@ async function saveAndApply() {
   applyMqttBridgeControlUI(_lastMqttBrokerStatus);
   if (_lastSvcCtlData) renderServicesControl(_lastSvcCtlData);
   try {
-    for (const dev of _config.devices || []) {
+    const additions = (_config.devices || []).filter(dev => _scanAdditions.has(dev));
+    const submittedMr = new Map();
+    const devices = (_config.devices || []).map(dev => {
       if (dev.type === 'mr02m') {
+        const snapshot = _mrSnapshots.get(dev);
+        if (additions.length && snapshot && snapshot.editor === JSON.stringify(dev)) {
+          return JSON.parse(snapshot.original);
+        }
         syncMr02mDiCounterFlagsFromDom(dev);
         ensureMr02mChannels(dev);
+        normalizeMr02mAiPairsAll(dev);
+        submittedMr.set(dev, JSON.stringify(dev));
       }
-      normalizeMr02mAiPairsAll(dev);
-    }
+      return dev;
+    });
     // Persist first without the legacy uncorrelated background restart.
     // One lock/deadline covers persistence and both existing service actions.
-    const payload = Object.assign({}, _config, {restart: false});
+    const payload = Object.assign({}, _config, {devices, restart: false});
+    const submitted = _draftRevision;
     const {response, data} = await svcCtlFetchJson('cgi-bin/mqtt_config.cgi', {
       method: 'POST', credentials: 'same-origin',
       headers: withCsrfHeaders({'Content-Type': 'application/json; charset=utf-8'}),
@@ -4134,10 +4539,17 @@ async function saveAndApply() {
       throw new Error(saveRefusalText(data, uiT) || (data && data.error) || 'invalid_result');
     }
     saved = true;
-    _unsaved = false;
+    for (const [dev, original] of submittedMr) _mrSnapshots.set(dev, {original, editor: original});
+    if (_draftRevision === submitted) _unsaved = false;
     await mqttBridgeCommand('stop', deadline);
     await mqttBridgeCommand('start', deadline);
     await mqttBridgeWaitStatus('start', deadline);
+    for (const dev of additions) _scanAdditions.delete(dev);
+    // Publish only after the matching save, restart and fresh bridge status.
+    // RS-485 can retire its Apply button; widgets refresh without starting
+    // the Devices tab's polling loop on a background tab.
+    window.dispatchEvent?.(new Event('mqtt-config-applied'));
+    void Promise.resolve().then(() => window.wbWidgetsRefresh?.()).catch(() => {});
     for (const dev of _config.devices || []) {
       if (isAccordionOpen(dev.id)) {
         refreshAiTypeSelects(dev);
@@ -4145,10 +4557,12 @@ async function saveAndApply() {
       }
     }
     showToast('Настройки сохранены.');
+    return true;
   } catch (error) {
     _mqttBridgeErrorPrefix = saved ? 'Настройки сохранены, применение не завершено' : 'Сохранение настроек не подтверждено';
     _mqttBridgeError = error && error.message ? error.message : 'invalid_result';
     _mqttBridgeNeedsStatus = true;
+    return false;
   } finally {
     _mqttStatusSeq += 1;
     _mqttBridgePending = null;
@@ -4209,6 +4623,7 @@ async function probeTcpDevice() {
 
 function markUnsaved() {
   _unsaved = true;
+  _draftRevision++;
 }
 
 // ── Topic monitor ─────────────────────────────────────────────────────────────

@@ -119,6 +119,8 @@ class MqttLink:
             raise ValueError("command topic must end in /on: %r" % topic)
         if not self._connected.is_set():
             return False
-        info = self._client.publish(topic, payload, qos=C.MQTT_QOS, retain=False)
+        # A radio command must never enter Paho's replay queue.
+        qos = 0 if topic.startswith("/sa02m-radio/") else C.MQTT_QOS
+        info = self._client.publish(topic, payload, qos=qos, retain=False)
         rc = getattr(info, "rc", info)
         return rc in (0, None)
