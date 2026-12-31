@@ -17,6 +17,7 @@ sys.path[:0] = [str(HERE), str(HERE / "vendor")]
 from bridge import Bridge
 from discovery import scan
 from network import Network, Refusal
+from zboss_worker import Remote
 
 LOG = logging.getLogger("sa02m-radio")
 RUNTIME = Path("/run/sa02m-radio")
@@ -110,6 +111,8 @@ class Radio:
 
     def snapshot(self):
         if self.network and self.state == "online" and not self.failed:
+            if isinstance(self.network, Remote):
+                return [dict(row, name=self.names.get(key, row["name"])) for key, row in self.network.devices.items()]
             return [p.snapshot(self.names.get(key)) for key, p in self.network.points.items()]
         return [dict(row, online=False) for row in self.previous]
 
@@ -126,12 +129,28 @@ class Radio:
             return
         rows = self.snapshot()
         self.dirty.clear()
-        atomic(self.home, {"version": 1, "devices": rows}, False)
-        if self.bridge:
-            self.bridge.publish(rows, self.state == "online" and not self.failed, pulse)
+        self.export(rows, pulse)
         self.previous = rows
         if pulse:
             self.next_pulse = time.monotonic() + 25
+
+    def export(self, rows, pulse):
+        atomic(self.home, {"version": 1, "devices": rows}, False)
+        if self.bridge:
+            self.bridge.publish(rows, self.state == "online" and not self.failed, pulse)
+
+    def presence(self):
+        return {"ok": True, "present": bool(self.adapters)}
+
+    def command_epoch(self, owner):
+        return self.generation
+
+    async def mqtt_dispatch(self, req):
+        return await self.dispatch(req)
+
+    async def shutdown(self):
+        async with self.guard:
+            await self.close()
 
     def match(self, uid):
         return next((a for a in self.adapters if a["id"] == uid and not a["issue"]), None)
@@ -158,7 +177,8 @@ class Radio:
 
     def start(self, adapter, channel=None):
         self.port = adapter
-        self.network = self.factory(self.changed, self.lost)
+        factory = Remote if self.factory is Network and adapter["stack"] == "zboss" else self.factory
+        self.network = factory(self.changed, self.lost)
         self.state, self.error = "starting", ""
         self.opening = asyncio.create_task(asyncio.wait_for(
             self.network.open(adapter, self.directory, channel), 75))
@@ -178,9 +198,10 @@ class Radio:
                 return
             if self.failed or self.opening and self.opening.done():
                 try:
+                    if self.opening and self.opening.done():
+                        self.channel = self.opening.result()
                     if self.failed:
                         raise Refusal("connection")
-                    self.channel = self.opening.result()
                 except Exception as exc:
                     error = str(exc) if isinstance(exc, Refusal) else "connection"
                     if isinstance(exc, TimeoutError):
@@ -196,7 +217,7 @@ class Radio:
                 self.attempt, self.retry = 0, 0
                 self.state = "online"
                 self.changed()
-            if not self.network and self.error not in ("not_formed", "mismatch", "dependencies"):
+            if not self.network and self.error not in ("not_formed", "mismatch", "dependencies", "identity", "unsupported"):
                 if time.monotonic() >= self.retry:
                     self.start(adapter)
             if self.deadline and time.monotonic() >= self.deadline:
@@ -243,14 +264,22 @@ class Radio:
                 self.deadline = 0
             return
         key = req["id"]
+        if isinstance(self.network, Remote):
+            require(key in self.network.devices, "offline")
+            if action == "rename":
+                self.save(self.selected, {**self.names, key: req["name"].strip()})
+            else:
+                await self.network.command(req)
+                if action == "remove":
+                    self.remove_names(key)
+            return
         point = self.network.points.get(key)
         require(point, "offline")
         if action == "rename":
             self.save(self.selected, {**self.names, key: req["name"].strip()})
         elif action == "remove":
             await self.network.app.remove(point.ep.device.ieee, remove_children=False)
-            prefix = key.rsplit("_", 1)[0] + "_"
-            self.save(self.selected, {k: v for k, v in self.names.items() if not k.startswith(prefix)})
+            self.remove_names(key)
         elif action == "identify":
             require(3 in point.ep.in_clusters, "unsupported")
             require(not point.lock.locked(), "busy")
@@ -264,6 +293,10 @@ class Radio:
             require(point.snapshot("")["online"], "offline")
             require(not point.lock.locked(), "busy")
             await point.write(req["control"], req["value"])
+
+    def remove_names(self, key):
+        prefix = key.rsplit("_", 1)[0] + "_"
+        self.save(self.selected, {k: v for k, v in self.names.items() if not k.startswith(prefix)})
 
     async def dispatch(self, req):
         try:
@@ -305,7 +338,7 @@ async def client(radio, reader, writer):
         if body == b"GET\n":
             reply = radio.status()
         elif body == b"PRESENCE\n":
-            reply = {"ok": True, "present": bool(radio.adapters)}
+            reply = radio.presence()
         else:
             reply = await radio.dispatch(json.loads(body.decode(), object_pairs_hook=unique))
         writer.write(encode(reply) + b"\n")
@@ -321,7 +354,7 @@ async def serve(radio, broker=1883):
     inherited = os.getenv("LISTEN_PID") == str(os.getpid()) and os.getenv("LISTEN_FDS") == "1"
     if not inherited:
         path.unlink(missing_ok=True)
-    radio.bridge = Bridge(radio.dispatch, radio.changed, lambda: radio.generation, broker)
+    radio.bridge = Bridge(radio.mqtt_dispatch, radio.changed, radio.command_epoch, broker)
     runner = asyncio.create_task(radio.run())
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -337,13 +370,14 @@ async def serve(radio, broker=1883):
     except asyncio.CancelledError:
         pass
     finally:
-        async with radio.guard:
-            await radio.close()
-            radio.bridge.close()
+        await radio.shutdown()
+        radio.bridge.close()
 
 
 if __name__ == "__main__":
+    sys.modules["service"] = sys.modules[__name__]
     logging.basicConfig(level=logging.WARNING)
     for package in ("bellows", "zigpy", "zigpy_znp", "serialx"):
         logging.getLogger(package).setLevel(logging.CRITICAL)
-    asyncio.run(serve(Radio()))
+    from hub import Hub
+    asyncio.run(serve(Hub()))

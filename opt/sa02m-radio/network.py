@@ -16,6 +16,8 @@ class Refusal(Exception):
 def controller(stack):
     if stack == "ember":
         from bellows.zigbee.application import ControllerApplication
+    elif stack == "zboss":
+        from zigpy_zboss.zigbee.application import ControllerApplication
     elif stack == "zstack":
         from zigpy_znp.zigbee.application import ControllerApplication
     else:
@@ -33,8 +35,14 @@ def configuration(db, port, channel):
 def stable_port(adapter):
     tty = Path("/dev") / adapter["port"]
     try:
-        paths = [entry for entry in Path("/dev/serial/by-id").iterdir()
-                 if entry.is_symlink() and entry.resolve() == tty]
+        paths = []
+        for group in ("by-id", "by-path"):
+            if group == "by-id" and not adapter.get("persistent", True):
+                continue
+            paths = [entry for entry in Path("/dev/serial", group).glob("*")
+                     if entry.is_symlink() and entry.resolve() == tty]
+            if len(paths) == 1:
+                break
     except OSError:
         raise Refusal("identity") from None
     if len(paths) != 1 or adapter not in scan():
@@ -49,6 +57,11 @@ async def initialize(app, stack, channel):
     if channel and previous is not None:
         raise Refusal("mismatch")
     await app.connect()
+    if stack == "zboss":
+        from zigpy_zboss import commands, types
+        role = await app._api.request(commands.NcpConfig.GetZigbeeRole.Req(TSN=app.get_sequence()))
+        if role.StatusCode != 0 or role.DeviceRole != types.DeviceRole.ZC:
+            raise Refusal("mismatch")
     try:
         await app.load_network_info(load_devices=False)
     except NetworkNotFormed as exc:

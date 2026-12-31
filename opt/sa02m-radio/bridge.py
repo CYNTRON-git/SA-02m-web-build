@@ -4,7 +4,7 @@ import logging
 import re
 import time
 
-TOPIC = re.compile(r"/sa02m-radio/(zb_[a-f0-9]{16}_[0-9]{1,3})/controls/(power|brightness)/on")
+TOPIC = re.compile(r"/sa02m-radio/((?:zb|zw)_[a-f0-9]{16}_[0-9]{1,3})/controls/(power|brightness)/on")
 LWT = "/devices/zb_coordinator/meta/error"
 
 
@@ -23,9 +23,9 @@ class Bridge:
         self.started = time.monotonic()
         self.known = {}
         self.reset = True
-        self.pending = None
+        self.pending = {}
         self.generation = generation
-        self.queue = asyncio.Queue(maxsize=8)
+        self.queues = {k: asyncio.Queue(maxsize=8) for k in ("zb", "zw")}
         self.client.connect_async("127.0.0.1", port, 30)
         self.client.loop_start()
 
@@ -49,18 +49,20 @@ class Bridge:
                                                        control=tag, value=int(float(msg.payload))))
 
     def accept(self, req):
+        owner = req["id"].partition("_")[0]
+        queue = self.queues[owner]
         try:
-            self.queue.put_nowait((time.monotonic(), self.generation(), req))
+            queue.put_nowait((time.monotonic(), self.generation(owner), req))
         except asyncio.QueueFull:
             logging.warning("radio command queue full")
             return
-        if not self.pending or self.pending.done():
-            self.pending = asyncio.create_task(self.drain())
+        if owner not in self.pending or self.pending[owner].done():
+            self.pending[owner] = asyncio.create_task(self.drain(owner, queue))
 
-    async def drain(self):
-        while not self.queue.empty():
-            stamp, generation, req = self.queue.get_nowait()
-            if time.monotonic() - stamp > 3 or self.generation() != generation:
+    async def drain(self, owner, queue):
+        while not queue.empty():
+            stamp, generation, req = queue.get_nowait()
+            if time.monotonic() - stamp > 3 or self.generation(owner) != generation:
                 logging.warning("radio command expired")
                 continue
             reply = await self.dispatch(req)
