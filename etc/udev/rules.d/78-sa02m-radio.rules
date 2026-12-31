@@ -1,0 +1,5 @@
+# Grant access to documented models only. The service checks manufacturer,
+# serial number, duplicates and sysfs ancestry separately before opening.
+SUBSYSTEM=="tty", KERNEL=="ttyUSB[0-9]*", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ATTRS{product}=="SONOFF Dongle Plus MG24|SONOFF Dongle Lite MG21", GROUP="sa02m-radio", MODE="0660", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+SUBSYSTEM=="tty", KERNEL=="ttyUSB[0-9]*", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ATTRS{product}=="SONOFF Zigbee 3.0 USB Dongle Plus|SONOFF Zigbee 3.0 USB Dongle Plus V2|Sonoff Zigbee 3.0 USB Dongle Plus|Sonoff Zigbee 3.0 USB Dongle Plus V2", GROUP="sa02m-radio", MODE="0660", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+SUBSYSTEM=="tty", KERNEL=="ttyACM[0-9]*", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d4", ATTRS{product}=="SONOFF Zigbee 3.0 USB Dongle Plus V2", GROUP="sa02m-radio", MODE="0660", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
