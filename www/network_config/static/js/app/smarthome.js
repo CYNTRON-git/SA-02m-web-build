@@ -1150,7 +1150,7 @@ function shPickDevSub(dev) {
       parts.push(uiT(status[dev.wb_status] || 'Недоступно'));
     }
   }
-  if (dev.type === 'zigbee') {
+  if (['zigbee','zwave','ble'].includes(dev.type)) {
     if (dev.model) parts.push(dev.model);
     parts.push(dev.id);
     if (!dev.online) parts.push(uiT('не в сети'));
@@ -1280,7 +1280,7 @@ function shAcceptsChannel(row, topic, picking) {
   }
   if (!channel) {
     const match = /^\/devices\/(.+)\/controls\//.exec(topic);
-    if (match && /^zb_[0-9a-f]{16}_[0-9]+$/.test(match[1])) return false;
+    if (match && /^(?:zb|zw|ble)_[0-9a-f]{16}_[0-9]+$/.test(match[1])) return false;
     if (match && (shWbIds.has(match[1]) || SH_WB_PREFIX.test(match[1]))) return false;
   }
   if (kind === 'wb_brightness') {
@@ -1892,7 +1892,7 @@ function shRenderDevices(devices, rooms, sceneDevices) {
       ' <span class="badge badge-unk">' + escHtml(uiT('скрыто из Алисы')) + '</span>') +
       (shHomekitInstalled() && shVisibleInHomekit(dev) ? ' <span class="badge badge-unk">HomeKit</span>' : '');
     const radio = [dev.capabilities, dev.properties].some(list => Array.isArray(list) &&
-      list.some(item => /^\/devices\/zb_[0-9a-f]{16}_[0-9]+\//.test(item?.mqtt)));
+      list.some(item => /^\/devices\/(?:zb|zw|ble)_[0-9a-f]{16}_[0-9]+\//.test(item?.mqtt)));
     return '<div class="sh-dev-row" ' + (radio ? 'data-radio ' : '') + 'data-id="' + escAttr(dev.id || '') + '">' +
       '<svg class="sh-icon" aria-hidden="true"><use href="#i-' + escAttr(shDeviceIcon(dev)) + '"></use></svg>' +
       '<span class="mono text-sm" translate="no">' + escHtml(dev.name || dev.id) + '</span> ' +
@@ -2020,7 +2020,7 @@ function shBuildTopicMeta(devices) {
             return;
           }
           const wbKind = wb && !duplicates.has(dev.id) && ch.enabled !== false ? shWbKind(dev, g.key, item) : '';
-          const zigbee = dev.type === 'zigbee' && !duplicates.has(dev.id) &&
+          const zigbee = ['zigbee','zwave','ble'].includes(dev.type) && !duplicates.has(dev.id) &&
             Object.prototype.hasOwnProperty.call(SH_KINDS, item.zigbee_kind) && item.zigbee_kind;
           const radioLabel = zigbee && uiT(SH_KIND_LABELS[zigbee]) +
             (item.units && zigbee !== 'wb_brightness' ? ', ' + item.units : '');
@@ -2537,7 +2537,7 @@ async function shOpenRadio(id) {
   const [inventory] = await Promise.all([shTopics(), shRefresh()]);
   if (!modal.hidden || inventory?.ok !== true || !Array.isArray(inventory.devices)) throw new Error('inventory');
   const rows = inventory.devices.filter(d => d.id === id);
-  if (rows.length !== 1 || rows[0].type !== 'zigbee') throw new Error('radio');
+  if (rows.length !== 1 || !['zigbee','zwave','ble'].includes(rows[0].type)) throw new Error('radio');
   const dev = rows[0];
   const bindings = Object.entries(shBuildTopicMeta(rows)).filter(([, m]) => m.zigbee);
   if (!bindings.length) throw new Error('channels');

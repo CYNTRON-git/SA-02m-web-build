@@ -1,4 +1,4 @@
-"""Shared Zigbee boundary for the picker, device registry and Rules.
+"""Shared local radio boundary for the picker, device registry and Rules.
 
 MQTT state alone is not trusted. The radio service atomically publishes its
 own snapshot before each report, including an independent per-attribute time.
@@ -15,9 +15,9 @@ import time
 
 HEARTBEAT = "/devices/zb_coordinator/meta/error"
 COMMAND_ROOT = "/sa02m-radio/"
-MAX_SIZE = 512 * 1024
+MAX_SIZE = 2 * 1024 * 1024
 MAX_AGE = 90
-ID = re.compile(r"zb_[0-9a-f]{16}_([1-9][0-9]{0,2})")
+ID = re.compile(r"(?:zb|zw|ble)_[0-9a-f]{16}_([1-9][0-9]{0,2})")
 # Names from the radio service are never used as topic fragments or HTML.
 # tag: UI kind, reading instance, native unit, target unit
 CHANNELS = {
@@ -44,8 +44,12 @@ def device_id(mid):
     return bool(match and int(match[1]) <= 240)
 
 
+def writable(mid, tag):
+    return not mid.startswith("ble_") and tag in WRITABLE
+
+
 def split(topic):
-    if isinstance(topic, str) and topic.startswith("/devices/zb_"):
+    if isinstance(topic, str) and topic.startswith(("/devices/zb_", "/devices/zw_", "/devices/ble_")):
         mid, _, tag = topic[9:].partition("/controls/")
         if device_id(mid):
             return mid, tag
@@ -78,7 +82,7 @@ def _read(path, identity):
     if not isinstance(doc, dict) or type(doc.get("version")) is not int or doc["version"] != 1:
         return {}
     rows = doc.get("devices")
-    if not isinstance(rows, list) or len(rows) > 256:
+    if not isinstance(rows, list) or len(rows) > 640:
         return {}
     result = {}
     for row in rows:
@@ -91,6 +95,12 @@ def _read(path, identity):
         if type(row.get("online")) is not bool or not isinstance(controls, list):
             continue
         if not all(isinstance(tag, str) for tag in controls):
+            continue
+        if mid.startswith("ble_"):
+            if row.get("saved", True) is not True:
+                continue
+            row = dict(row, controls=[tag for tag in controls if tag not in WRITABLE])
+        if mid.startswith("zw_") and row.get("secure", False) is not False:
             continue
         result[mid] = row
     return result
@@ -127,12 +137,14 @@ def entries(reserved):
         for tag, (kind, _, units, _) in CHANNELS.items():
             if tag not in row["controls"]:
                 continue
-            command = tag in WRITABLE
+            command = writable(mid, tag)
             ch = _channel(tag, mid, tag, "rw" if command else "r")
             ch.update(zigbee_kind=kind, command_supported=command, units=units)
             groups["other"].append(ch)
         if groups["other"]:
-            yield dict(id=mid, name=_label(row.get("name")) or mid, type="zigbee", port="Zigbee",
+            protocol, title = {"zb": ("zigbee", "Zigbee"), "zw": ("zwave", "Z-Wave"),
+                               "ble": ("ble", "Bluetooth LE")}[mid.split("_")[0]]
+            yield dict(id=mid, name=_label(row.get("name")) or mid, type=protocol, port=title,
                        model=_label(row.get("model")), model_ru="", model_source="", yaml_model="",
                        address=None, channels=groups, online=row["online"])
 
@@ -142,6 +154,8 @@ def valid_binding(item):
     mid, tag = split(item.get("mqtt"))
     if not mid:
         return True
+    if mid.startswith("ble_") and tag in WRITABLE:
+        return False
     if tag not in CHANNELS or tag not in inventory().get(mid, {}).get("controls", ()):
         return False
     _, instance, _, unit = CHANNELS[tag]
@@ -196,7 +210,9 @@ def command(topic):
 
 
 def valid_action(topic, value, relative=False):
-    _, tag = split(topic)
+    mid, tag = split(topic)
+    if not writable(mid, tag):
+        return False
     if tag == "power":
         return type(value) in (bool, int) and value in (0, 1) and relative is False
     return (tag == "brightness" and type(value) in (int, float) and type(relative) is bool

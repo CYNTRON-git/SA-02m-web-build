@@ -61,18 +61,20 @@
   #tab-zigbee .widget { padding: 14px; }
 }
 
-/* In the Home catalogue the room, visibility badges and actions can leave
-   only two letters per line for the endpoint name on a phone. */
+/* Both the desktop half-pane and narrow phones need room for the radio
+   title before badges and actions. */
+.sh-dev-row[data-radio] {
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.sh-dev-row[data-radio] > .mono { flex: 1 1 38%; }
+.sh-dev-row[data-radio] > .text-sec { flex: 1 1 48%; overflow-wrap: anywhere; }
+.sh-dev-row[data-radio] > .badge { white-space: normal; }
 @media (max-width: 620px) {
-  .sh-dev-row[data-radio] {
-    flex-wrap: wrap;
-    gap: 6px 8px;
-    padding: 10px 0;
-    border-bottom: 1px solid var(--border);
-  }
-  .sh-dev-row[data-radio] > .mono { flex: 1 1 calc(100% - 28px); }
-  .sh-dev-row[data-radio] > .text-sec { flex: 1 1 100%; overflow-wrap: anywhere; }
-  .sh-dev-row[data-radio] > .badge { white-space: normal; }
+  .sh-dev-row[data-radio] > .mono { flex-basis: calc(100% - 28px); }
+  .sh-dev-row[data-radio] > .text-sec { flex-basis: 100%; }
 }
 
 /* Discovery, local selection and compact inventory. */
@@ -179,4 +181,64 @@
   }
   #tab-zigbee .zb-views { width: auto; }
   .zb-card-head .zb-grow { flex-basis: 5rem; }
+}
+
+/* All protocols share one tab. No global styles or CSS state outside the tab. */
+#tab-zigbee.rf-other > .zb-coordinator, #tab-zigbee.rf-other > #zb-devices {display: none;}
+.rf-switch, #rf-controls, .rf-actions {display: flex; flex-wrap: wrap; gap: 8px;}
+.rf-switch {margin: 0 0 18px; padding-bottom: 8px; border-bottom: 1px solid var(--border);}
+.rf-switch button {
+  cursor: pointer; min-height: 44px; padding: 8px 16px; font: inherit; font-weight: 600;
+  color: var(--text-sec); background: transparent; border: none; border-radius: 10px;
+}
+.rf-switch button:hover {background: var(--bg-input);}
+.rf-switch button[aria-pressed="true"] {background: var(--chip-cyan-bg); color: var(--chip-cyan-fg);}
+#rf-tip {line-height: 1.5; margin: 10px 0;}
+#rf-port {margin: 8px 0 2px;}
+#rf-controls {justify-content: flex-start;}
+#rf-progress {width: 100%; height: 10px; accent-color: var(--chip-cyan-fg); margin-top: 12px;}
+.rf-filter {display: grid; grid-template-columns: minmax(0,1fr) minmax(160px,auto); gap: 10px; margin-bottom: 15px;}
+#rf-cards {display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,316px),1fr)); gap: 12px; align-items: start;}
+#tab-zigbee .rf-device {display: grid; gap: 10px; padding: 16px; min-width: 0; box-shadow: none;}
+#tab-zigbee .rf-device .zb-values {padding: 10px 0;}
+.rf-actions {padding-top: 10px; border-top: 1px solid var(--border);}
+#rf-cards.rf-compact {grid-template-columns: minmax(0,1fr);gap: 6px;}
+#tab-zigbee .rf-compact .rf-device {gap: 4px; padding: 12px;}
+.rf-compact .zb-values {display:flex; gap:12px; flex-wrap:wrap; border:none;}
+.rf-compact .zb-values div {display:flex; gap:6px; align-items:baseline;}
+.rf-compact .zb-values dd {font-size:1rem;}
+#rf-dialog {
+  margin: auto; width:min(27rem,92vw); padding: 20px; color:var(--text); background:var(--bg-card);
+  border:1px solid var(--border-md); border-radius:var(--radius-lg); box-shadow:var(--shadow-lg);
+}
+#rf-dialog::backdrop {background: var(--bg); opacity:.72;}
+#rf-form {display:grid; grid-template-columns:minmax(0,1fr); gap:16px;}
+#rf-context {line-height:1.5;}
+@media(min-width:1024px) {
+  #tab-zigbee .rf-compact .rf-device {
+    grid-template-columns: minmax(200px,1.2fr) minmax(0,1fr) minmax(165px,1fr);
+    column-gap: 16px; align-items:center;
+  }
+  .rf-compact .rf-device > .zb-row, .rf-compact .rf-device > .mono {grid-column:1;}
+  .rf-compact .rf-device > .zb-note:not(.mono) {grid-column:1;}
+  .rf-compact .rf-device > .zb-values {grid-column:2;grid-row:1/span 3;}
+  .rf-compact .rf-actions {grid-column:3;grid-row:1/span 3;justify-content:flex-end;border:none;padding-top:0;}
+}
+@media(max-width:600px) {
+  .rf-switch {gap:3px; margin-bottom:12px;}
+  .rf-switch button {padding:8px 10px;}
+  .rf-filter {grid-template-columns:minmax(0,1fr);}
+  #rf-adapter {width:100%;}
+  #rf-panel .zb-views {width:auto;}
+  #rf-controls .btn {flex:1 1 120px;}
+}
+#rf-panel .zb-views button {white-space:nowrap;overflow-wrap:normal;flex-shrink:0;}
+#rf-panel .zb-views {flex-shrink:0;}
+@media (max-width:380px) {
+  #rf-panel .zb-views {width:100%;}
+  #rf-panel .zb-views button {flex:1 0 auto;}
+}
+@media(min-width:1024px) {
+  #rf-panel .rf-compact .rf-device.rf-readonly {grid-template-columns:minmax(210px,1fr) 2fr;}
+  #rf-panel .rf-compact .rf-device.rf-readonly .rf-meta {grid-column:2;grid-row:1;}
 }

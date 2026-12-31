@@ -26,6 +26,7 @@ const run = (src, data = null) => JSON.parse(execFileSync(process.env.PYTHON || 
     env:{...process.env, SA02M_RADIO_HOME:snapshot, PYTHONPATH:join(root,'opt/sa02m-alice')},
   }));
 const devices = run('print(json.dumps(list(zigbee.entries(set()))))');
+const additional = {};
 const posts = [];
 const errors = [];
 const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH || undefined});
@@ -40,7 +41,7 @@ try {
     if (url.origin !== origin) return route.abort();
     if (url.pathname === '/cgi-bin/zigbee.cgi') {
       return route.fulfill({json:{ok:true, present:true, adapters:[adapter], selected:adapter.id,
-        state:'online', error:'', channel:15, join:0, devices:lamps}});
+        state:'online', error:'', channel:15, join:0, devices:lamps, ...additional}});
     }
     if (url.pathname === '/cgi-bin/sa02m_alice_topics.cgi') return route.fulfill({json:{ok:true, devices}});
     if (url.pathname === '/cgi-bin/sa02m_alice_api.cgi') {
@@ -131,6 +132,70 @@ try {
   assert.equal(await row.inputValue(),'open');
   assert.equal(await page.locator('#sh-dev-export').isChecked(),false);
   assert.equal(posts.length,4);
+  await close();
+
+  // Deliver the same producer-owned snapshot to the native picker and the
+  // validator. Unadmitted Bluetooth candidates must not enter either path.
+  const now = Math.floor(Date.now() / 1000);
+  const dimmer = {name:'Свет Z-Wave', id:'zw_0123456789abcdef_1', model:'Dimmer',
+    controls:['power','brightness'], values:{power:1,brightness:51}, last_seen:now,
+    online:true, node:9, secure:false};
+  const thermometer = {name:'Датчик BLE', id:'ble_123456789abcdef0_1', model:'BTHome v2',
+    controls:['temperature','humidity','battery'], values:{temperature:22,humidity:45,battery:80},
+    last_seen:now, online:true, saved:true, can_read:true};
+  const unadmitted = {...thermometer, id:'ble_2222222222222222_1', saved:false,
+    can_read:false, can_save:true, name:'Candidate'};
+  const protectedNode = {...dimmer, id:'zw_2222222222222222_1', name:'Secure',
+    controls:[], secure:true, online:false};
+  writeFileSync(snapshot, JSON.stringify({version:1, devices:[...lamps,dimmer,thermometer]}));
+  devices.splice(0,devices.length,...run('print(json.dumps(list(zigbee.entries(set()))))'));
+  additional.multi = true;
+  additional.radios = [
+    {id:'1111111111111111',protocol:'zwave',name:'Z-Wave.Me UZB',port:'ttyACM0',stack:'zwave'},
+    {id:'2222222222222222',protocol:'ble',name:'ASUS USB-BT500',port:'hci0',stack:'bluez'}
+  ];
+  additional.protocols = {
+    zwave:{devices:[dimmer,protectedNode],selected:additional.radios[0].id,state:'online'},
+    ble:{devices:[thermometer,unadmitted],selected:additional.radios[1].id,state:'online'}
+  };
+  for (const [key,d,other] of [['zwave',dimmer,protectedNode],['ble',thermometer,unadmitted]]) {
+    const before = posts.length;
+    await page.click('#nav-zigbee');
+    await page.locator('#rf-switch [data-radio="'+key+'"]').click();
+    const card = item => page.locator('#rf-cards [data-id="'+item.id+'"]');
+    await card(other).waitFor();
+    assert.equal(await card(other).locator('[data-action="home"]').count(), 0);
+    await card(d).locator('[data-action="home"]').click();
+    await modal.waitFor();
+    assert.equal(await page.inputValue('#sh-dev-name'), d.name);
+    assert.equal(await row.count(), d.controls.length);
+    assert.equal(await page.locator('#sh-dev-export').isChecked(), false);
+    assert.equal(await page.locator('#sh-dev-homekit').isChecked(), false);
+    assert.equal(await page.locator('#sh-radio-notice').isVisible(), true);
+    assert.equal(before,posts.length);
+    const desktopNames = await page.locator('.sh-dev-row[data-radio] > .mono').evaluateAll(els =>
+      els.map(el => ({name:el.textContent, width:el.getBoundingClientRect().width})));
+    for (const item of desktopNames)
+      assert.ok(item.width >= 100, 'Radio title must not split into individual letters: ' + JSON.stringify(item));
+    if (process.env.SA_ZIGBEE_SHOTS)
+      await page.screenshot({path:join(process.env.SA_ZIGBEE_SHOTS, 'home-'+key+'.png')});
+    await page.click('#sh-dev-save');
+    await page.locator('#sh-device-list .sh-dev-row').nth(before).waitFor();
+    const saved = posts[before];
+    const cap = saved.capabilities || [];
+    assert.equal(saved.alice_visible,false);
+    assert.ok(!saved.homekit_visible);
+    assert.equal(cap.length,key === 'zwave' ? 2 : 0);
+    const bindings = [...cap,...(saved.properties || [])].map(c => c.mqtt).sort();
+    assert.deepEqual(bindings,d.controls.map(tag => '/devices/'+d.id+'/controls/'+tag).sort());
+    await close();
+    await page.evaluate(id => window.sa02mZigbeeHome.open(id),d.id);
+    assert.equal(await page.locator('#sh-dev-cancel').isVisible(),true);
+    assert.equal(posts.length,before + 1);
+    await close();
+  }
+  assert.equal(posts.length,6);
+  console.log('BLE and Z-Wave → Home: read-only sensor, dimmer, private by default, edit and refusal of secure/unadmitted nodes passed.');
   assert.deepEqual(errors,[]);
   console.log('Zigbee → Home: 4 validated drafts, all 14 channels, no implicit export, reopen and picker passed.');
 } finally {

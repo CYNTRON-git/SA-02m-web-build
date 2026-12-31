@@ -256,8 +256,13 @@ class Dispatcher:
             return 202, self.envelope(receipt=row)
         expected, gear_after = body["value"], None
         radio_after = None
-        if source and zigbee.split(source.get("mqtt"))[0]:
+        mid, tag = zigbee.split(source.get("mqtt") if source else "")
+        if mid:
             radio_after = zigbee.observed(source["mqtt"])
+            if mid.startswith("zw_") and tag == "brightness":
+                # Switch Multilevel encodes 0..99. Confirm only the exact percent
+                # decoded by the radio, never a +/-1 tolerance on other channels.
+                expected = round(round(expected * 99 / 100) * 100 / 99)
             if not radio_after:
                 row = self.ledger.update(cid, "rejected", error="device_unreachable")
                 return 202, self.envelope(receipt=row)

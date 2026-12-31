@@ -12,6 +12,12 @@
   let timer, countdown, deadline, request, delayedLink = false;
   const states = { idle:'Остановлен', online:'В сети', starting:'Запуск…', error:'Ошибка', missing:'Нет адаптера' };
   const problems = {
+    verify_station:'Сначала подтвердите Z-Station на вкладке Z-Wave.',
+    hci_uart:'Для BLE нужна прошивка HCI и подключённый к Linux интерфейс HCI UART.',
+    dfu:'Активен загрузчик Nordic DFU. Для работы выберите прошивку и перезапустите адаптер.',
+    firmware:'Роль прошивки не распознана. Обмен с портом заблокирован.',
+    confirm:'Требуется подтверждение операции.',
+    failed:'Операция не подтверждена. Проверьте устройство и повторите чтение.',
     driver:'Для адаптера нужен драйвер USB. Установите его на сервере.',
     identity:'У адаптера нет уникального номера. Проверьте подключение.',
     ambiguous:'Не удалось различить адаптеры. Оставьте подключённым один.',
@@ -262,11 +268,13 @@
       : uiT('Проверяем состояние сети…'));
     if (!seconds) clearInterval(countdown);
   }
+  const panel = window.saRadioPanel({send,explain,fields,format,node,put,badge,states,action});
   function render() {
     el('refresh').disabled = busy;
     el('stale').hidden = !failed;
     if (failed) badge(el('state'), 'Нет данных', 'unk');
     if (!data) return;
+    panel.render(data, !busy && !stale, failed);
     const online = data.state === 'online';
     pane.classList.toggle('zb-running', online);
     pane.classList.toggle('zb-pairing', !!data.join);
@@ -382,12 +390,13 @@
       if (request !== controller) return;
       if (!full) {
         nav.hidden = result.present !== true;
+        panel.label(!!result.multi);
         if (delayedLink && !nav.hidden && dashboardNoticeActive()) switchTab('zigbee');
         delayedLink = false;
         return;
       }
       if (!isSnapshot(result)) throw new Error('invalid');
-      if (!result.adapters.length) return lost();
+      if (!result.adapters.length && !result.radios?.length) return lost();
       if (edit && (result.selected !== edit.adapter || result.state !== edit.state ||
           (edit.device && !result.devices.some(d => d.id === edit.device.id)) ||
           (edit.action === 'form' && (result.error !== 'not_formed' ||
@@ -405,7 +414,7 @@
     } finally {
       if (request === controller) {
         request = null;
-        timer = setTimeout(poll, active ? (data && data.join ? 2000 : 6000) : 12000);
+        timer = setTimeout(poll, active ? (data && (data.join || panel.scanning()) ? 2000 : 6000) : 12000);
       }
     }
   }
@@ -490,6 +499,8 @@
     let command;
     if (action === 'form') {
       command = {action,adapter,channel:Number(el('channel').value)};
+      const chosen = data.adapters.find(a => a.id === adapter);
+      if (chosen?.confirm) Object.assign(command,{confirmed:true,generation:chosen.generation});
     } else if (action === 'rename') {
       const name = el('name').value.trim();
       if (!name) {
@@ -551,7 +562,12 @@
   el('grid').onclick = () => changeView(false);
   el('rows').onclick = () => changeView(true);
   try { changeView(localStorage.getItem('sa02m.zigbee.layout') === 'rows'); } catch {}
-  el('start').onclick = () => send({action:'start',adapter:el('adapter').value});
+  el('start').onclick = () => {
+    const adapter = data.adapters.find(a => a.id === el('adapter').value);
+    if (!adapter) return;
+    if (adapter.confirm) panel.confirmZigbee(adapter);
+    else send({action:'start',adapter:adapter.id});
+  };
   el('stop').onclick = () => send({action:'stop'});
   el('form').onclick = () => ask('form');
   el('join').onclick = () => {
@@ -570,6 +586,7 @@
     active = visible;
     stale = true;
     if (!visible) {
+      panel.reset();
       clearInterval(countdown);
       if (dialog.open) dialog.close();
       resetList();
@@ -594,6 +611,7 @@
   };
   window.refreshZigbeeI18n = () => {
     if (data && active) {
+      panel.language();
       cards.clear();
       list.textContent = '';
       delete el('adapter').dataset.signature;

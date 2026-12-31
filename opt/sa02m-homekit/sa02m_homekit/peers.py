@@ -51,6 +51,8 @@ REQUIRED_PEER_SYMBOLS: Tuple[str, ...] = (
     "sa02m_alice.config.bridge_families:merge_families",
     "sa02m_alice.config.scene_devices:homekit_exposure_fingerprint",
     "sa02m_alice.config.scene_devices:homekit_scene_state",
+    "sa02m_alice.config.zigbee:HEARTBEAT",
+    "sa02m_alice.config.zigbee:device_id",
 )
 
 # Read lazily by sa02m_alice.config.scene_devices; an absent rules stack means

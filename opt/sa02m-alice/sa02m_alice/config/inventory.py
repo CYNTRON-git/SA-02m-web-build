@@ -471,7 +471,7 @@ def led_readonly_source(*, follow_changes=False):
         path = str(topic or "").strip()
         mid, tag = zigbee.split(path)
         if mid:
-            return tag not in zigbee.WRITABLE
+            return not zigbee.writable(mid, tag)
         # A WB control can share a name with an LED reading (e.g. di_1).
         # Classify by the registered owner before looking at control names.
         channel = wb_channel(path)

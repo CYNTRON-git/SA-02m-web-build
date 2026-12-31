@@ -48,7 +48,7 @@ try:
         sock.connect("/run/sa02m-radio-api.sock")
         sock.sendall(data + b"\n")
         with sock.makefile("rb") as response:
-            line = response.readline(524288)
+            line = response.readline(2097152)
             if not line.endswith(b"\n"):
                 raise OSError
             print(line.decode().rstrip())
