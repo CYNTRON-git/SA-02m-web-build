@@ -58,9 +58,12 @@ def _rows(lines, networks):
         parts = [column.strip() for column in line[1:-1].split("|")]
         try:
             if networks:
-                if len(parts) != 8 or parts[0] not in ("0", "1"):
+                # The current CLI dropped the legacy "J" (joinable) column.
+                if len(parts) == 8 and parts[0] in ("0", "1"):
+                    parts = parts[1:]
+                if len(parts) != 7:
                     continue
-                _, name, extended, pan, address, channel, rssi, lqi = parts
+                name, extended, pan, address, channel, rssi, lqi = parts
                 key = "th_p_" + _hex(extended, 16)
                 _hex(address, 16)
                 channel = _number(channel, 11, 26)
@@ -90,24 +93,25 @@ def _rows(lines, networks):
     return list(result.values())
 
 
-def _verify_agent(args, path):
+def _verify_agent(args, path, exclusive=False):
     # A generic wpan0 daemon can belong to a second border router. Require the
     # persistent path in the command line of the actual UNIX socket peer.
     if not args or Path(args[0]).name not in {"otbr-agent", "ot-daemon"}:
         raise Refusal("mismatch")
-    radios = [arg.partition("?")[0] for arg in args[1:] if arg.startswith("spinel+")]
-    if radios != ["spinel+hdlc+uart://" + path]:
+    radios = [arg.partition("?") for arg in args[1:] if arg.startswith("spinel+")]
+    if (len(radios) != 1 or radios[0][0] != "spinel+hdlc+uart://" + path
+            or exclusive and "uart-exclusive" not in radios[0][2].split("&")):
         raise Refusal("mismatch")
 
 
-def _peer(sock, path):
+def _peer(sock, path, exclusive):
     if not hasattr(socket, "SO_PEERCRED"):
         raise Refusal("dependencies")
     pid, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
     if uid != 0 or pid <= 1:
         raise Refusal("denied")
     args = (Path("/proc") / str(pid) / "cmdline").read_bytes().decode(errors="replace").split("\0")
-    _verify_agent(args, path)
+    _verify_agent(args, path, exclusive)
 
 
 async def _read(fd):
@@ -158,7 +162,7 @@ class Channel:
             self.sock.setblocking(False)
             await asyncio.wait_for(asyncio.get_running_loop().sock_connect(
                 self.sock, str(DAEMON_SOCKET)), 2)
-            _peer(self.sock, path)
+            _peer(self.sock, path, adapter["variant"] in ("station", "sonoff"))
             self.fd = self.sock.fileno()
             return
         if adapter["variant"] != "nordic":

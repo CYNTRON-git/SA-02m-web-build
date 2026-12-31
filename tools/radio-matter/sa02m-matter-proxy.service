@@ -1,0 +1,17 @@
+[Unit]
+Description=Private SA-02m Matter Server stream proxy
+Requires=sa02m-matter.service
+After=sa02m-matter.service
+
+[Service]
+User=sa02m-matter
+Group=sa02m-matter
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd /run/sa02m-matter/server.sock
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+TasksMax=8

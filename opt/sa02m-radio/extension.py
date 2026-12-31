@@ -9,14 +9,15 @@ import time
 from network import Refusal
 
 LOG = logging.getLogger("sa02m-radio")
-MODULES = {"zwave": "zwave", "thread": "thread_radio", "ble": "ble", "mesh": "mesh"}
+MODULES = {"zwave": "zwave", "thread": "thread_radio", "ble": "ble", "mesh": "mesh", "matter": "matter"}
 ACTIONS = {
     "ble": {"scan", "cancel", "read", "save", "remove", "rename"},
     "zwave": {"scan", "include", "exclude", "cancel", "read", "set", "rename"},
     "thread": {"scan", "refresh", "attach", "detach"},
     "mesh": {"create", "scan", "cancel"},
+    "matter": {"refresh", "scan", "cancel", "read", "set", "rename"},
 }
-ID = re.compile(r"(zw|ble)_[0-9a-f]{16}_[1-9][0-9]{0,2}")
+ID = re.compile(r"(zw|ble|mt)_[0-9a-f]{16}_[1-9][0-9]{0,2}")
 UID = re.compile("[0-9a-f]{16}")
 ERRORS = {"mismatch", "unsupported", "identity", "busy", "dependencies", "offline", "invalid",
           "denied", "timeout", "not_formed", "connection", "failed", "confirm", "unavailable"}
@@ -49,6 +50,9 @@ def validate(protocol, req):
     if op == "start":
         fields.add("generation")
         check(type(req.get("generation")) is str and re.fullmatch("[0-9]{1,5}", req["generation"]))
+    if protocol == "zwave" and op == "start" and "backend" in req:
+        fields.add("backend")
+        check(req["backend"] in ("classic", "zwave-js"))
     if op in ("start", "include", "exclude", "attach", "detach", "create"):
         fields.add("confirmed")
         check(req.get("confirmed") is True, "confirm")
@@ -56,7 +60,7 @@ def validate(protocol, req):
         fields.add("id")
         mid = req.get("id")
         check(type(mid) is str and ID.fullmatch(mid) and
-              mid.startswith("ble_" if protocol == "ble" else "zw_"))
+              mid.startswith({"ble": "ble_", "matter": "mt_", "zwave": "zw_"}[protocol]))
     if op == "rename":
         fields.add("name")
         text = req.get("name")
@@ -74,6 +78,13 @@ def driver(protocol):
     return importlib.import_module(MODULES[protocol]).Driver
 
 
+def backend(adapter):
+    if adapter["protocol"] == "zwave":
+        from zwave_js import configured
+        return "zwave-js" if configured(adapter) else "classic"
+    return adapter["protocol"]
+
+
 class Slot:
     def __init__(self, hub, protocol, factory=driver):
         self.hub, self.protocol, self.factory = hub, protocol, factory
@@ -84,6 +95,7 @@ class Slot:
         self.failed = False
         self.retry, self.attempt = 0, 0
         self.selected = ""
+        self.backend = "classic" if protocol == "zwave" else protocol
         self.volatile = False
         self.generation = 0
         self.names = {}
@@ -97,11 +109,12 @@ class Slot:
                 if not isinstance(names, dict) or (uid != "" and not UID.fullmatch(uid)):
                     raise ValueError
                 self.names, self.selected = names, uid
+                self.backend = conf.get("backend", self.backend)
             except (KeyError, TypeError, ValueError, OSError):
                 self.error, self.state = "mismatch", "error"
 
     def save(self, uid, names):
-        self.hub.write_config(self.file, {"selected": uid, "names": names})
+        self.hub.write_config(self.file, {"selected": uid, "names": names, "backend": self.backend})
         self.names = names
 
     def lost(self):
@@ -135,11 +148,18 @@ class Slot:
         return [dict(row, online=False) for row in self.previous]
 
     async def open(self, adapter):
+        if backend(adapter) != self.backend:
+            self.state, self.error = "error", "mismatch"
+            return
         self.port = adapter
         self.volatile = not adapter["persistent"]
         self.state, self.error, self.failed = "starting", "", False
         async def start():
             cls = await asyncio.to_thread(self.factory, self.protocol)
+            if self.protocol == "zwave":
+                import zwave_js
+                cls = zwave_js.choose(adapter, cls)
+                check((cls is zwave_js.Driver) == (self.backend == "zwave-js"), "mismatch")
             self.owner = cls(self.hub.changed, self.lost)
             await self.owner.open(adapter, self.hub.directory)
         self.opening = asyncio.create_task(asyncio.wait_for(start(), 65))
@@ -167,6 +187,13 @@ class Slot:
             return
         async with self.guard:
             adapter = self.hub.allowed(self.protocol, self.selected)
+            if adapter and self.backend != backend(adapter):
+                # Changing the serial owner is an administrative transition.
+                # A removed S2 profile must not silently open the same tty as Classic.
+                if self.port:
+                    await self.close()
+                self.state, self.error = "error", "mismatch"
+                return
             if (self.port and self.port != adapter) or not adapter:
                 if self.port:
                     local = not self.port.get("persistent", False)
@@ -196,7 +223,11 @@ class Slot:
                 self.opening = None
                 self.state, self.error, self.attempt = "online", "", 0
                 self.hub.changed()
-            if (not self.port and self.error in RETRY | {""} and self.state != "idle"
+            retryable = self.error in RETRY | {""}
+            if self.protocol == "thread" and self.error == "dependencies":
+                from thread_radio import DAEMON_SOCKET
+                retryable = adapter["stack"] == "otrcp" and DAEMON_SOCKET.is_socket()
+            if (not self.port and retryable and self.state != "idle"
                     and time.monotonic() >= self.retry):
                 await self.open(adapter)
             elif not self.port and self.state == "idle":
@@ -215,12 +246,19 @@ class Slot:
         if op == "start":
             check(adapter["generation"] == req["generation"], "identity")
             check(not self.port, "busy")
+            chosen = backend(adapter)
+            if self.protocol == "zwave":
+                check(req.get("backend", "classic") == chosen, "confirm")
+            self.backend = chosen
             self.save(uid if adapter["persistent"] else "", self.names)
             self.selected = uid
             self.retry = self.attempt = 0
             await self.open(adapter)
             return
-        check(self.online and self.port == adapter and self.selected == uid, "offline")
+        check(self.online and self.port == adapter and self.selected == uid
+              and self.backend == backend(adapter), "offline")
+        if self.backend == "zwave-js":
+            check(op not in ("include", "exclude"), "unsupported")
         if op == "rename":
             check(any(row["id"] == req["id"] and row.get("saved", True)
                       for row in self.status()["devices"]), "offline")

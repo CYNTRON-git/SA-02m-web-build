@@ -5,7 +5,7 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
   const el = key => document.getElementById('rf-' + key);
   const nav = document.querySelector('#nav-zigbee .nav-label');
   const dialog = el('dialog');
-  const names = {zigbee:'Zigbee', zwave:'Z-Wave', ble:'Bluetooth LE', thread:'Thread', mesh:'Bluetooth Mesh', usb:'USB'};
+  const names = {zigbee:'Zigbee', zwave:'Z-Wave', ble:'Bluetooth LE', thread:'Thread', matter:'Matter', mesh:'Bluetooth Mesh', usb:'USB'};
   const modes = {scan:'Поиск устройств', include:'Ожидаем добавления', exclude:'Ожидаем исключения'};
   const results = {included:'Устройство добавлено',excluded:'Устройство исключено',done:'Опрос завершён',
     cancelled:'Операция остановлена',timeout:'Время ожидания истекло',failed:'Операция не подтверждена',
@@ -15,6 +15,8 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
     refresh:'Проверить сеть',save:'Сохранить датчик',remove:'Забыть датчик',rename:'Переименовать',
     read:'Опросить',home:'В Умный дом',on:'Включить',off:'Выключить',brightness:'Яркость, %'};
   const prompts = {
+    matter:'Подключить устройства, разрешённые в локальном профиле Matter?',
+    s2:'Подключиться к проверенному Z-Wave JS? Сопряжение и ввод PIN остаются в Z-Wave JS UI.',
     mesh:'Использовать выделенный HCI в службе Bluetooth Mesh?',
     create:'Создать локальную сеть Bluetooth Mesh? Сохраните резервную копию перед сменой контроллера.',
     include:'Только для устройств без защиты S0/S2. Для защищённых узлов используйте совместимый стек.',
@@ -28,6 +30,8 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
     zigbee:'Подтвердите, что выбрана прошивка координатора Zigbee NCP.'
   };
   const hints = {
+    matter:'В Дом можно добавить только допущенные конечные точки. Поиск не открывает доступ к управлению.',
+    s2:'Используются защищённые каналы S2. Добавляйте и исключайте устройства в Z-Wave JS UI.',
     mesh:'Для поиска PB-ADV необходим выделенный HCI и локальная служба Mesh.',
     ble:'Поиск длится одну минуту. Для Дома сохраните нужные датчики.',
     thread:'Поиск показывает соседей и сети Thread. Подключение использует уже заданные параметры сети.',
@@ -88,6 +92,7 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
     el('panel').hidden = key === 'zigbee';
     for (const btn of menu.children) btn.setAttribute('aria-pressed', String(btn.dataset.radio === key));
     if (key !== 'zigbee') paint();
+    else el('results').hidden = true;
   }
   function filter() {
     const query = el('query').value.toLowerCase().trim();
@@ -119,11 +124,14 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
     title.setAttribute('translate','no');
     const status = node('span');
     const off = bad || !device.online;
-    const state = bad ? 'Нет данных' : device.secure ? 'Требуется S0/S2' : off ? 'Нет связи'
+    const managed = current === 'matter' || current === 'zwave';
+    const security = protocol.backend === 'zwave-js' ? 'Требуется проверка S2' : 'Требуется S0/S2';
+    const state = bad ? 'Нет данных' : device.secure ? security : off ? 'Нет связи'
       : device.saved ? 'Сохранено' : 'В сети';
     badge(status, state, off ? 'unk' : 'ok');
     head.append(title,status);
-    const data = [device.manufacturer, device.model, device.node && 'Node '+device.node, device.address,
+    const data = [device.manufacturer, device.model, device.node && 'Node '+device.node, device.endpoint && 'EP '+device.endpoint,
+      device.security, device.address,
       device.details,device.uuid, device.channel && uiT('Канал')+' '+device.channel,
       Number.isFinite(device.rssi) ? device.rssi+' dBm' : null].filter(Boolean).join(' · ');
     const meta = node('p','zb-note mono rf-meta',data);
@@ -137,7 +145,8 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
       stats.appendChild(field);
     }
     if (stats.children.length) host.appendChild(stats);
-    const note = device.secure ? results.secure : device.kind === 'encrypted' ?
+    const note = device.secure && protocol.backend === 'zwave-js'
+      ? 'Проверьте класс безопасности узла и канала в Z-Wave JS UI.' : device.secure ? results.secure : device.kind === 'encrypted' ?
       'Зашифрованный датчик. Значения недоступны.' : device.battery_low ? 'Низкий заряд' :
       String(device.kind || '').startsWith('mesh-') ? 'Обнаружена служба Mesh. Требуется отдельная настройка сети.' :
       current === 'ble' && !device.saved && !device.can_save ? 'Только обнаружение' : '';
@@ -150,16 +159,16 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
       btn.disabled = !!blocked || !enabled;
     };
     if (current === 'ble' && !device.saved && device.can_save) button('save',true);
-    if (current === 'zwave' && !device.secure && device.controls.includes('power')) {
+    if (managed && !device.secure && device.controls.includes('power')) {
       button(device.values.power ? 'off' : 'on',true,off || protocol.mode);
     }
-    if (current === 'zwave' && !device.secure && device.controls.includes('brightness')) {
+    if (managed && !device.secure && device.controls.includes('brightness')) {
       button('brightness',false,off || protocol.mode);
     }
-    if ((current === 'zwave' && !device.secure) || device.can_read) button('read',false,
-      current === 'zwave' && !!protocol.mode);
-    if ((current === 'zwave' && !device.secure || device.saved) && stats.children.length) button('home');
-    if (current === 'zwave' || device.saved) button('rename');
+    if ((managed && !device.secure) || device.can_read) button('read',false,
+      managed && !!protocol.mode);
+    if ((managed && !device.secure || device.saved) && stats.children.length) button('home');
+    if (managed || device.saved) button('rename');
     if (current === 'ble' && device.saved) button('remove');
     if (tools.children.length) host.appendChild(tools);
     else host.classList.add('rf-readonly');
@@ -211,9 +220,27 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
     badge(el('state'), bad ? 'Нет данных' : states[protocol.state] || 'Нет данных',
       bad ? 'unk' : online ? 'ok' : protocol.error ? 'warn' : 'unk');
     const issue = adapter?.issue || protocol.error;
-    const hint = protocol.result && own(results,protocol.result) ? results[protocol.result] : hints[current];
-    put(el('info'), protocol.info || '');
-    const alternative = current === 'mesh' && issue === 'dependencies'
+    const s2 = adapter?.backend === 'zwave-js' || protocol.backend === 'zwave-js';
+    const hint = protocol.result && own(results,protocol.result) ? results[protocol.result] : hints[s2?'s2':current];
+    put(el('info'), protocol.info || (s2 ? 'Z-Wave JS · S2' : ''));
+    const found = current === 'matter' && online && !bad ? (protocol.discovered || []) : [];
+    el('results').hidden = !found.length;
+    const resultList = el('discovered');
+    const fingerprint = JSON.stringify(found);
+    if (fingerprint !== resultList.dataset.signature) {
+      resultList.replaceChildren();
+      for (const row of found) {
+        const item = node('li',null,[row.name,row.manufacturer,row.model].filter(Boolean).join(' · '));
+        item.setAttribute('translate','no');
+        resultList.appendChild(item);
+      }
+      resultList.dataset.signature = fingerprint;
+    }
+    const alternative = current === 'matter' && ['connection','dependencies','offline'].includes(issue)
+      ? 'Проверьте Matter Server и доступность локального сокета.'
+      : s2 && ['connection','dependencies','offline'].includes(issue)
+        ? 'Проверьте Z-Wave JS и профиль контроллера. Прямое управление портом отключено.'
+      : current === 'mesh' && issue === 'dependencies'
       ? 'Нет совместимой выделенной службы Mesh. Проверьте ядро и настройки HCI.'
       : current === 'thread' && issue === 'dependencies'
         ? 'Для RCP требуется локальный OTBR с привязкой к выбранному порту.'
@@ -226,7 +253,8 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
     if (online && protocol.mode && current !== 'thread') keys.push('cancel');
     if (online && !protocol.mode) {
       keys.unshift(current === 'mesh' && !protocol.created ? 'create' : 'scan');
-      if (current === 'zwave') {
+      if (current === 'matter') keys.push('refresh');
+      if (current === 'zwave' && !s2) {
         if (protocol.can_include) keys.push('include');
         if (protocol.can_exclude) keys.push('exclude');
       }
@@ -261,7 +289,7 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
     const radio = data.radios || [];
     const present = new Set(radio.map(a=>a.protocol));
     if (data.adapters.length) present.add('zigbee');
-    const keys = ['zwave','ble','mesh','thread','zigbee','usb'].filter(key=>present.has(key));
+    const keys = ['zwave','matter','ble','mesh','thread','zigbee','usb'].filter(key=>present.has(key));
     label(!!radio.length);
     menu.hidden = keys.length < 2;
     if (menu.dataset.signature !== keys.join('/')) {
@@ -276,19 +304,19 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
       menu.dataset.signature = keys.join('/');
     }
     if (pending && (!enabled || ![...radio,...data.adapters].some(a => a.id === pending.adapter &&
-        a.generation === pending.generation && (!a.issue || pending.action === 'stop')) ||
+        a.generation === pending.generation && a.backend === pending.backend && (!a.issue || pending.action === 'stop')) ||
         (pending.id && !data.protocols?.[current]?.devices.some(d => d.id === pending.id)))) dialog.close();
     switchTo(present.has(current) ? current : keys[0] || 'zigbee');
   }
   function confirm(actionName, target, d) {
-    const text = actionName === 'start' ? prompts[target.protocol] : prompts[actionName];
-    pending = {action:actionName,adapter:target.id,generation:target.generation,protocol:target.protocol,id:d?.id};
+    const text = actionName === 'start' ? prompts[target.backend === 'zwave-js' ? 's2' : target.protocol] : prompts[actionName];
+    pending = {action:actionName,adapter:target.id,generation:target.generation,backend:target.backend,protocol:target.protocol,id:d?.id};
     put(el('question'),uiT(labels[actionName]) + ' · ' + names[target.protocol]);
     put(el('context'),[d?.name || target.name, target.port, text && uiT(text)].filter(Boolean).join(' · '));
     const input = el('input');
     input.hidden = input.disabled = !['rename','brightness'].includes(actionName);
     input.type = actionName === 'brightness' ? 'number' : 'text';
-    input.min = 0;
+    input.min = target.protocol === 'matter' ? 1 : 0;
     input.max = 100;
     input.maxLength = 64;
     input.value = actionName === 'rename' ? d.name : actionName === 'brightness' ? d.values.brightness : '';
@@ -303,7 +331,10 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
     const {action,adapter,protocol,id} = pending;
     const cmd = {action,adapter};
     if (protocol !== 'zigbee') cmd.protocol = protocol;
-    if (action === 'start') cmd.generation = pending.generation;
+    if (action === 'start') {
+      cmd.generation = pending.generation;
+      if (protocol === 'zwave' && pending.backend) cmd.backend = pending.backend;
+    }
     if (id) cmd.id = id;
     if (action === 'brightness') Object.assign(cmd,{action:'set',control:'brightness',value:el('input').valueAsNumber});
     if (action === 'rename') cmd.name = el('input').value.trim();

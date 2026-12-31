@@ -1,10 +1,23 @@
 """Aggregate independently selected radio interfaces behind the existing panel socket."""
 import asyncio
+from pathlib import Path
 
 from discovery import scan
-from extension import ID, MODULES, Slot, driver
+from extension import ID, MODULES, Slot, backend, driver
 from network import Network
 from service import Radio, DATA, RUNTIME, atomic
+
+
+THREAD_CLAIM = Path("/run/sa02m-thread/claim")
+
+
+def host_claim():
+    # RuntimeDirectory belongs to the privileged Thread service. Its radio
+    # remains occupied even after the panel releases the UNIX client.
+    try:
+        return THREAD_CLAIM.read_text(encoding="ascii")
+    except (OSError, UnicodeError):
+        return ""
 
 
 class Hub(Radio):
@@ -28,6 +41,10 @@ class Hub(Radio):
         for port in (self.port, *(slot.port for slot in self.slots.values())):
             if port is not None:
                 claims[port["resource"]] = port["id"]
+        bound = host_claim()
+        for item in self.usb:
+            if item["protocol"] == "thread" and item["id"] == bound:
+                claims[item["resource"]] = bound
         zw = self.slots["zwave"]
         verified = zw.port if zw.online and zw.port in self.usb else None
         for item in self.usb:
@@ -44,7 +61,11 @@ class Hub(Radio):
                      and row["id"] == uid and not row["issue"]), None)
 
     def refresh(self):
-        self.usb = self.probe()
+        from matter_link import profile
+        self.usb = list(self.probe())
+        fabric = profile()
+        if fabric is not None:
+            self.usb.append(fabric)
 
     def zigbee(self):
         return [row for row in self.inventory() if row["protocol"] == "zigbee"]
@@ -56,7 +77,8 @@ class Hub(Radio):
     def status(self):
         status = super().status()
         status["adapters"] = self.zigbee()
-        status["radios"] = [row for row in self.inventory() if row["protocol"] != "zigbee"]
+        status["radios"] = [dict(row, backend=backend(row)) for row in self.inventory()
+                            if row["protocol"] != "zigbee"]
         status["protocols"] = {k: s.status() for k, s in self.slots.items()}
         return status
 
@@ -95,15 +117,17 @@ class Hub(Radio):
         return await super().dispatch(req)
 
     def command_epoch(self, owner):
-        return self.slots["zwave"].generation if owner == "zw" else self.generation
+        if owner == "zb":
+            return self.generation
+        return self.slots[{"zw": "zwave", "mt": "matter"}[owner]].generation
 
     async def mqtt_dispatch(self, req):
         key = req.get("id", "")
-        if key.startswith("zw_") and ID.fullmatch(key):
-            slot = self.slots["zwave"]
+        if key.startswith(("mt_", "zw_")) and ID.fullmatch(key):
+            slot = self.slots["matter" if key.startswith("mt_") else "zwave"]
             if not slot.online:
                 return {"ok": False, "error": "offline"}
-            req = dict(req, protocol="zwave", adapter=slot.selected)
+            req = dict(req, protocol=slot.protocol, adapter=slot.selected)
         return await self.dispatch(req)
 
     async def shutdown(self):

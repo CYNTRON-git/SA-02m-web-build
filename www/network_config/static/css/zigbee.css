@@ -219,10 +219,10 @@
     grid-template-columns: minmax(200px,1.2fr) minmax(0,1fr) minmax(165px,1fr);
     column-gap: 16px; align-items:center;
   }
-  .rf-compact .rf-device > .zb-row, .rf-compact .rf-device > .mono {grid-column:1;}
+  .rf-compact .rf-device > .zb-row:not(.rf-actions), .rf-compact .rf-device > .mono {grid-column:1;}
   .rf-compact .rf-device > .zb-note:not(.mono) {grid-column:1;}
   .rf-compact .rf-device > .zb-values {grid-column:2;grid-row:1/span 3;}
-  .rf-compact .rf-actions {grid-column:3;grid-row:1/span 3;justify-content:flex-end;border:none;padding-top:0;}
+  .rf-compact .rf-device > .rf-actions {grid-column:3;grid-row:1/span 3;justify-content:flex-end;border:none;padding-top:0;}
 }
 @media(max-width:600px) {
   .rf-switch {gap:3px; margin-bottom:12px;}
@@ -242,3 +242,8 @@
   #rf-panel .rf-compact .rf-device.rf-readonly {grid-template-columns:minmax(210px,1fr) 2fr;}
   #rf-panel .rf-compact .rf-device.rf-readonly .rf-meta {grid-column:2;grid-row:1;}
 }
+
+#rf-results {margin-top:16px;}
+#rf-results .zb-note {margin:6px 0 12px;}
+#rf-discovered {list-style:none; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr)); gap:8px; padding:0;}
+#rf-discovered li {border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 12px;}

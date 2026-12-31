@@ -147,18 +147,22 @@ try {
     can_read:false, can_save:true, name:'Candidate'};
   const protectedNode = {...dimmer, id:'zw_2222222222222222_1', name:'Secure',
     controls:[], secure:true, online:false};
-  writeFileSync(snapshot, JSON.stringify({version:1, devices:[...lamps,dimmer,thermometer]}));
+  const mt = {...dimmer,name:'Свет Matter', id:'mt_00123456789abcde_1',node:'8',endpoint:2,model:'Matter light'};
+  const noActions = {...mt, id:'mt_3333333333333333_1',name:'No channels',controls:[],values:{}};
+  writeFileSync(snapshot, JSON.stringify({version:1, devices:[...lamps,dimmer,thermometer,mt]}));
   devices.splice(0,devices.length,...run('print(json.dumps(list(zigbee.entries(set()))))'));
   additional.multi = true;
   additional.radios = [
     {id:'1111111111111111',protocol:'zwave',name:'Z-Wave.Me UZB',port:'ttyACM0',stack:'zwave'},
-    {id:'2222222222222222',protocol:'ble',name:'ASUS USB-BT500',port:'hci0',stack:'bluez'}
+    {id:'2222222222222222',protocol:'ble',name:'ASUS USB-BT500',port:'hci0',stack:'bluez'},
+    {id:'3333333333333333',protocol:'matter',name:'Matter Server',port:'local',stack:'matter'}
   ];
   additional.protocols = {
     zwave:{devices:[dimmer,protectedNode],selected:additional.radios[0].id,state:'online'},
+    matter:{devices:[mt,noActions],selected:additional.radios[2].id,state:'online'},
     ble:{devices:[thermometer,unadmitted],selected:additional.radios[1].id,state:'online'}
   };
-  for (const [key,d,other] of [['zwave',dimmer,protectedNode],['ble',thermometer,unadmitted]]) {
+  for (const [key,d,other] of [['zwave',dimmer,protectedNode],['ble',thermometer,unadmitted],['matter',mt,noActions]]) {
     const before = posts.length;
     await page.click('#nav-zigbee');
     await page.locator('#rf-switch [data-radio="'+key+'"]').click();
@@ -185,7 +189,7 @@ try {
     const cap = saved.capabilities || [];
     assert.equal(saved.alice_visible,false);
     assert.ok(!saved.homekit_visible);
-    assert.equal(cap.length,key === 'zwave' ? 2 : 0);
+    assert.equal(cap.length,key === 'zwave' || key === 'matter' ? 2 : 0);
     const bindings = [...cap,...(saved.properties || [])].map(c => c.mqtt).sort();
     assert.deepEqual(bindings,d.controls.map(tag => '/devices/'+d.id+'/controls/'+tag).sort());
     await close();
@@ -194,8 +198,31 @@ try {
     assert.equal(posts.length,before + 1);
     await close();
   }
-  assert.equal(posts.length,6);
-  console.log('BLE and Z-Wave → Home: read-only sensor, dimmer, private by default, edit and refusal of secure/unadmitted nodes passed.');
+  // A delayed catalogue must fill the picker without resetting manual edits.
+  let release;
+  const delayed = new Promise(resolve => { release = resolve; });
+  await page.route('**/cgi-bin/sa02m_alice_topics.cgi?format=inventory', async route => {
+    await delayed;
+    await route.fulfill({json:{ok:true, devices}});
+  });
+  await page.evaluate(() => {
+    document.getElementById('sh-rows').replaceChildren();
+    window.pendingOpen = window.shOpenModal();
+  });
+  await row.first().waitFor({timeout:12000});
+  await page.locator('#sh-dev-name').fill('Черновик');
+  await page.evaluate(() => { window.originalRow = document.querySelector('#sh-rows .sh-bind-row'); });
+  release();
+  await page.evaluate(() => window.pendingOpen);
+  assert.ok(await page.evaluate(() => window.originalRow === document.querySelector('#sh-rows .sh-bind-row')));
+  await page.locator('#sh-rows .sh-row-bind').first().click();
+  await page.locator('#sh-pick-modal').waitFor();
+  assert.equal(await page.locator('#sh-pick-manual').isVisible(), false);
+  assert.ok(await page.locator('#sh-pick-list .sh-pick-dev').count() > 0);
+  assert.equal(await page.locator('#sh-dev-name').inputValue(), 'Черновик');
+  await close();
+  assert.equal(posts.length,7);
+  console.log('BLE, Z-Wave and Matter → Home: read-only sensor, dimmer, private by default, edit and refusal of secure/unadmitted nodes passed.');
   assert.deepEqual(errors,[]);
   console.log('Zigbee → Home: 4 validated drafts, all 14 channels, no implicit export, reopen and picker passed.');
 } finally {

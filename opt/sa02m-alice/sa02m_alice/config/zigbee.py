@@ -17,7 +17,7 @@ HEARTBEAT = "/devices/zb_coordinator/meta/error"
 COMMAND_ROOT = "/sa02m-radio/"
 MAX_SIZE = 2 * 1024 * 1024
 MAX_AGE = 90
-ID = re.compile(r"(?:zb|zw|ble)_[0-9a-f]{16}_([1-9][0-9]{0,2})")
+ID = re.compile(r"(?:zb|zw|ble|mt)_[0-9a-f]{16}_([1-9][0-9]{0,2})")
 # Names from the radio service are never used as topic fragments or HTML.
 # tag: UI kind, reading instance, native unit, target unit
 CHANNELS = {
@@ -49,7 +49,7 @@ def writable(mid, tag):
 
 
 def split(topic):
-    if isinstance(topic, str) and topic.startswith(("/devices/zb_", "/devices/zw_", "/devices/ble_")):
+    if isinstance(topic, str) and topic.startswith(("/devices/zb_", "/devices/zw_", "/devices/ble_", "/devices/mt_")):
         mid, _, tag = topic[9:].partition("/controls/")
         if device_id(mid):
             return mid, tag
@@ -82,7 +82,7 @@ def _read(path, identity):
     if not isinstance(doc, dict) or type(doc.get("version")) is not int or doc["version"] != 1:
         return {}
     rows = doc.get("devices")
-    if not isinstance(rows, list) or len(rows) > 640:
+    if not isinstance(rows, list) or len(rows) > 672:
         return {}
     result = {}
     for row in rows:
@@ -143,7 +143,7 @@ def entries(reserved):
             groups["other"].append(ch)
         if groups["other"]:
             protocol, title = {"zb": ("zigbee", "Zigbee"), "zw": ("zwave", "Z-Wave"),
-                               "ble": ("ble", "Bluetooth LE")}[mid.split("_")[0]]
+                               "ble": ("ble", "Bluetooth LE"), "mt": ("matter", "Matter")}[mid.split("_")[0]]
             yield dict(id=mid, name=_label(row.get("name")) or mid, type=protocol, port=title,
                        model=_label(row.get("model")), model_ru="", model_source="", yaml_model="",
                        address=None, channels=groups, online=row["online"])

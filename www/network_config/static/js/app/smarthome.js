@@ -30,8 +30,8 @@ function shRefresh() {
 // answers the flat shape without the parameter, so an older cached page keeps
 // working against a new board.
 // Bounded (audit C7): the CGI's own budget is 15 s under nginx's 20 s, and
-// shOpenModal awaits this before seeding the first binding row — an unbounded
-// hang left the dialog with no row and no error. One request in flight at a
+// the modal can offer manual entry while a slow request finishes.
+// Keep just one request in flight at a
 // time: a poll landing while the modal opens must not fan out into a second
 // CGI fork on the shared ARM target.
 const SH_TOPICS_TIMEOUT_MS = 24000;
@@ -1150,7 +1150,7 @@ function shPickDevSub(dev) {
       parts.push(uiT(status[dev.wb_status] || 'Недоступно'));
     }
   }
-  if (['zigbee','zwave','ble'].includes(dev.type)) {
+  if (['zigbee','zwave','ble','matter'].includes(dev.type)) {
     if (dev.model) parts.push(dev.model);
     parts.push(dev.id);
     if (!dev.online) parts.push(uiT('не в сети'));
@@ -1280,7 +1280,7 @@ function shAcceptsChannel(row, topic, picking) {
   }
   if (!channel) {
     const match = /^\/devices\/(.+)\/controls\//.exec(topic);
-    if (match && /^(?:zb|zw|ble)_[0-9a-f]{16}_[0-9]+$/.test(match[1])) return false;
+    if (match && /^(?:zb|zw|ble|mt)_[0-9a-f]{16}_[0-9]+$/.test(match[1])) return false;
     if (match && (shWbIds.has(match[1]) || SH_WB_PREFIX.test(match[1]))) return false;
   }
   if (kind === 'wb_brightness') {
@@ -1892,7 +1892,7 @@ function shRenderDevices(devices, rooms, sceneDevices) {
       ' <span class="badge badge-unk">' + escHtml(uiT('скрыто из Алисы')) + '</span>') +
       (shHomekitInstalled() && shVisibleInHomekit(dev) ? ' <span class="badge badge-unk">HomeKit</span>' : '');
     const radio = [dev.capabilities, dev.properties].some(list => Array.isArray(list) &&
-      list.some(item => /^\/devices\/(?:zb|zw|ble)_[0-9a-f]{16}_[0-9]+\//.test(item?.mqtt)));
+      list.some(item => /^\/devices\/(?:zb|zw|ble|mt)_[0-9a-f]{16}_[0-9]+\//.test(item?.mqtt)));
     return '<div class="sh-dev-row" ' + (radio ? 'data-radio ' : '') + 'data-id="' + escAttr(dev.id || '') + '">' +
       '<svg class="sh-icon" aria-hidden="true"><use href="#i-' + escAttr(shDeviceIcon(dev)) + '"></use></svg>' +
       '<span class="mono text-sm" translate="no">' + escHtml(dev.name || dev.id) + '</span> ' +
@@ -2020,7 +2020,7 @@ function shBuildTopicMeta(devices) {
             return;
           }
           const wbKind = wb && !duplicates.has(dev.id) && ch.enabled !== false ? shWbKind(dev, g.key, item) : '';
-          const zigbee = ['zigbee','zwave','ble'].includes(dev.type) && !duplicates.has(dev.id) &&
+          const zigbee = ['zigbee','zwave','ble','matter'].includes(dev.type) && !duplicates.has(dev.id) &&
             Object.prototype.hasOwnProperty.call(SH_KINDS, item.zigbee_kind) && item.zigbee_kind;
           const radioLabel = zigbee && uiT(SH_KIND_LABELS[zigbee]) +
             (item.units && zigbee !== 'wb_brightness' ? ', ' + item.units : '');
@@ -2080,13 +2080,15 @@ window.sa02mDaliLamps = Object.freeze({
   gears: SH_DALI_GEARS, spec: shDaliSpec, link: shDaliLink, draft: shDaliDraft,
 });
 
-async function shLoadTopics(inventory) {
+let shInventoryEpoch = 0;
+async function shLoadTopics(inventory, epoch) {
   shInvOk = false;
   shTopicMeta = {};
   shTopicList = [];
   shInvDevices = [];
   try {
     const d = inventory || await shTopics();
+    if (epoch !== shInventoryEpoch) return;
     if (d && d.ok && Array.isArray(d.devices)) {
       shInvDevices = d.devices;
       // Sort the inventory once, before either the accordion or search uses it.
@@ -2112,6 +2114,7 @@ async function shLoadTopics(inventory) {
       shInvDevices = [];
     }
   } catch (e) {
+    if (epoch !== shInventoryEpoch) return;
     // Fail-closed: whatever is bound stays bound and stays visible.
     shInvOk = false;
     shInvDevices = [];
@@ -2537,7 +2540,7 @@ async function shOpenRadio(id) {
   const [inventory] = await Promise.all([shTopics(), shRefresh()]);
   if (!modal.hidden || inventory?.ok !== true || !Array.isArray(inventory.devices)) throw new Error('inventory');
   const rows = inventory.devices.filter(d => d.id === id);
-  if (rows.length !== 1 || !['zigbee','zwave','ble'].includes(rows[0].type)) throw new Error('radio');
+  if (rows.length !== 1 || !['zigbee','zwave','ble','matter'].includes(rows[0].type)) throw new Error('radio');
   const dev = rows[0];
   const bindings = Object.entries(shBuildTopicMeta(rows)).filter(([, m]) => m.zigbee);
   if (!bindings.length) throw new Error('channels');
@@ -2573,18 +2576,25 @@ async function shOpenModal(inventory) {
   shRefresh();
   shSyncHomekitField();
   if (typeof window.homekitRefresh === 'function') window.homekitRefresh();
-  // Topics FIRST: the seeded row's topic picker would otherwise open empty.
-  // The seed is in `finally` so a timed-out or throwing inventory still leaves
-  // the operator a row (the picker then offers hand entry — fail-closed).
-  try {
-    await shLoadTopics(inventory);
-  } finally {
+  // Keep the full fetch budget for busy controllers. After eight seconds
+  // allow manual entry without replacing an edit when the inventory arrives.
+  const epoch = ++shInventoryEpoch;
+  const seed = function () {
+    if (epoch !== shInventoryEpoch || m.hidden) return;
     const host = shRowsHost();
     if (host && !host.querySelector('.sh-bind-row')) shSeedDefaultRow();
+  };
+  const fallback = setTimeout(seed, 8000);
+  try {
+    await shLoadTopics(inventory, epoch);
+  } finally {
+    clearTimeout(fallback);
+    seed();
   }
 }
 
 function shCloseModal() {
+  shInventoryEpoch++;
   const m = $('sh-modal');
   if (m) m.setAttribute('hidden', '');
   if (typeof window.sa02mAliceModalActive === 'function') window.sa02mAliceModalActive(false);

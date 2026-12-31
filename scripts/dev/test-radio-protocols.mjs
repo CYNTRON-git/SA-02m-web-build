@@ -88,6 +88,16 @@ try {
         .map(n=>n.id || n.className);
     });
     assert.deepEqual(bad,[],label);
+    const overlap = await page.evaluate(()=>{
+      if (innerWidth < 1024) return false;
+      return [...document.querySelectorAll('#rf-cards.rf-compact .rf-device')].some(row=>{
+        const left = row.querySelector('h4')?.getBoundingClientRect();
+        const right = row.querySelector('.rf-actions')?.getBoundingClientRect();
+        const middle = row.querySelector('dl')?.getBoundingClientRect();
+        return right?.width && (right.left < left.right || (middle?.width && right.left < middle.right));
+      });
+    });
+    assert.equal(overlap,false,label+' action column');
     if (shots) await page.screenshot({path:path.join(shots,label+'.png')});
   };
   await page.goto(origin+'/#zigbee');
@@ -167,6 +177,44 @@ try {
   await tab('zwave');
   await id('cards').getByText('S0/S2 required',{exact:true}).waitFor();
   await shot('zwave-light');
+  // Switching to an admitted Z-Wave JS owner must not expose Classic inclusion.
+  await act('stop');
+  await page.locator('#rf-controls [data-action="start"]').waitFor();
+  zw.backend = 'zwave-js';
+  protocols.zwave = {...state(),backend:'zwave-js',info:'Z-Wave JS · S2 · RF RU',
+    devices:[{...lamp,security:'S2 Authenticated'},{...lamp,id:'zw_005566778899aabb_1',
+              name:'Entry',secure:true,online:false,controls:[],values:{}}]};
+  await page.locator('#zb-refresh').click();
+  await id('info').getByText(/Z-Wave JS/).waitFor();
+  await act('start');
+  assert.match(await id('context').innerText(),/Z-Wave JS/);
+  await ok();
+  await id('cards').getByText(/S2 Authenticated/).waitFor();
+  assert.equal(posts.at(-1).backend,'zwave-js');
+  assert.equal(await id('controls').locator('[data-action="include"],[data-action="exclude"]').count(),0);
+  await shot('s2');
+  const mt = adapter('matter','8','Matter Server','matter','local','OHF · Unix');
+  data.adapters = [];
+  data.radios = [mt];
+  protocols.matter = {...state(), info:'Matter · API 15 · 1',
+    devices:[{...lamp,id:'mt_1122334455667788_1',node:19,endpoint:1}],
+    discovered:[{name:'New sensor',manufacturer:'900',model:'2001'}]};
+  await page.locator('#zb-refresh').click();
+  await id('model').getByText('Matter Server').waitFor();
+  await act('start'); await ok();
+  await id('cards').getByText(/EP 1/).waitFor();
+  assert.deepEqual(posts.at(-1),{action:'start',protocol:'matter',confirmed:true,adapter:mt.id,generation:'3'});
+  assert.equal(await id('discovered').getByText(/New sensor/).count(),1);
+  await act('brightness'); await id('input').fill('42'); await ok();
+  await page.waitForFunction(()=>document.getElementById('rf-accept').closest('dialog').open === false);
+  assert.deepEqual(posts.at(-1),{action:'set',protocol:'matter',id:'mt_1122334455667788_1',
+                               adapter:mt.id,control:'brightness',value:42});
+  await shot('matter');
+  await page.evaluate(()=>window.sa02mI18n.setLang('ru'));
+  await page.locator('[lang=ru]').waitFor();
+  await page.setViewportSize({width:360,height:800});
+  await shot('matter-phone');
+  console.log('PASS Matter adapter, unadmitted discovery, writes, S2 owner and Classic denial');
   data.radios = []; data.adapters = [];
   await page.locator('#zb-refresh').click();
   await page.locator('#tab-dashboard').waitFor();

@@ -27,6 +27,17 @@ class Profiles(unittest.TestCase):
             (node / name).write_text(value)
         return node
 
+    def test_mg24_has_one_uart_and_keeps_installed_zigbee_database(self):
+        self.usb("10c4:ea60", "SONOFF Dongle Plus MG24", "SONOFF")
+        with patch.object(discovery, "interfaces", return_value={0: ("ttyUSB2", "")}):
+            zb, ot = discovery.scan(self.root)
+        legacy = discovery.digest("10c4/ea60/sonoff/sonoff dongle plus mg24/ABCDEF0123")
+        self.assertEqual(zb["id"], legacy)
+        self.assertNotEqual(ot["id"], legacy)
+        self.assertEqual(zb["resource"], ot["resource"])
+        self.assertEqual(ot["stack"], "otrcp")
+        self.assertTrue(ot["confirm"])
+
     def test_station_never_uses_sort_order(self):
         self.usb("10c4:ea70", "CP2105 Dual USB to UART Bridge Controller", "Silicon Labs")
         with patch.object(discovery, "interfaces", return_value={
@@ -132,6 +143,40 @@ class Multiplex(unittest.IsolatedAsyncioTestCase):
 
     def home(self):
         return json.loads(self.hub.home.read_text())["devices"]
+
+    async def test_change_of_zwave_owner_fails_closed_in_both_directions(self):
+        import zwave_js
+        slot = self.hub.slots["zwave"]
+        with patch.object(zwave_js, "configured", return_value=False) as configured:
+            await self.start("zwave", "a")
+            classic = slot.owner
+            configured.return_value = True
+            await self.tick()
+            self.assertTrue(classic.closed)
+            self.assertIsNone(slot.owner)
+            self.assertEqual(slot.error, "mismatch")
+            req = dict(protocol="zwave", action="start", adapter="a"*16,
+                       confirmed=True, generation="41")
+            self.assertFalse((await self.hub.dispatch(req))["ok"])
+            with patch.object(zwave_js, "Driver", Driver):
+                self.assertTrue((await self.hub.dispatch(dict(req, backend="zwave-js")))["ok"])
+                await self.tick()
+                secure = slot.owner
+                self.assertTrue(slot.online)
+                configured.return_value = False
+                await self.tick()
+                self.assertTrue(secure.closed)
+                self.assertIsNone(slot.owner)
+                self.assertEqual(slot.error, "mismatch")
+                self.assertEqual(slot.backend, "zwave-js")
+
+    async def test_thread_host_blocks_ember_after_panel_disconnect(self):
+        await self.start("zwave", "a")
+        self.assertIsNotNone(self.hub.allowed("zigbee", "b"*16))
+        with patch("hub.host_claim", return_value="c"*16):
+            self.assertIsNone(self.hub.allowed("zigbee", "b"*16))
+            self.assertIsNotNone(self.hub.allowed("thread", "c"*16))
+        self.assertIsNotNone(self.hub.allowed("zigbee", "b"*16))
 
     async def test_dual_interfaces_and_collision(self):
         self.assertEqual(self.hub.zigbee()[0]["issue"], "verify_station")

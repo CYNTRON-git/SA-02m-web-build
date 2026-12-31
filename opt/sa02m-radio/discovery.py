@@ -96,7 +96,7 @@ def profiles(node):
         resource = digest(f"{source}/{iface}")
         uid = digest(f"{resource}/{stack}")
         # Preserve installed SONOFF network DB names.
-        if variant == "sonoff":
+        if variant == "sonoff" and protocol == "zigbee":
             uid = digest("/".join(key) + "/" + serial)
         if not port and not issue:
             issue = "ambiguous" if len(ports) > 1 and variant != "station" else "driver"
@@ -108,6 +108,10 @@ def profiles(node):
     if key in PROFILES:
         stack, driver = PROFILES[key]
         add("sonoff", "zigbee", stack, driver, model, single, issue="" if unique else "identity")
+        if single and unique and key[3] == "sonoff dongle plus mg24":
+            # The bridge cannot distinguish Ember from Spinel. Never probe the
+            # shared UART. Thread requires an explicitly bound local daemon.
+            add("sonoff", "thread", "otrcp", driver, model, single, confirm=True)
     elif pair in (("0658", "0200"), ("0658", "0280")):
         add("uzb", "zwave", "zwave", "cdc_acm", "Z-Wave.Me UZB", single, confirm=True)
     elif pair == ("10c4", "ea70") and ("cp2105" in key[3] or "z-station" in key[3]):

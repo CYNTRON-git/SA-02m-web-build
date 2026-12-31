@@ -18,6 +18,8 @@ import paho.mqtt.client as mqtt
 import dbus_next
 assert mqtt.CallbackAPIVersion.VERSION2
 from hub import Hub
+from zwave_js import Driver as SecureZWave
+assert callable(SecureZWave)
 from extension import MODULES, driver
 for protocol in MODULES:
     driver(protocol)

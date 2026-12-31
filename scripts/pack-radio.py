@@ -80,7 +80,11 @@ def build(output, cache=None):
     count = prepare(target, cache)
     for name in ("install.sh", "scripts/16-radio.sh", "www/network_config/cgi-bin/zigbee.cgi",
                  "etc/udev/rules.d/78-sa02m-radio.rules", "etc/systemd/system/sa02m-radio.socket",
-                 "etc/systemd/system/sa02m-radio.service", "opt/sa02m-radio/service.py"):
+                 "etc/systemd/system/sa02m-radio.service", "opt/sa02m-radio/service.py",
+                 "opt/sa02m-radio/zwave_js.py", "opt/sa02m-radio/zwave_js_link.py",
+                 "opt/sa02m-radio/zwave_js_values.py", "opt/sa02m-radio/matter.py",
+                 "opt/sa02m-radio/matter_link.py", "opt/sa02m-radio/thread_radio.py",
+                 "opt/sa02m-radio/mesh.py"):
         if not (output / name).is_file():
             raise ValueError(f"missing {name}")
     (output / "RADIO_COMMIT").write_text(revision + "\n")

@@ -160,10 +160,20 @@ class ThreadBoundary(unittest.IsolatedAsyncioTestCase):
         path = "/dev/serial/by-id/usb-Z-Station-if01-port0"
         url = "spinel+hdlc+uart://" + path + "?uart-baudrate=115200"
         ot._verify_agent(["/usr/sbin/otbr-agent", "-I", "wpan0", url], path)
+        with self.assertRaisesRegex(Refusal, "mismatch"):
+            ot._verify_agent(["ot-daemon", url], path, True)
+        ot._verify_agent(["ot-daemon", url + "&uart-exclusive"], path, True)
         for args in (["otbr-agent", url.replace("if01", "if00")],
                      ["otbr-agent", url, url], ["unrelated", url], ["otbr-agent", path]):
             with self.assertRaisesRegex(Refusal, "mismatch"):
                 ot._verify_agent(args, path)
+
+    def test_posix_discover_without_legacy_join_column(self):
+        line = "| SA-QA            | dead00beef00cafe | ffff | f1d92a82c8d8fe43 | 15 | -20 |  86 |"
+        current = ot._rows([line], True)
+        self.assertEqual([d["name"] for d in current], ["SA-QA"])
+        self.assertEqual(current, ot._rows(["| 0 " + line], True))
+        self.assertEqual([], ot._rows(["| 2 " + line], True))
 
     def test_malformed_and_duplicates(self):
         self.assertFalse(ot._rows(["| 1 | house | ABC | 9999 | aaaaaaaa | 14 | -65 | 45 |"], True))

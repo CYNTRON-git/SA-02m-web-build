@@ -1,0 +1,41 @@
+[Unit]
+Description=Optional SA-02m Matter fabric controller
+After=network-online.target time-sync.target
+StartLimitIntervalSec=300
+StartLimitBurst=2
+
+[Service]
+TimeoutStartSec=160
+Type=simple
+User=sa02m-matter
+Group=sa02m-matter
+StateDirectory=sa02m-matter
+StateDirectoryMode=0700
+RuntimeDirectory=sa02m-matter
+RuntimeDirectoryMode=0700
+WorkingDirectory=/var/lib/sa02m-matter
+Environment=HOME=/var/lib/sa02m-matter
+UMask=0077
+ExecCondition=/usr/bin/python3.12 -IB -c 'import time;raise SystemExit(int(time.time() < 1704067200))'
+ExecStart=/opt/sa02m-matter/bin/node --max-old-space-size=144 /opt/sa02m-matter/node_modules/matter-server/dist/esm/bin.js --listen-address /run/sa02m-matter/server.sock --storage-path /var/lib/sa02m-matter --disable-ota --disable-dashboard --log-level critical
+ExecStartPost=/usr/bin/python3.12 -IB -c 'import pathlib,time,sys;p=pathlib.Path("/run/sa02m-matter/server.sock");sys.exit(0 if any(p.is_socket() or time.sleep(1) for i in range(140)) else 1)'
+Restart=on-failure
+RestartSec=20
+TimeoutStopSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+TasksMax=36
+MemoryHigh=280M
+MemoryMax=350M
+Nice=8
+OOMScoreAdjust=500
+StandardOutput=null
+StandardError=null

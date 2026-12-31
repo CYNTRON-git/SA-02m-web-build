@@ -9,7 +9,7 @@
   <title>СА-02м — Панель управления</title>
   <link rel="icon" type="image/svg+xml" href="static/favicon_cyntron.svg?v=1.0.8.11&r=devhist1">
   <link rel="stylesheet" href="static/css/main.css?v=1.0.8.11&r=radio1">
-  <link rel="stylesheet" href="static/css/zigbee.css?v=1.0.8.11&r=multi1">
+  <link rel="stylesheet" href="static/css/zigbee.css?v=1.0.8.11&r=radio2">
   <link rel="stylesheet" href="static/css/wb-widgets.css?v=1.0.8.11&r=gears3">
   <script>try{var _lt=localStorage.getItem('sa02m-theme')==='light';if(_lt)document.documentElement.setAttribute('data-theme','light');var _m=document.getElementById('theme-color-meta');if(_m)_m.setAttribute('content',_lt?'#ececf3':'#161618');}catch(e){}</script>
 </head>
@@ -1326,6 +1326,11 @@
             <div id="rf-controls" class="zb-row zb-left"></div>
             <progress max="120" value="0" id="rf-progress" aria-label="Оставшееся время поиска" hidden></progress>
           </section>
+          <section id="rf-results" class="widget" hidden>
+            <h3>Найдены для подключения</h3>
+            <p class="zb-note">Сопряжение выполняется на сервере Matter. После допуска обновите список.</p>
+            <ul id="rf-discovered"></ul>
+          </section>
           <section id="rf-inventory" hidden>
             <div class="zb-row zb-toolbar">
               <h3 id="rf-count"></h3>
@@ -2026,7 +2031,7 @@
   </div>
 </div>
 
-<script src="static/js/i18n.js?v=1.0.8.11&r=multi1"></script>
+<script src="static/js/i18n.js?v=1.0.8.11&r=radio2"></script>
 <script src="static/js/app.js?v=1.0.8.11&r=multi1"></script>
 <script src="static/js/app/status.js?v=1.0.8.11&r=mplcdeploy1"></script>
 <script src="static/js/app/hw.js?v=1.0.8.11&r=usbclock2"></script>
@@ -2047,8 +2052,8 @@
 <script type="module" src="static/js/devices.js?v=1.0.8.11&r=gears3"></script>
 <script src="static/js/cloud.js?v=1.0.8.11&r=audit39a"></script>
 <script src="static/js/app/alice.js?v=1.0.8.11&r=alicepoll2"></script>
-<script src="static/js/app/smarthome.js?v=1.0.8.11&r=multi1"></script>
-<script src="static/js/radios.js?v=1.0.8.11&r=multi1"></script>
+<script src="static/js/app/smarthome.js?v=1.0.8.11&r=radio2"></script>
+<script src="static/js/radios.js?v=1.0.8.11&r=radio2"></script>
 <script src="static/js/zigbee.js?v=1.0.8.11&r=multi1"></script>
 <script src="static/js/app/homekit.js?v=1.0.8.11&r=syssub1"></script>
 <script src="static/js/app/homeconnect.js?v=1.0.8.11&r=syssub1"></script>

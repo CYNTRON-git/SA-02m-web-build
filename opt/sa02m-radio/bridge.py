@@ -4,7 +4,7 @@ import logging
 import re
 import time
 
-TOPIC = re.compile(r"/sa02m-radio/((?:zb|zw)_[a-f0-9]{16}_[0-9]{1,3})/controls/(power|brightness)/on")
+TOPIC = re.compile(r"/sa02m-radio/((?:zb|zw|mt)_[a-f0-9]{16}_[0-9]{1,3})/controls/(power|brightness)/on")
 LWT = "/devices/zb_coordinator/meta/error"
 
 
@@ -25,7 +25,7 @@ class Bridge:
         self.reset = True
         self.pending = {}
         self.generation = generation
-        self.queues = {k: asyncio.Queue(maxsize=8) for k in ("zb", "zw")}
+        self.queues = {k: asyncio.Queue(maxsize=8) for k in ("zb", "zw", "mt")}
         self.client.connect_async("127.0.0.1", port, 30)
         self.client.loop_start()
 
