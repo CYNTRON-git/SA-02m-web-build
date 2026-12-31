@@ -30,7 +30,7 @@ import stat
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..common.config_store import file_fingerprint
-from . import bridge_families, wb_inventory
+from . import bridge_families, wb_inventory, zigbee
 from .bridge_roster import picker_id
 
 # Channel groups, in the order the picker renders them. `other` holds the
@@ -469,6 +469,9 @@ def led_readonly_source(*, follow_changes=False):
 
     def readonly(topic, *, capability=None):
         path = str(topic or "").strip()
+        mid, tag = zigbee.split(path)
+        if mid:
+            return tag not in zigbee.WRITABLE
         # A WB control can share a name with an LED reading (e.g. di_1).
         # Classify by the registered owner before looking at control names.
         channel = wb_channel(path)
@@ -754,11 +757,13 @@ def build_mqtt_inventory() -> Dict[str, Any]:
     devices: List[Dict[str, Any]] = []
     configured = bridge_families.yaml_devices(doc) or ()
     live_rows = live_cache_rows(picker_id(dev) for dev in configured)
-    builtin = _homeconnect_entries()
+    builtin = list(_homeconnect_entries())
     audio = _audio_entry()
     if audio:
         builtin.append(audio)
     builtin.append(_controller_entry())
+    reserved = {picker_id(dev) for dev in configured} | {dev["id"] for dev in builtin}
+    builtin.extend(zigbee.entries(reserved))
     wb = wb_inventory.catalogue(
         configured, live_rows, allow_commands=isinstance((doc or {}).get("devices"), list),
         reserved=(dev["id"] for dev in builtin))

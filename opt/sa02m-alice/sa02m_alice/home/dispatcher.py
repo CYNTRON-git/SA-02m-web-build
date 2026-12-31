@@ -10,7 +10,7 @@ import uuid
 
 from ..client.device_registry import action_instance
 from ..common import constants as C
-from ..config import wb_dali
+from ..config import wb_dali, zigbee
 from .contract import (APIError, API_VERSION, MAX_REQUEST, MAX_RESPONSE, command_hash,
                        encoded, identifier, validate_command, validate_request)
 
@@ -255,6 +255,12 @@ class Dispatcher:
             row = self.ledger.update(cid, "rejected", error=(refused[0].get("error_code") if refused else "invalid_action"))
             return 202, self.envelope(receipt=row)
         expected, gear_after = body["value"], None
+        radio_after = None
+        if source and zigbee.split(source.get("mqtt"))[0]:
+            radio_after = zigbee.observed(source["mqtt"])
+            if not radio_after:
+                row = self.ledger.update(cid, "rejected", error="device_unreachable")
+                return 202, self.envelope(receipt=row)
         if source and wb_dali.reserved(source.get("mqtt")):
             evidence = self.registry.dali_evidence(source["mqtt"])
             if not evidence:
@@ -268,7 +274,9 @@ class Dispatcher:
         # this same lock, so a quick observation cannot race publication state.
         self.pending[cid] = {"command": copy.deepcopy(body), "started": self.monotonic(),
                              "source": copy.deepcopy(source), "expected": expected, "gear_after": gear_after,
-                             "topics": {p[0].removesuffix("/on") for p in publications}, "seen": set()}
+                             "radio_after": radio_after,
+                             "topics": ({source["mqtt"]} if radio_after else
+                                        {p[0].removesuffix("/on") for p in publications}), "seen": set()}
         try:
             for topic, payload, _key in publications:
                 self.publisher(topic, payload)
@@ -283,7 +291,20 @@ class Dispatcher:
         received = self.monotonic()
         with self.lock:
             accepted = self.registry.note_mqtt(topic, payload, retained=retained)
-            if not wb_dali.reserved(topic) or accepted or (retained and self.registry.get_cached(topic) == payload):
+            mid, tag = zigbee.split(topic)
+            sample = None
+            if mid and tag != "uptime_s":
+                # The radio snapshot owns the measurement time. Replaying a
+                # report may refill the cache, but cannot refresh its age.
+                sample = zigbee.observed(topic, payload)
+                if not sample:
+                    return
+                if sample != self.observations.get(topic, {}).get("at"):
+                    age = max(0, self.clock() - sample)
+                    self.observations[topic] = {"mono": received - age, "at": sample, "retained": retained}
+            elif mid and not zigbee.online(topic):
+                return
+            elif not wb_dali.reserved(topic) or accepted or (retained and self.registry.get_cached(topic) == payload):
                 self.observations[topic] = {"mono": received, "at": self.clock(), "retained": retained}
             if retained:
                 return
@@ -298,6 +319,9 @@ class Dispatcher:
                     self.ledger.update(cid, 'outcome_unknown', error='binding_changed', confirmation='broker_publish')
                     del self.pending[cid]
                     continue
+                if pending.get("radio_after") is not None:
+                    if not accepted or not sample or sample <= pending["radio_after"]:
+                        continue
                 if pending["gear_after"] is not None:
                     # A poll of the gateway or a replay of an unchanged state
                     # cannot confirm this lamp. Require a later gear sample.
@@ -312,7 +336,7 @@ class Dispatcher:
                               and (c.get("state") or {}).get("value") == pending["expected"]
                               for d in states for c in d.get("capabilities", []))
                 if matches and pending["topics"] <= pending["seen"]:
-                    self.ledger.update(cid, "observed", confirmation="mqtt_state", observed_at=self.clock())
+                    self.ledger.update(cid, "observed", confirmation="mqtt_state", observed_at=sample or self.clock())
                     del self.pending[cid]
 
     def _expire_pending(self):

@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from ..common import constants as C
 from ..common.config_store import load_devices
-from ..config import ahu_status, device_types, inventory, models, scene_devices, topics, wb_dali, wb_inventory
+from ..config import ahu_status, device_types, inventory, models, scene_devices, topics, wb_dali, wb_inventory, zigbee
 from . import converters, capability_values
 
 log = logging.getLogger("sa02m_alice.registry")
@@ -123,6 +123,8 @@ def _availability_topics_for(control_topic: str) -> Set[str]:
     mid = _mqtt_device_id(control_topic)
     if mid:
         extra.add("%s%s/meta/error" % (_DEVICES_PREFIX, mid))
+        if zigbee.device_id(mid):
+            extra.add(zigbee.HEARTBEAT)
         if "-COM" in mid:
             extra.add("%s%s%s" % (_DEVICES_PREFIX, mid, _UPTIME_SUFFIX))
     if scene_devices.is_virtual_scene_topic(control_topic):
@@ -311,6 +313,10 @@ class DeviceRegistry:
         for dev in self._doc.get("devices", []):
             if not isinstance(dev, dict) or not dev.get("id"):
                 continue
+            if self._profile == C.PROFILE_YANDEX and dev.get("alice_visible") is not True and zigbee.bound(dev):
+                # A private radio sensor must not reach callbacks, queries or
+                # commands via a previously cached Yandex discovery document.
+                continue
             did = str(dev["id"])
             self._devices_by_id[did] = dev
             # Only commands carry receiver stamps. The protection pass masks
@@ -388,6 +394,8 @@ class DeviceRegistry:
         `sa02m-rules` down nobody consumes `run/on`, and a DONE would be a lie
         (docs/contracts/alice-mqtt-mapping.md §Scene devices)."""
         mid = _mqtt_device_id(topic)
+        if zigbee.device_id(mid) and (self._device_error.get("zb_coordinator") or not zigbee.online(topic)):
+            return True
         if mid and (self._device_error.get(mid) or "").strip():
             return True
         return bool(
@@ -453,6 +461,9 @@ class DeviceRegistry:
         raw = self._mqtt_cache.get(topic)
         if raw is None:
             return None
+        if zigbee.split(topic)[0]:
+            # Sleepy battery devices may be silent well beyond STATUS_STALE_S.
+            return raw if zigbee.observed(topic, raw) else None
         if _modbus_slave_topic(topic) or _onboard_controller_topic(
             topic, self._controller_id
         ):
@@ -489,6 +500,9 @@ class DeviceRegistry:
             if ctrl is not None:
                 self._control_error[ctrl] = payload.strip()
                 return False
+            radio, tag = zigbee.split(topic)
+            if radio and tag != "uptime_s" and not zigbee.observed(topic, payload):
+                return False
             if self._wb_read_blocked(topic, payload):
                 return False
             self._mqtt_cache[topic] = payload
@@ -502,6 +516,8 @@ class DeviceRegistry:
 
     def get_cached(self, topic: str) -> Optional[str]:
         with self._lock:
+            if zigbee.split(topic)[0]:
+                return self._fresh_payload(topic)
             return None if self._wb_read_blocked(topic) else self._mqtt_cache.get(topic)
 
     def room_name(self, room_id: Optional[str]) -> str:
@@ -953,6 +969,17 @@ class DeviceRegistry:
                         )
                         continue
                     current = self._mqtt_cache.get(topic)
+                    radio = zigbee.split(topic)[0]
+                    if radio:
+                        if not current or not zigbee.observed(topic, current):
+                            cap_results.append(dict(type=ctype, state=requested, status=C.STATUS_ERROR,
+                                                    error_code=C.ERR_DEVICE_UNREACHABLE))
+                            continue
+                        if (not zigbee.valid_binding(local) or not zigbee.valid_action(
+                                topic, requested.get("value"), requested.get("relative", False))):
+                            cap_results.append(dict(type=ctype, state=requested, status=C.STATUS_ERROR,
+                                                    error_code=C.ERR_INVALID_VALUE))
+                            continue
                     if wb_dali.reserved(topic) and ctype == "devices.capabilities.range":
                         relative = requested.get("relative", False)
                         level = requested.get("value")
@@ -993,10 +1020,11 @@ class DeviceRegistry:
                             }
                         )
                         continue
-                    publishes.append((topic + "/on", payload, (did, ctype, instance)))
-                    # WB publishes the observed value after hardware readback.
+                    command = zigbee.command(topic) if radio else topic + "/on"
+                    publishes.append((command, payload, (did, ctype, instance)))
+                    # WB and Zigbee publish the observed value after readback.
                     # Queuing a request cannot refresh either value or liveness.
-                    if update_cache and "wb_binding" not in local:
+                    if update_cache and not radio and "wb_binding" not in local:
                         self._mqtt_cache[topic] = payload
                         self._mqtt_ts[topic] = self._clock()
                         self._mqtt_live[topic] = True

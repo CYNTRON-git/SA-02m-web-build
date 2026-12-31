@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..common import constants as C
 from .device_types import CATALOG_DEVICE_TYPES
+from . import zigbee
 from .inventory import led_readonly_source
 from .wb_inventory import device_error, prepare_item
 
@@ -649,6 +650,10 @@ def validate_device(dev: Dict[str, Any], *, partial: bool = False) -> Tuple[Opti
                 normalised, err = _validate_mqtt_item(item, kind)
                 if err:
                     return None, err
+                if zigbee.split(normalised["mqtt"])[0]:
+                    if not zigbee.valid_binding(normalised):
+                        return None, "invalid Zigbee binding"
+                    out.setdefault("alice_visible", False)
                 channel = led_readonly.wb_channel(normalised["mqtt"])
                 normalised, err = prepare_item(normalised, kind, channel)
                 if err:

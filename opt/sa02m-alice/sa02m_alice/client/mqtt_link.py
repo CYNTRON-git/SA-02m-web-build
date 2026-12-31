@@ -45,7 +45,7 @@ import logging
 import threading
 from typing import Any, Callable, Iterable, Optional, Tuple
 
-from ..config import wb_dali
+from ..config import wb_dali, zigbee
 from .reload_watch import RetainedGrace
 
 # The bridge's values (opt/sa02m-modbus-mqtt/bridge_mqtt.py): paho's default
@@ -239,7 +239,7 @@ class MqttLink:
 
     # -- commands (Socket.IO thread) ------------------------------------------
     def publish_command(self, topic: str, payload: str) -> None:
-        """DALI uses QoS 0 to avoid replay on reconnect. Other commands
+        """DALI and Zigbee use QoS 0 to avoid replay on reconnect. Other commands
         keep QoS 1 and can be queued by Paho if the socket drops mid-call.
         """
         client = self._client
@@ -247,7 +247,8 @@ class MqttLink:
             raise ConnectionError("MQTT broker not connected")
         if wb_dali.command_topic(topic):
             return wb_dali.publish_command(client, topic, payload)
-        info = client.publish(topic, payload, qos=1, retain=False)
+        qos = 0 if topic.startswith(zigbee.COMMAND_ROOT) else 1
+        info = client.publish(topic, payload, qos=qos, retain=False)
         rc = _rc_value(getattr(info, "rc", 0))
         if rc != 0:
             raise ConnectionError("MQTT publish refused (rc=%s)" % rc)

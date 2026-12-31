@@ -5,6 +5,9 @@ Machine-facing contract for `opt/sa02m-alice`. Human overview:
 
 ## Topics
 
+Для конечных точек Zigbee адрес команды, проверка доступности и правила
+видимости в Алисе определены в [отдельном контракте](zigbee-home.md).
+
 - State subscribe: `/devices/<id>/controls/<name>` (Wiren Board MQTT shape).
 - Command publish: `/devices/<id>/controls/<name>/on` — payload `"0"` / `"1"` /
   numeric string; **no retain** on writes (same rule as `mqtt_set.cgi`).
@@ -417,6 +420,8 @@ Validating: `tests/test_cloud_control_api.py::TestUpsertDeviceRooms`,
 
 Two optional device-level keys beside `room_id`, validated by
 `config/models.py::validate_device`:
+
+Для [карточек Zigbee](zigbee-home.md) действует отдельное правило видимости. Для остальных семейств сохраняется прежнее поведение.
 
 - `alice_visible` (bool; **absent ⇒ `true`**, so every pre-existing document
   is unchanged). Read by the **Yandex-profile discovery list only**: a device
