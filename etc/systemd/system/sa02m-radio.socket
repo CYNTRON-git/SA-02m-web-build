@@ -1,7 +1,7 @@
 [Unit]
 PartOf=sa02m-radio.service
 StopWhenUnneeded=yes
-Description=SA-02m Zigbee panel endpoint
+Description=SA-02m radio panel endpoint
 
 [Socket]
 ListenStream=/run/sa02m-radio-api.sock

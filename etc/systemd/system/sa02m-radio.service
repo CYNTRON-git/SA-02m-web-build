@@ -1,5 +1,5 @@
 [Unit]
-Description=SA-02m USB Zigbee coordinator
+Description=SA-02m USB radio adapters
 Requires=sa02m-radio.socket
 After=mosquitto.service sa02m-radio.socket
 Wants=mosquitto.service
@@ -30,7 +30,7 @@ IPAddressDeny=any
 IPAddressAllow=localhost
 MemoryHigh=85M
 MemoryMax=110M
-TasksMax=16
+TasksMax=28
 Nice=5
 
 [Install]

@@ -4,10 +4,10 @@ import argparse
 import concurrent.futures
 import hashlib
 from pathlib import Path
-import shutil
 import subprocess
 import tarfile
 import tempfile
+import re
 import urllib.request
 import zipfile
 
@@ -15,22 +15,60 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 
-def unpack(row, directory):
+def obtain(row, cache):
     digest, url = row.split()
-    if not url.startswith("https://files.pythonhosted.org/packages/"):
+    if not url.startswith(("https://files.pythonhosted.org/packages/",
+                           "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/",
+                           "https://ports.ubuntu.com/ubuntu-ports/pool/")):
         raise ValueError("unexpected origin")
-    with urllib.request.urlopen(url, timeout=90) as stream, tempfile.TemporaryFile() as wheel:
-        shutil.copyfileobj(stream, wheel)
-        wheel.seek(0)
-        if hashlib.sha256(wheel.read()).hexdigest() != digest:
-            raise ValueError("wheel checksum mismatch")
-        with zipfile.ZipFile(wheel) as archive:
-            if any(".data/" in name or name.endswith(".pth") for name in archive.namelist()):
-                raise ValueError("requires installation scheme review")
-            archive.extractall(directory)
+    name = url.rsplit("/", 1)[-1]
+    if not re.fullmatch("[a-zA-Z0-9_.+-]+", name):
+        raise ValueError("invalid binary name")
+    cached = cache / name if cache else None
+    if cached and cached.is_file():
+        payload = cached.read_bytes()
+    else:
+        with urllib.request.urlopen(url, timeout=90) as stream:
+            payload = stream.read(32 * 1024 * 1024)
+    if hashlib.sha256(payload).hexdigest() != digest:
+        raise ValueError(f"checksum mismatch: {name}")
+    return name, payload
 
 
-def build(output):
+def install(task, cache):
+    row, destination = task
+    name, payload = obtain(row, cache)
+    if name.endswith(".whl"):
+        with tempfile.TemporaryFile() as wheel:
+            wheel.write(payload)
+            wheel.seek(0)
+            with zipfile.ZipFile(wheel) as archive:
+                # The optional coloredlogs site hook is never installed or executed.
+                members = [path for path in archive.namelist()
+                           if not (name.startswith("coloredlogs-") and path == "coloredlogs.pth")]
+                if any(".data/" in path or path.endswith(".pth") for path in members):
+                    raise ValueError("requires installation scheme review")
+                archive.extractall(destination, members)
+    else:
+        (destination / name).write_bytes(payload)
+
+
+def prepare(target, cache=None):
+    tasks = []
+    for lock, path in (("wheels-armhf.lock", "vendor"), ("wheels-zboss.lock", "vendor/zboss"),
+                       ("linux-armhf.lock", "linux")):
+        rows = (target / lock).read_text().splitlines()
+        if len(rows) < {"vendor": 27, "vendor/zboss": 5, "linux": 6}[path]:
+            raise ValueError(f"incomplete {lock}")
+        folder = target / path
+        folder.mkdir(parents=True, exist_ok=False)
+        tasks.extend((row, folder) for row in rows)
+    with concurrent.futures.ThreadPoolExecutor(5) as executor:
+        list(executor.map(lambda task: install(task, cache), tasks))
+    return len(tasks)
+
+
+def build(output, cache=None):
     output.mkdir(parents=True, exist_ok=False)
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     with tempfile.TemporaryFile() as source:
@@ -39,11 +77,7 @@ def build(output):
         with tarfile.open(fileobj=source) as archive:
             archive.extractall(output, filter="data")
     target = output / "opt/sa02m-radio"
-    rows = (target / "wheels-armhf.lock").read_text().splitlines()
-    if len(rows) < 20:
-        raise ValueError("incomplete lock")
-    with concurrent.futures.ThreadPoolExecutor(5) as executor:
-        list(executor.map(lambda row: unpack(row, target / "vendor"), rows))
+    count = prepare(target, cache)
     for name in ("install.sh", "scripts/16-radio.sh", "www/network_config/cgi-bin/zigbee.cgi",
                  "etc/udev/rules.d/78-sa02m-radio.rules", "etc/systemd/system/sa02m-radio.socket",
                  "etc/systemd/system/sa02m-radio.service", "opt/sa02m-radio/service.py"):
@@ -56,10 +90,12 @@ def build(output):
                 continue
             digest = hashlib.sha256(item.read_bytes()).hexdigest()
             print(digest, item.relative_to(output).as_posix(), sep="  ", file=manifest)
-    print(f"{revision}: {len(rows)} verified wheels in {target}")
+    print(f"{revision}: {count} verified dependencies in {target}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    build(parser.parse_args().output)
+    parser.add_argument("--cache", type=Path, help="optional directory of original release files")
+    args = parser.parse_args()
+    build(args.output, args.cache)

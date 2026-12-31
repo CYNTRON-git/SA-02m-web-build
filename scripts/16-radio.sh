@@ -15,17 +15,23 @@ sys.path[:0] = [sys.argv[1], sys.argv[1] + "/vendor"]
 from network import controller
 import service
 import paho.mqtt.client as mqtt
+import dbus_next
 assert mqtt.CallbackAPIVersion.VERSION2
+from hub import Hub
+from extension import MODULES, driver
+for protocol in MODULES:
+    driver(protocol)
 for stack in ("ember", "zstack"):
     controller(stack)
 PY
+/usr/bin/python3.12 -IB "$source_dir/zboss_worker.py" --verify | grep -F '"ok":true' >/dev/null
 getent group sa02m-radio >/dev/null || groupadd --system sa02m-radio
 id sa02m-radio >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent \
     --gid sa02m-radio --shell /usr/sbin/nologin sa02m-radio
 sa02m_install_code_dir /opt/sa02m-radio
 install -d -m 0755 /etc/udev/rules.d
 # Only replace this package's own versioned dependency tree.
-digest=$(sha256sum "$source_dir/wheels-armhf.lock")
+digest=$(cat "$source_dir/wheels-armhf.lock" "$source_dir/wheels-zboss.lock" | sha256sum)
 stage="/opt/sa02m-radio/.wheelset.${digest%% *}"
 if [ ! -d "$stage" ]; then
     temp=$(mktemp -d /opt/sa02m-radio/.staging.XXXXXXXX)
@@ -35,7 +41,7 @@ if [ ! -d "$stage" ]; then
     /usr/bin/python3.12 -I -m compileall -q "$temp"
     mv -T "$temp" "$stage"
 fi
-for src in "$source_dir"/*.py "$source_dir/wheels-armhf.lock"; do
+for src in "$source_dir"/*.py "$source_dir"/*.lock; do
     sa02m_atomic_install -m 0644 -o root -g root "$src" "/opt/sa02m-radio/${src##*/}"
 done
 ln -s "$stage" "$stage.link"
