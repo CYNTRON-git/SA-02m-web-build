@@ -7024,3 +7024,12 @@ html[data-theme="light"] .dev-chart-tip {
   border: 1.5px solid transparent; box-sizing: border-box; flex-shrink: 0;
 }
 .dev-legend-item[aria-pressed="false"] { color: var(--text-sec); text-decoration: line-through; }
+
+/* Keep the wordmark and version clear of the language controls on narrow phones. */
+@media (max-width: 370px) {
+  .topbar { padding-inline: 8px; column-gap: 6px; }
+  .topbar-logo, .topbar-logo-img { max-width: 100%; }
+  .topbar-controls { gap: 6px; }
+  .topbar-controls .topbar-lang-btn { padding-inline: 6px; }
+  .topbar-controls .topbar-lang-btn svg { display: none; }
+}

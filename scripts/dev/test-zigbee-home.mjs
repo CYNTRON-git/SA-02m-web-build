@@ -1,0 +1,139 @@
+// comment-mutation-proof-exempt: real panel, generated inventory and Python document validation.
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, writeFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {chromium} from 'playwright';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const web = join(root, 'www/network_config');
+const origin = 'http://home-radio.test';
+const tmp = mkdtempSync(join(tmpdir(), 'sa02m-radio-ui-'));
+const snapshot = join(tmp, 'home.json');
+const lamps = [
+  {name:'Свет кухни', id:'zb_0011223344556677_1', controls:['power','brightness','color_temp']},
+  {name:'Датчик', id:'zb_0011223344556688_2', controls:['temperature','humidity','pressure','battery']},
+  {name:'Вход', id:'zb_0011223344556699_1', controls:['contact','occupancy','leak','smoke','illuminance']},
+  {name:'Щит', id:'zb_0011223344556600_1', controls:['electrical_power','voltage','energy']},
+].map(d => ({...d, model:'Demo', online:true, values:{}, last_seen:Math.floor(Date.now()/1000)}));
+const adapter = {id:'aa11223344556677', name:'SONOFF Dongle Plus MG24', port:'ttyUSB0', driver:'cp210x', stack:'ember'};
+writeFileSync(snapshot, JSON.stringify({version:1, devices:lamps}));
+const run = (src, data = null) => JSON.parse(execFileSync(process.env.PYTHON || 'python3',
+  ['-B', '-c', 'import json, sys\nfrom sa02m_alice.config import zigbee, models\n' + src], {
+    cwd:root, input:JSON.stringify(data), encoding:'utf8',
+    env:{...process.env, SA02M_RADIO_HOME:snapshot, PYTHONPATH:join(root,'opt/sa02m-alice')},
+  }));
+const devices = run('print(json.dumps(list(zigbee.entries(set()))))');
+const posts = [];
+const errors = [];
+const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH || undefined});
+try {
+  const page = await browser.newPage({viewport:{width:1320,height:900}});
+  page.setDefaultTimeout(5000);
+  page.on('pageerror', e => errors.push(e.message));
+  await page.context().addCookies([{name:'session_token', value:'test', url:origin}]);
+  await page.route('**/*', route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === '/cgi-bin/zigbee.cgi') {
+      return route.fulfill({json:{ok:true, present:true, adapters:[adapter], selected:adapter.id,
+        state:'online', error:'', channel:15, join:0, devices:lamps}});
+    }
+    if (url.pathname === '/cgi-bin/sa02m_alice_topics.cgi') return route.fulfill({json:{ok:true, devices}});
+    if (url.pathname === '/cgi-bin/sa02m_alice_api.cgi') {
+      if (req.method() === 'POST') {
+        const data = req.postDataJSON();
+        assert.equal(data.action,'upsert_device');
+        const [validated, err] = run('print(json.dumps(models.validate_device(json.load(sys.stdin))))', data.device);
+        assert.equal(err, null);
+        posts.push(validated);
+      }
+      return route.fulfill({json:{ok:true, devices:{devices:posts, rooms:[]}}});
+    }
+    if (/^\/(cgi-bin|api)\//.test(url.pathname)) return route.fulfill({json:{ok:true,items:[]}});
+    if (url.pathname.startsWith('/static/') || url.pathname === '/index.html')
+      return route.fulfill({path:join(web,url.pathname)});
+    return route.fulfill({status:404,body:''});
+  });
+  await page.addInitScript(() => { Object.hasOwn = undefined; });
+  await page.goto(origin + '/index.html');
+  const row = page.locator('#sh-rows .sh-row-kind');
+  const modal = page.locator('#sh-modal');
+  const open = async dev => {
+    await page.locator('#nav-zigbee').click();
+    await page.locator('.zb-device[data-id="' + dev.id + '"] [data-action="home"]').click();
+    await modal.waitFor();
+  };
+  const close = () => page.evaluate(() => window.shCloseModal());
+  for (const [i, dev] of lamps.entries()) {
+    await open(dev);
+    assert.equal(posts.length, i, 'Open must not persist');
+    assert.equal(await page.locator('#sh-dev-name').inputValue(), dev.name);
+    assert.equal(await page.locator('#sh-dev-export').isChecked(), false);
+    assert.equal(await page.locator('#sh-radio-notice').isVisible(), true);
+    assert.equal(await page.locator('#sh-dev-homekit').isChecked(), false);
+    assert.equal(await row.count(), dev.controls.filter(k => k !== 'color_temp').length);
+    for (const button of await page.locator('#sh-rows .sh-row-bind').all()) {
+      const box = await button.boundingBox();
+      assert.ok(box.width > 10 && box.x >= 0 && box.x + box.width <= page.viewportSize().width + 1);
+    }
+    if (i === 0) {
+      assert.deepEqual(await row.evaluateAll(nodes => nodes.map(n => n.value)), ['switch','wb_brightness']);
+      assert.equal(await page.inputValue('#sh-dev-type'), 'devices.types.light');
+      if (process.env.SA_ZIGBEE_SHOTS)
+        await page.screenshot({path:join(process.env.SA_ZIGBEE_SHOTS, 'home-draft.png')});
+    }
+    await page.locator('#sh-dev-save').click();
+    await page.locator('#sh-device-list .sh-dev-row').nth(i).waitFor();
+    assert.equal(posts[i].alice_visible, false);
+    assert.ok(!posts[i].homekit_visible);
+    assert.ok([...posts[i].properties, ...posts[i].capabilities].every(c => c.mqtt.startsWith('/devices/'+dev.id+'/controls/')));
+    await close();
+  }
+  assert.equal(posts[1].properties.find(p => p.parameters.instance === 'pressure').scale,7.50062);
+  assert.deepEqual(posts[0].capabilities[1].parameters.range,{min:0,max:100,precision:1});
+  await open(lamps[0]);
+  assert.equal(await page.locator('#sh-dev-cancel').isVisible(),true,'Reopen edits existing Home device');
+  await close();
+  await page.setViewportSize({width:390, height:844});
+  await page.evaluate(() => window.sa02mI18n.setLang('en'));
+  await page.evaluate(id => window.sa02mZigbeeHome.open(id), lamps[1].id);
+  await page.waitForFunction(() => document.getElementById('sh-radio-notice').textContent.includes('CYNTRON Cloud'));
+  assert.match(await page.locator('#sh-radio-notice').innerText(), /CYNTRON Cloud/);
+  assert.equal(await page.locator('#sh-modal-title').innerText(), lamps[1].name);
+  for (const button of await page.locator('#sh-rows .sh-row-bind').all()) {
+    const box = await button.boundingBox();
+    assert.ok(box.width > 10 && box.x >= 0 && box.x + box.width <= 391);
+  }
+  if (process.env.SA_ZIGBEE_SHOTS)
+    await page.screenshot({path:join(process.env.SA_ZIGBEE_SHOTS, 'home-phone.png')});
+  const titles = page.locator('#sh-device-list .sh-dev-row[data-radio] > .mono');
+  await titles.first().scrollIntoViewIfNeeded();
+  assert.deepEqual(await titles.allTextContents(), lamps.map(d => d.name));
+  for (const title of await titles.all()) {
+    const box = await title.boundingBox();
+    assert.ok(box.width > 140 && box.height < 32, JSON.stringify(box));
+  }
+  if (process.env.SA_ZIGBEE_SHOTS)
+    await page.screenshot({path:join(process.env.SA_ZIGBEE_SHOTS, 'home-phone-devices.png')});
+  await close();
+  await page.setViewportSize({width:1320, height:900});
+  await page.evaluate(() => window.sa02mI18n.setLang('ru'));
+  await page.evaluate(() => window.shOpenModal());
+  await page.locator('#sh-rows .sh-row-bind').click();
+  await page.locator('#sh-pick-search').fill('Zigbee');
+  const option = page.locator('#sh-pick-list [data-topic$="/controls/contact"]');
+  assert.match(await option.innerText(), /Открытие/);
+  await option.click();
+  assert.equal(await row.inputValue(),'open');
+  assert.equal(await page.locator('#sh-dev-export').isChecked(),false);
+  assert.equal(posts.length,4);
+  assert.deepEqual(errors,[]);
+  console.log('Zigbee → Home: 4 validated drafts, all 14 channels, no implicit export, reopen and picker passed.');
+} finally {
+  await browser.close();
+  rmSync(tmp,{recursive:true});
+}

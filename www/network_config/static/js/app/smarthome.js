@@ -347,6 +347,10 @@ const SH_KINDS = {
   voltage:     { kindOf: 'float', instance: 'voltage',     unit: 'unit.volt',                scale: 1,       type: 'devices.types.sensor' },
   amperage:    { kindOf: 'float', instance: 'amperage',    unit: 'unit.ampere',              scale: 1,       type: 'devices.types.sensor' },
   power:       { kindOf: 'float', instance: 'power',       unit: 'unit.watt',                scale: 1,       type: 'devices.types.sensor' },
+  battery_level: { kindOf: 'float', instance: 'battery_level', unit: 'unit.percent', type: 'devices.types.sensor' },
+  electricity_meter: { kindOf: 'float', instance: 'electricity_meter', unit: 'unit.kilowatt_hour', type: 'devices.types.smart_meter.electricity' },
+  water_leak: { kindOf: 'event', instance: 'water_leak', events: ['dry', 'leak'], type: 'devices.types.sensor.water_leak' },
+  smoke: { kindOf: 'event', instance: 'smoke', events: ['not_detected', 'detected'], type: 'devices.types.sensor.smoke' },
   motion:      { kindOf: 'event', instance: 'motion',      events: ['detected', 'not_detected'], type: 'devices.types.sensor.motion' },
   // A door/lid contact (a Home Connect `door_open`, a reed DI): the Yandex
   // open sensor, HomeKit ContactSensor (M12).
@@ -401,6 +405,10 @@ const SH_KIND_LABELS = {
   voltage: 'Напряжение',
   amperage: 'Ток',
   power: 'Мощность',
+  battery_level: 'Заряд батареи',
+  electricity_meter: 'Электроэнергия',
+  water_leak: 'Протечка',
+  smoke: 'Дым',
   motion: 'Движение',
   open: 'Открытие',
   state_ro: 'Состояние (только чтение)',
@@ -415,7 +423,7 @@ const SH_KIND_LABELS = {
   unit_status: 'Статус установки (текст)',
   alarm: 'Авария',
   brightness: 'Яркость',
-  wb_brightness: 'Яркость',
+  wb_brightness: 'Яркость, %',
   triac_fan: 'Вытяжка 4TO6DI, %',
   triac_brightness: 'Яркость 4TO6DI, %',
   color: 'Цвет',
@@ -604,7 +612,7 @@ function shRowsHost() { return $('sh-rows'); }
 function shRowKindOptions(selected) {
   return Object.keys(SH_KINDS).map(function (k) {
     return '<option value="' + escAttr(k) + '"' + (k === selected ? ' selected' : '') + '>' +
-      escHtml(k === 'wb_brightness' ? uiT('Яркость') + ' WB, %' : SH_KIND_LABELS[k] || k) + '</option>';
+      escHtml(SH_KIND_LABELS[k] || k) + '</option>';
   }).join('');
 }
 
@@ -711,6 +719,18 @@ function shSyncRowFields() {
   shSyncInvertedField();
   shSyncCo2Field();
   shSyncButtonHint();
+  const preset = $('sh-preset-hint');
+  if (preset) {
+    let notice = $('sh-radio-notice');
+    if (!notice) {
+      notice = document.createElement('p');
+      notice.id = 'sh-radio-notice';
+      notice.className = 'field-hint text-sm';
+      notice.textContent = 'После сохранения устройство станет доступно в облаке ЦИНТРОН, если включено облачное управление.';
+      preset.after(notice);
+    }
+    notice.hidden = !shRowKinds().some(r => shTopicMeta[r.topic]?.zigbee);
+  }
 }
 
 // The rows' current (kind, topic) pairs.
@@ -763,7 +783,7 @@ function shSyncButtonExport() {
   if (!exportEl || shEditId || shExportTouched) return;
   const first = shRowKinds()[0];
   const button = !!first && first.kind === 'button';
-  exportEl.checked = !button;
+  exportEl.checked = !button && !shRowKinds().some(r => shTopicMeta[r.topic]?.zigbee);
   if (hint) hint.hidden = !button;
 }
 
@@ -1130,6 +1150,11 @@ function shPickDevSub(dev) {
       parts.push(uiT(status[dev.wb_status] || 'Недоступно'));
     }
   }
+  if (dev.type === 'zigbee') {
+    if (dev.model) parts.push(dev.model);
+    parts.push(dev.id);
+    if (!dev.online) parts.push(uiT('не в сети'));
+  }
   if (dev.type === 'homeconnect') parts.push(dev.brand ? 'Home Connect · ' + dev.brand : 'Home Connect');
   return parts.join(' · ');
 }
@@ -1226,6 +1251,11 @@ function shAcceptsChannel(row, topic, picking) {
   if (!row) return false;
   const channel = shTopicMeta[topic];
   const kind = row.querySelector('.sh-row-kind')?.value;
+  if (channel?.zigbee) {
+    const suggested = channel.zigbee;
+    return shInvOk && (kind === suggested || (picking && (shPickSuggest ||
+      (kind === 'brightness' && suggested === 'wb_brightness'))));
+  }
   if (channel && channel.wb) {
     const suggested = channel.wbKind;
     if (!suggested || !shInvOk) return false;
@@ -1250,6 +1280,7 @@ function shAcceptsChannel(row, topic, picking) {
   }
   if (!channel) {
     const match = /^\/devices\/(.+)\/controls\//.exec(topic);
+    if (match && /^zb_[0-9a-f]{16}_[0-9]+$/.test(match[1])) return false;
     if (match && (shWbIds.has(match[1]) || SH_WB_PREFIX.test(match[1]))) return false;
   }
   if (kind === 'wb_brightness') {
@@ -1546,7 +1577,12 @@ function shApplyPickedTopic(row, topic) {
   row._shPickedBinding = binding && {serial: binding.serial, template: binding.template};
   if (binding?.gear) row._shPickedBinding.gear = binding.gear;
   shSyncBindButton(row);
-  if (meta && meta.wb) {
+  if (meta?.zigbee) {
+    const sel = row.querySelector('.sh-row-kind');
+    if (sel && !sel.disabled) sel.value = meta.zigbee;
+    if (shPickSuggest) shRadioTitle(meta.devTitle, SH_KINDS[meta.zigbee].type);
+    shSyncButtonExport();
+  } else if (meta && meta.wb) {
     const sel = row.querySelector('.sh-row-kind');
     if (sel && (shPickSuggest || sel.value === 'brightness')) sel.value = meta.wbKind;
     if (shPickSuggest) {
@@ -1855,9 +1891,11 @@ function shRenderDevices(devices, rooms, sceneDevices) {
     const hidden = (shVisibleInAlice(dev) ? '' :
       ' <span class="badge badge-unk">' + escHtml(uiT('скрыто из Алисы')) + '</span>') +
       (shHomekitInstalled() && shVisibleInHomekit(dev) ? ' <span class="badge badge-unk">HomeKit</span>' : '');
-    return '<div class="sh-dev-row" data-id="' + escAttr(dev.id || '') + '">' +
+    const radio = [dev.capabilities, dev.properties].some(list => Array.isArray(list) &&
+      list.some(item => /^\/devices\/zb_[0-9a-f]{16}_[0-9]+\//.test(item?.mqtt)));
+    return '<div class="sh-dev-row" ' + (radio ? 'data-radio ' : '') + 'data-id="' + escAttr(dev.id || '') + '">' +
       '<svg class="sh-icon" aria-hidden="true"><use href="#i-' + escAttr(shDeviceIcon(dev)) + '"></use></svg>' +
-      '<span class="mono text-sm">' + escHtml(dev.name || dev.id) + '</span> ' +
+      '<span class="mono text-sm" translate="no">' + escHtml(dev.name || dev.id) + '</span> ' +
       '<span class="text-sm text-sec">' + escHtml(meta) + '</span>' + hidden +
       '<span class="sh-dev-actions">' +
       '<button type="button" class="btn btn-sm" data-act="edit">' + escHtml(uiT('Изменить')) + '</button> ' +
@@ -1982,12 +2020,17 @@ function shBuildTopicMeta(devices) {
             return;
           }
           const wbKind = wb && !duplicates.has(dev.id) && ch.enabled !== false ? shWbKind(dev, g.key, item) : '';
+          const zigbee = dev.type === 'zigbee' && !duplicates.has(dev.id) &&
+            Object.prototype.hasOwnProperty.call(SH_KINDS, item.zigbee_kind) && item.zigbee_kind;
+          const radioLabel = zigbee && uiT(SH_KIND_LABELS[zigbee]) +
+            (item.units && zigbee !== 'wb_brightness' ? ', ' + item.units : '');
           meta[item.topic] = {
+            zigbee,
             deviceId: dev.id,
             devTitle: devTitle,
             devShort: devShort,
             title: item.title || item.tag || item.name,
-            chLabel: wb ? shWbLabel(item, wbKind) : item.title || item.tag,
+            chLabel: wb ? shWbLabel(item, wbKind) : radioLabel || item.title || item.tag,
             group: g.key,
             wb: wb,
             wbKind: wbKind,
@@ -2037,13 +2080,13 @@ window.sa02mDaliLamps = Object.freeze({
   gears: SH_DALI_GEARS, spec: shDaliSpec, link: shDaliLink, draft: shDaliDraft,
 });
 
-async function shLoadTopics() {
+async function shLoadTopics(inventory) {
   shInvOk = false;
   shTopicMeta = {};
   shTopicList = [];
   shInvDevices = [];
   try {
-    const d = await shTopics();
+    const d = inventory || await shTopics();
     if (d && d.ok && Array.isArray(d.devices)) {
       shInvDevices = d.devices;
       // Sort the inventory once, before either the accordion or search uses it.
@@ -2135,6 +2178,8 @@ function shRoomListClick(e) {
 }
 
 async function shAddDevice() {
+  const save = $('sh-dev-save');
+  if (save?.disabled) return;
   const name = ($('sh-dev-name') && $('sh-dev-name').value || '').trim();
   if (!name) {
     shSetBindMsg(uiT('Укажите имя и MQTT-топик'), false);
@@ -2200,6 +2245,7 @@ async function shAddDevice() {
     shSetBindMsg(co2Err, false);
     return;
   }
+  if (save) save.disabled = true;
   try {
     const d = await shApi({ action: 'upsert_device', device: device });
     if (!d.ok) {
@@ -2211,6 +2257,8 @@ async function shAddDevice() {
     await shRefresh();
   } catch (e) {
     shSetBindMsg(uiT('Ошибка запроса API Алисы'), false);
+  } finally {
+    if (save) save.disabled = false;
   }
 }
 
@@ -2265,9 +2313,11 @@ function shSetModalTitle(name, editing) {
   if (!t) return;
   if (editing && name) {
     t.removeAttribute('data-i18n');
+    t.setAttribute('translate', 'no');
     t.textContent = name;
     if (pen) pen.hidden = false;
   } else {
+    t.removeAttribute('translate');
     t.setAttribute('data-i18n', 'Комнаты и устройства');
     t.textContent = uiT('Комнаты и устройства');
     if (pen) pen.hidden = true;
@@ -2470,7 +2520,50 @@ function shModalEsc(e) {
   shCloseModal();
 }
 
-async function shOpenModal() {
+function shRadioTitle(label, type) {
+  shSetDtype(type);
+  shSyncTypeUi();
+  const name = $('sh-dev-name');
+  if (name && !name.value.trim()) {
+    name.value = String(label).replace(/[^\p{L}\p{N}_\-./+]+/gu, ' ').trim().slice(0, 64).trim();
+  }
+}
+
+// Only a confirmed Save creates a Home document. Do not replace another
+// draft if the user opened the regular picker during the inventory request.
+async function shOpenRadio(id) {
+  const modal = $('sh-modal');
+  if (!modal?.hidden) throw new Error('draft');
+  const [inventory] = await Promise.all([shTopics(), shRefresh()]);
+  if (!modal.hidden || inventory?.ok !== true || !Array.isArray(inventory.devices)) throw new Error('inventory');
+  const rows = inventory.devices.filter(d => d.id === id);
+  if (rows.length !== 1 || rows[0].type !== 'zigbee') throw new Error('radio');
+  const dev = rows[0];
+  const bindings = Object.entries(shBuildTopicMeta(rows)).filter(([, m]) => m.zigbee);
+  if (!bindings.length) throw new Error('channels');
+  await shOpenModal(inventory);
+  if (modal.hidden || shEditId || !shRowsUntouched()) return;
+  const existing = Object.values(shDevCache).filter(d => shDetectRows(d).some(
+    r => r.topic.startsWith('/devices/' + id + '/controls/')));
+  if (existing.length === 1) {
+    shBeginEdit(existing[0].id);
+    $('sh-dev-name').focus();
+    return;
+  }
+  shClearRows();
+  bindings.forEach(([topic, m]) => {
+    const row = shAddRow(m.zigbee, topic, null);
+    row._shTouched = true;
+  });
+  const bright = bindings.some(([, m]) => m.zigbee === 'wb_brightness');
+  shRadioTitle(dev.name || id, bright ? 'devices.types.light' : SH_KINDS[bindings[0][1].zigbee].type);
+  shSyncButtonExport();
+  $('sh-dev-name').focus();
+}
+
+window.sa02mZigbeeHome = Object.freeze({open: shOpenRadio});
+
+async function shOpenModal(inventory) {
   const m = $('sh-modal');
   if (!m) return;
   shSetBindMsg('', true);
@@ -2484,7 +2577,7 @@ async function shOpenModal() {
   // The seed is in `finally` so a timed-out or throwing inventory still leaves
   // the operator a row (the picker then offers hand entry — fail-closed).
   try {
-    await shLoadTopics();
+    await shLoadTopics(inventory);
   } finally {
     const host = shRowsHost();
     if (host && !host.querySelector('.sh-bind-row')) shSeedDefaultRow();
@@ -2575,10 +2668,6 @@ function shInit() {
 // (data-label). The counts/rows are rebuilt from the last payload so the
 // card reads in the new language at once, not on the next 5 s poll.
 function shRefreshI18n() {
-  const host = shRowsHost();
-  if (host) host.querySelectorAll('option[value="wb_brightness"]').forEach(function (opt) {
-    opt.textContent = uiT('Яркость') + ' WB, %';
-  });
   const sel = $('sh-dev-type');
   if (sel) {
     sel.querySelectorAll('optgroup[data-label]').forEach(function (og) {
