@@ -17,7 +17,7 @@ import sa02m_usb as usb
 
 def client(port, directory, key, op='echo', data=b''):
     proxy = shlex.join([sys.executable, '-IB', str(path/'sa02m_usb.py'), '--proxy', port])
-    cmd = ['ssh', '-F', '/dev/null', '-T', '-o', 'ConnectTimeout=18', '-o', 'BatchMode=yes',
+    cmd = ['ssh', '-F', '/dev/null', '-tt' if op=='status' else '-T', '-o', 'ConnectTimeout=18', '-o', 'BatchMode=yes',
            '-o', 'IdentitiesOnly=yes', '-i', str(directory/key), '-o', 'IdentityAgent=none',
            '-o', 'ProxyCommand='+proxy, '-o', 'StrictHostKeyChecking=yes',
            '-o', 'UserKnownHostsFile='+str(directory/'known'), '-o', 'GlobalKnownHostsFile=/dev/null',
@@ -62,6 +62,12 @@ def run():
                     print('SSH_ROUNDTRIP_OK',n)
                 assert worker.is_alive()
                 time.sleep(.15)
+            if pathlib.Path('/usr/local/sbin/sa02m-recovery').is_file():
+                conf.write_text(conf.read_text().replace('/bin/cat','/usr/local/sbin/sa02m-recovery status')
+                                .replace('PermitTTY no','PermitTTY yes'))
+                result = client(port,d,'client',op='status')
+                assert result.returncode == 0 and b'USB Device' in result.stdout and b'sa02m-usb-ssh' in result.stdout, result.stderr
+                print('USB_SSH_AUTHENTICATED_STATUS_TTY_OK')
         finally:
             live.clear()
             worker.join(4)

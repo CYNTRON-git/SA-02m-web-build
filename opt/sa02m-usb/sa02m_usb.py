@@ -28,7 +28,7 @@ SSH = ['/usr/sbin/sshd', '-i', '-o', 'HostbasedAuthentication=no',
        '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no',
        '-o', 'PermitEmptyPasswords=no', '-o', 'DisableForwarding=yes',
        '-o', 'PermitTunnel=no', '-o', 'PermitUserEnvironment=no', '-o', 'UseDNS=no',
-       '-o', 'MaxAuthTries=3', '-o', 'LoginGraceTime=45', '-o', 'ClientAliveInterval=15',
+       '-o', 'ClientAliveInterval=15',
        '-o', 'ClientAliveCountMax=2', '-o', 'LogLevel=VERBOSE']
 
 
