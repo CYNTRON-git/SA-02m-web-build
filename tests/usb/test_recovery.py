@@ -95,8 +95,9 @@ class Console(unittest.TestCase):
         (self.cli.UDC / "controller" / "state").write_text("configured\n")
         for field, val in (("idVendor", "10c4"), ("idProduct", "ea60"), ("serial", "do-not-print")):
             (device / field).write_text(val)
-        ip = [dict(ifname="eth0", flags=["UP"], alias="do-not-print",
+        ip = [dict(ifname="eth0", flags=["UP", "LOWER_UP"], alias="do-not-print",
                    addr_info=[dict(family="inet", local="192.0.2.23", prefixlen=24)])]
+        ip.append(dict(ifname="eth1", flags=["NO-CARRIER", "UP"], operstate="DOWN", addr_info=[]))
         fp = "SHA256:" + "q" * 43
         raw = {"ssh-keygen": "256 " + fp + " do-not-print (ED25519)", "ip": json.dumps(ip),
                "systemctl": "Id=sa02m-usb-ssh.service\nLoadState=loaded\nActiveState=active\n"
@@ -104,7 +105,8 @@ class Console(unittest.TestCase):
         out = io.StringIO()
         with patch.object(self.cli, "query", side_effect=lambda cmd, *args: raw[cmd]), redirect_stdout(out):
             self.cli.status()
-        for value in ("sa02m-2eth", "1.0.8.71", "configured", "10c4:ea60", "192.0.2.23/24", fp, "active / running"):
+        for value in ("sa02m-2eth", "1.0.8.71", "configured", "10c4:ea60", "eth0 UP · есть линк 192.0.2.23/24",
+                      "eth1 UP · нет линка —", fp, "active / running"):
             self.assertIn(value, out.getvalue())
         self.assertNotIn("do-not-print", out.getvalue())
 

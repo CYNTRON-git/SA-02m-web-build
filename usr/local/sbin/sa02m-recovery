@@ -93,6 +93,11 @@ def status():
                 ips = [str(ipaddress.ip_interface((x["local"], x["prefixlen"])))
                        for x in item.get("addr_info", []) if x["family"] in ("inet", "inet6")]
                 state = "UP" if "UP" in item["flags"] else "DOWN"
+                if name in ("eth0", "eth1") and state == "UP":
+                    if "NO-CARRIER" in item["flags"] or item.get("operstate") == "DOWN":
+                        state = "UP · нет линка"
+                    elif "LOWER_UP" in item["flags"] or item.get("operstate") == "UP":
+                        state = "UP · есть линк"
                 print(name, state, " ".join(ips) or "—")
     except (ValueError, KeyError, TypeError):
         print("Нет данных")
