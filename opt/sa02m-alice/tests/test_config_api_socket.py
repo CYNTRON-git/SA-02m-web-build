@@ -20,8 +20,8 @@ import os
 import socket
 import stat
 import threading
-import time
 import unittest
+from unittest.mock import patch
 
 from sa02m_alice.config import api
 
@@ -61,7 +61,7 @@ class ConfigApiSocketLiveTest(unittest.TestCase):
     def test_binds_af_unix(self):
         import tempfile
 
-        d = tempfile.mkdtemp()
+        d = self.enterContext(tempfile.TemporaryDirectory())
         sp = os.path.join(d, "config.sock")
         srv = api._UnixConfigServer(sp, api._Handler)
         try:
@@ -76,18 +76,27 @@ class ConfigApiSocketLiveTest(unittest.TestCase):
     def test_socket_is_owner_only_and_speaks_http(self):
         import tempfile
 
-        d = tempfile.mkdtemp()
+        d = self.enterContext(tempfile.TemporaryDirectory())
         sp = os.path.join(d, "config.sock")
+        ready = threading.Event()
+        servers = []
+        serve = api._UnixConfigServer.serve_forever
+
+        def run(server):
+            # bind() creates the path before listen(). Signal only after the
+            # real server has completed startup and applied the socket mode.
+            servers.append(server)
+            ready.set()
+            serve(server, poll_interval=0.02)
+
+        self.enterContext(patch.object(api._UnixConfigServer, "serve_forever", run))
         t = threading.Thread(target=api.serve_unix, kwargs={"sock_path": sp}, daemon=True)
         t.start()
-        for _ in range(100):
-            if os.path.exists(sp):
-                break
-            time.sleep(0.02)
-        self.assertTrue(os.path.exists(sp), "serve_unix never created the socket")
-
-        mode = stat.S_IMODE(os.stat(sp).st_mode)
-        self.assertEqual(mode & 0o077, 0, "the config socket is group/other-accessible (mode %o)" % mode)
+        self.assertTrue(ready.wait(2), "serve_unix never started listening")
+        self.addCleanup(servers[0].server_close)
+        self.addCleanup(t.join, 2)
+        self.addCleanup(servers[0].shutdown)
+        self.assertEqual(stat.S_IMODE(os.stat(sp).st_mode), 0o600)
 
         # Deterministic request that never touches device config: an invalid JSON
         # body takes the handler's 400 path (before dispatch), proving the socket

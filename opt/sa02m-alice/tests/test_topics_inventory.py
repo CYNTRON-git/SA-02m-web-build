@@ -7,8 +7,10 @@ sensor feature is unusable on a real board.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -129,7 +131,14 @@ class TestTheFlatListNoLongerLosesAModule(unittest.TestCase):
         "port": "/dev/COM3", "address": 10, "module_type": 2,
     }]}
 
-    def _offered(self):
+    def _offered(self, live=None):
+        # A real controller can already have a different model at COM3/10.
+        # Exercise both input states using only this test's live directory.
+        cache = self.enterContext(tempfile.TemporaryDirectory())
+        if live is not None:
+            with open(os.path.join(cache, "mr02m-COM3-10.json"), "w", encoding="utf-8") as stream:
+                json.dump({"controls": {"module_type": live}}, stream)
+        self.enterContext(mock.patch.dict(os.environ, SA02M_MQTT_LIVE_CACHE=cache))
         with mock.patch.object(topics, "_load_yaml", return_value=self.BENCH), \
                 mock.patch.object(topics, "YAML_CANDIDATES", (__file__,)), \
                 mock.patch.object(topics, "ROSTER_CANDIDATES", ()):
@@ -139,6 +148,12 @@ class TestTheFlatListNoLongerLosesAModule(unittest.TestCase):
         # Non-vacuity: without the inventory the module contributes one topic.
         self.assertEqual(topics._topics_from_yaml(self.BENCH),
                          ["/devices/mr02m-COM3-10/controls/mcu_temp"])
+
+    def test_live_detection_overrides_the_yaml_at_the_same_address(self):
+        offered = self._offered(live="1")
+        self.assertIn("/devices/mr02m-COM3-10/controls/do_6", offered)
+        self.assertNotIn("/devices/mr02m-COM3-10/controls/do_7", offered)
+        self.assertIn("/devices/mr02m-COM3-10/controls/di_8", offered)
 
     def test_the_picker_now_offers_the_whole_module(self):
         offered = self._offered()

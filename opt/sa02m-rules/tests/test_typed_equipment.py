@@ -33,6 +33,9 @@ class TypedEquipment(unittest.TestCase):
             self.assertIsNone(capability_binding.write(binding, value)[0])
 
     def setUp(self):
+        # The default "unit" belongs to the external broker. Cases that
+        # exercise local bridge ownership install their own roster below.
+        self.enterContext(patch.object(capability_binding.topics, "YAML_CANDIDATES", ()))
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = os.path.join(self.tmp.name, "devices.json")

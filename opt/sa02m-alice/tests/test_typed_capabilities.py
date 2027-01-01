@@ -3,9 +3,11 @@ import copy
 import os
 import sys
 import unittest
+from unittest.mock import patch
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from sa02m_alice.client import converters
 from sa02m_alice.client.device_registry import DeviceRegistry
+from sa02m_alice.config import topics
 from sa02m_alice.config.models import validate_device
 from sa02m_alice.common import constants as C
 
@@ -68,6 +70,9 @@ class TypedCapabilities(unittest.TestCase):
         self.assertEqual(converters.capability_mqtt_to_yandex(P + "mode", "2", params, mode_map=mapping)["state"], state)
 
     def test_registry_dispatches_each_instance_and_rejects_unknown(self):
+        # This is an external unit, not a local LED module. An unreadable
+        # broker roster would correctly block its ambiguous temperature tag.
+        self.enterContext(patch.object(topics, "YAML_CANDIDATES", ()))
         caps = [cap("range", "temperature", parameters={"range": {"min": 16, "max": 30}}),
                 cap("range", "humidity", parameters={"range": {"min": 30, "max": 80}}),
                 cap("toggle", "oscillation"), cap("color_setting", "hsv")]
