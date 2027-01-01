@@ -41,18 +41,28 @@ class Bridge:
         self.changed()
 
     def message(self, client, userdata, msg):
+        stamp = time.monotonic()
         match = TOPIC.fullmatch(msg.topic)
         if not match or msg.retain or not re.fullmatch(rb"(0|[1-9][0-9]{0,2})(?:\.0+)?", msg.payload[:16]) or len(msg.payload) > 12:
             return
         mid, tag = match.groups()
-        self.loop.call_soon_threadsafe(self.accept, dict(action="set", id=mid,
-                                                       control=tag, value=int(float(msg.payload))))
+        # Capture the owner's integer epoch on ingress, before scheduling.
+        # The event loop handoff and the FIFO share one age budget.
+        owner = mid.partition("_")[0]
+        receipt = (stamp, self.generation(owner))
+        req = dict(action="set", id=mid, control=tag, value=int(float(msg.payload)))
+        self.loop.call_soon_threadsafe(self.accept, req, receipt)
 
-    def accept(self, req):
+    def accept(self, req, receipt=None):
         owner = req["id"].partition("_")[0]
+        now, current = time.monotonic(), self.generation(owner)
+        stamp, generation = receipt if receipt is not None else (now, current)
+        if now - stamp > 3 or generation != current:
+            logging.warning("radio command expired before enqueue")
+            return
         queue = self.queues[owner]
         try:
-            queue.put_nowait((time.monotonic(), self.generation(owner), req))
+            queue.put_nowait((stamp, generation, req))
         except asyncio.QueueFull:
             logging.warning("radio command queue full")
             return

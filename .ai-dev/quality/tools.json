@@ -11,6 +11,110 @@
     "mutationExempt": "optional; ONLY for a row that runs no check script of ours (an inline `bash -n` / compileall / unittest command, or a repo tool outside .ai-dev/quality/ and scripts/dev/). A non-empty reason why comment-mutation-proof carries no case for it. A row that DOES run one of our scripts keeps its exemption in that script's own header instead, and this field on such a row FAILS the comment-mutation-proof run."
   },
   "tools": [
+    {
+      "id": "radio-unit",
+      "checks": "Exercise USB arbitration, telemetry, protocol emulators, private BlueZ D-Bus and isolated ZBOSS startup.",
+      "config": null,
+      "run": "\"${SA02M_RADIO_TEST_PY:-python3}\" -IB .ai-dev/quality/checks/wireless.py radio",
+      "beat": "build",
+      "covers": [
+        "opt/sa02m-radio/",
+        "tests/radio/",
+        "scripts/16-radio.sh",
+        "scripts/pack-radio.py",
+        "etc/systemd/system/sa02m-radio*",
+        "etc/udev/rules.d/78-sa02m-radio.rules",
+        "scripts/dev/radio-ci-lock.py",
+        "scripts/dev/radio-ci-native.sha256",
+        "tools/radio-s2/",
+        "tools/radio-matter/",
+        ".github/workflows/web-quality.yml",
+        ".ai-dev/quality/checks/wireless.py"
+      ],
+      "init": "Linux CPython 3.12, dbus-daemon and the dedicated radio and ZBOSS dependencies prepared by web-quality.yml."
+    },
+    {
+      "id": "wifi5-unit",
+      "checks": "Check Wi-Fi identity, recovery, simulated USB dropouts, kernel packaging and firmware ownership guards.",
+      "config": null,
+      "run": "python3 -IB .ai-dev/quality/checks/wireless.py wifi5 && python3 -IB .ai-dev/quality/checks/wireless.py wifi5-kernel",
+      "beat": "build",
+      "covers": [
+        "opt/sa02m-wifi5/",
+        "tests/wifi5/",
+        "scripts/17-wifi5.sh",
+        "etc/systemd/system/sa02m-wifi5*",
+        "etc/udev/rules.d/79-sa02m-wifi5.rules",
+        "tools/buildroot/wifi5/",
+        ".github/workflows/web-quality.yml",
+        ".ai-dev/quality/checks/wireless.py"
+      ],
+      "init": "Linux CPython 3.12."
+    },
+    {
+      "id": "radio-kernel-qa",
+      "checks": "Check host admission, Thread ownership, kernel package validation and guest memory guards.",
+      "config": null,
+      "run": "python3 -IB .ai-dev/quality/checks/wireless.py lts-kernel && python3 -IB .ai-dev/quality/checks/wireless.py thread-host && python3 -IB .ai-dev/quality/checks/wireless.py kernel-qa",
+      "beat": "build",
+      "covers": [
+        "opt/sa02m-radio/",
+        "tests/radio/",
+        "scripts/16-radio.sh",
+        "scripts/pack-radio.py",
+        "etc/systemd/system/sa02m-radio*",
+        "etc/udev/rules.d/78-sa02m-radio.rules",
+        "tools/buildroot/radio-lts/",
+        "tools/buildroot/radio-qa/",
+        ".github/workflows/web-quality.yml",
+        ".ai-dev/quality/checks/wireless.py"
+      ],
+      "init": "Python 3.12 and Bash. No firmware build, board or guest boot."
+    },
+    {
+      "id": "radio-browser",
+      "checks": "Check Zigbee, extension hotplug, protected controllers and explicit Home draft integration in Chromium.",
+      "config": null,
+      "run": "node scripts/dev/test-zigbee-browser.mjs && node scripts/dev/test-radio-protocols.mjs && PYTHON=\"${SA02M_HOMEKIT_TEST_PY:-python3}\" node scripts/dev/test-zigbee-home.mjs",
+      "beat": "review",
+      "covers": [
+        "www/network_config/",
+        "scripts/dev/package-lock.json",
+        "opt/sa02m-radio/",
+        "tests/radio/",
+        "scripts/16-radio.sh",
+        "scripts/pack-radio.py",
+        "etc/systemd/system/sa02m-radio*",
+        "etc/udev/rules.d/78-sa02m-radio.rules",
+        "opt/sa02m-alice/",
+        "scripts/dev/test-zigbee-*.mjs",
+        "scripts/dev/test-radio-protocols.mjs",
+        ".github/workflows/web-quality.yml",
+        ".ai-dev/quality/checks/wireless.py"
+      ],
+      "init": "Node 20, scripts/dev Playwright Chromium and Python Home dependencies."
+    },
+    {
+      "id": "wifi5-browser",
+      "checks": "Exercise the Wi-Fi panel and connection controls in Chromium with only simulated adapters.",
+      "config": null,
+      "run": "node scripts/dev/test-wifi5-browser.mjs && node scripts/dev/test-wifi5-modes.mjs",
+      "beat": "review",
+      "covers": [
+        "www/network_config/",
+        "scripts/dev/package-lock.json",
+        "opt/sa02m-wifi5/",
+        "tests/wifi5/",
+        "scripts/17-wifi5.sh",
+        "etc/systemd/system/sa02m-wifi5*",
+        "etc/udev/rules.d/79-sa02m-wifi5.rules",
+        "scripts/dev/test-wifi5-browser.mjs",
+        "scripts/dev/test-wifi5-modes.mjs",
+        ".github/workflows/web-quality.yml",
+        ".ai-dev/quality/checks/wireless.py"
+      ],
+      "init": "Node 20 and scripts/dev Playwright Chromium."
+    },
     {"id":"refresh-panel-accounts","checks":"Check existing and missing panel account files during refresh and reject a linked file.","config":null,"run":"bash scripts/dev/test-refresh-panel-accounts.sh","beat":"build","covers":["install.sh","scripts/03-webserver.sh","scripts/dev/test-refresh-panel-accounts.sh"],"init":"Linux, OpenSSL, Bash and GNU coreutils."},
     {"id":"config-archive","checks":"Exercise encrypted recovery, CGI transport and preview UI on synthetic files.","config":null,"run":"python3 -B -m unittest discover -s opt/sa02m-update/tests -p 'test_config*.py' && node --test scripts/dev/test-config-archive-ui.mjs","beat":"build","covers":["opt/sa02m-update/","etc/sa02m-update-runner.sh","etc/nginx/network_config.conf","www/network_config/cgi-bin/config_archive.cgi","www/network_config/static/js/app/status.js","scripts/dev/test-config-archive-ui.mjs"],"init":"Linux with Python cryptography and Node.js."},
     {"id":"kernel-lts-trial-inputs","checks":"Verify experimental patch digests, profile boot receipts and rejection of altered inputs before Docker or QEMU runs.","config":null,"run":"python3 -B tools/buildroot/lts-trial/checks/test-inputs.py","beat":"build","covers":["tools/buildroot/lts-trial/"],"init":"Python 3 standard library.","mutationExempt":"The host-neutral test reads compressed patch bytes and invokes the isolated trial entry points directly."},

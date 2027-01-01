@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from functools import partial
 import json
 import os
 import re
@@ -327,14 +328,8 @@ def binding_source(*, follow_changes=False):
             return doc
         return topics._load_yaml(path)
 
-    def lookup(topic):
+    def refresh():
         nonlocal rows, revision, loaded, valid, known, channels, allow_commands, doc, source
-        name = str(topic or "").strip()
-        if not name.startswith("/devices/"):
-            return None
-        mid, sep, _ = name[len("/devices/"):].partition("/controls/")
-        if not sep or not mid:
-            return None
         current = inventory.bridge_config_fingerprint(include_live=False) if follow_changes else ()
         if not loaded or current != revision:
             doc, source = inventory._bridge_yaml()
@@ -357,6 +352,16 @@ def binding_source(*, follow_changes=False):
             loaded = valid or not follow_changes
             revision = current
             channels = {}
+
+    def lookup(topic, *, batch=False):
+        name = str(topic or "").strip()
+        if not name.startswith("/devices/"):
+            return None
+        mid, sep, _ = name[len("/devices/"):].partition("/controls/")
+        if not sep or not mid:
+            return None
+        if not batch:
+            refresh()
         if mid not in known:
             # Unregistered broker IDs, including external WB installations,
             # are not local templates. A stored stamp is checked separately.
@@ -365,7 +370,7 @@ def binding_source(*, follow_changes=False):
             return {}
         if follow_changes:
             watched.add(mid)
-        if follow_changes or mid not in channels:
+        if (follow_changes and not batch) or mid not in channels:
             live = inventory.live_cache_rows([mid])
             wb = catalogue(rows, live, only=mid, allow_commands=allow_commands,
                            reserved=(inventory._controller_entry()["id"], inventory.AUDIO_DEVICE_ID))
@@ -373,6 +378,14 @@ def binding_source(*, follow_changes=False):
             channels[mid] = {ch["topic"]: ch for group in groups.values() for ch in group}
         return channels[mid].get(name, {})
 
+    def for_catalogue():
+        # This reader lives for one synchronous catalogue construction under
+        # the registry lock. Never re-use a previous build's live observations.
+        refresh()
+        channels.clear()
+        return partial(lookup, batch=True)
+
+    lookup.for_catalogue = for_catalogue
     lookup.load_yaml = load_yaml
     if follow_changes:
         lookup.watched = watched

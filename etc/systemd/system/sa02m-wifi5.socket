@@ -1,0 +1,13 @@
+[Unit]
+Description=SA-02m Wi-Fi station control endpoint
+
+[Socket]
+ListenStream=/run/sa02m-wifi5.sock
+SocketUser=root
+SocketGroup=www-data
+SocketMode=0660
+RemoveOnStop=yes
+Backlog=8
+
+[Install]
+WantedBy=sockets.target

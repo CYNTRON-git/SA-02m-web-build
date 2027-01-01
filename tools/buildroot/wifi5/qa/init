@@ -1,0 +1,162 @@
+#!/bin/sh
+# QEMU PID1 only. All APs and stations belong to mac80211_hwsim.
+set -eu
+test "$$" = 1
+test "$(id -u 2>/dev/null || /bin/busybox id -u)" = 0
+export PATH=/usr/sbin:/bin:/usr/bin:/sbin
+export LC_ALL=C
+/bin/busybox --install -s /bin
+step=boot
+echo "STEP $step"
+done_ok=0
+finish() {
+ if [ "$done_ok" != 1 ]; then
+  echo "WIFI_GUEST_FAILED step=$step"
+  for file in /tmp/ap1 /tmp/ap2 /tmp/station; do
+   test ! -s "$file" || grep -E 'AP-ENABLED|AP-DISABLED|driver initialization failed|Could not set channel|Failed to set interface|Frequency .*not allowed|Failed to read or parse configuration' "$file" || :
+  done
+ fi
+ reboot -f
+}
+trap finish EXIT
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+ln -s /proc/self/fd/0 /dev/stdin
+mount -t tmpfs tmpfs /run
+grep -aq 'sa_wifi_lab=1' /proc/cmdline
+test ! -e /sys/class/ieee80211/phy0
+echo "KERNEL $(uname -r)"
+iw --version
+nft -c -f /root/client.nft
+echo GENERATED_CLIENT_FENCE_OK
+wpa_supplicant -v
+hostapd -v 2>&1 |head -1
+step=radios
+insmod /mac80211_hwsim.ko radios=3
+for n in 0 1 2;do
+ test -e "/sys/class/net/wlan$n/phy80211"
+ readlink -f "/sys/class/net/wlan$n/phy80211" |grep -q 'mac80211_hwsim'
+done
+echo THREE_SIM_RADIOS
+/usr/sbin/ip link set lo up
+# Exercise the kernel's signed regulatory database inside the guest.
+iw reg set RU
+sleep 1
+iw reg get |head -5
+iw phy phy0 info |grep -E "5180|5200"
+step=namespaces
+/usr/sbin/ip netns add five
+/usr/sbin/ip netns add two
+iw phy phy1 set netns name five
+iw phy phy2 set netns name two
+/usr/sbin/ip netns exec five ip link set lo up
+/usr/sbin/ip netns exec two ip link set lo up
+/usr/sbin/ip netns exec five ip link show wlan1
+/usr/sbin/ip netns exec two ip link show wlan2
+mkdir /run/ap1 /run/ap2 /run/sa02m-wifi5 /run/sa02m-wifi5/ctrl
+launch_ap() {
+ if [ "$1" = 1 ];then ns=five; else ns=two;fi
+ /usr/sbin/ip netns exec "$ns" hostapd -B "/root/ap$1.conf" >"/tmp/ap$1" 2>&1
+ for _ in $(seq 1 15);do
+  if hostapd_cli -p "/run/ap$1" -i "wlan$1" status |grep -q '^state=ENABLED$';then return 0;fi
+  sleep 1
+ done
+ return 1
+}
+station() {
+ wpa_cli -p /run/sa02m-wifi5/ctrl -i wlan0 "$@"
+}
+check_five() {
+ for _ in $(seq 1 20);do
+  station status >/tmp/status
+  grep '^wpa_state=' /tmp/status
+  if grep -q '^wpa_state=COMPLETED$' /tmp/status;then
+   grep -q '^freq=5180$' /tmp/status
+   grep -E '^(wpa_state|freq|key_mgmt|pairwise_cipher)=' /tmp/status
+   iw dev wlan0 link |grep -E 'freq: 5180'
+   return 0
+  fi
+  sleep 1
+ done
+ return 1
+}
+no_two() {
+ for _ in $(seq 1 6);do
+  station status > /tmp/status
+  grep '^wpa_state=' /tmp/status
+  if grep -Eq '^wpa_state=COMPLETED$|^freq=24' /tmp/status;then return 1;fi
+  sleep 1
+ done
+ echo NO_24_FALLBACK
+}
+step=ap24
+launch_ap 2
+/usr/sbin/ip link set wlan0 up
+iw dev wlan0 scan freq 2412 passive > /tmp/scan2
+grep 'freq: 2412' /tmp/scan2
+echo SAME_SSID_2412_VISIBLE
+step=client
+echo "STEP $step"
+wpa_supplicant -B -i wlan0 -D nl80211 -c /root/station.conf >/tmp/station 2>&1
+no_two
+step=ap5
+echo "STEP $step"
+launch_ap 1
+/usr/sbin/ip netns exec five ip address add 10.91.2.4/24 dev wlan1
+/usr/sbin/ip -4 addr add 10.91.2.2/32 dev wlan0
+/usr/sbin/ip -4 route add default via 10.91.2.4 dev wlan0 onlink src 10.91.2.2 metric 600
+/usr/sbin/ip -4 route get 192.0.2.44 |grep 'via 10.91.2.4 dev wlan0 src 10.91.2.2'
+echo ONLINK_32_OK
+station scan >/dev/null || :
+step=associate
+echo "STEP $step"
+check_five
+step=ping
+echo "STEP $step"
+ping -I wlan0 -c 3 -W 2 10.91.2.4 |grep -F '3 packets transmitted, 3 packets received'
+echo PING_5GHZ_OK
+. /modes
+step=loss
+echo "STEP $step"
+hostapd_cli -p /run/ap1 -i wlan1 disable |grep -qx OK
+close_uplink
+sleep 2
+no_two
+step=recover
+echo "STEP $step"
+hostapd_cli -p /run/ap1 -i wlan1 enable |grep -qx OK
+sleep 1
+station scan >/dev/null || :
+check_five
+ping -I wlan0 -c 3 -W 2 10.91.2.4 |grep -F '3 packets transmitted, 3 packets received'
+echo RECONNECT_5GHZ_OK
+step=after_loss
+/netprobe client 192.0.2.44
+denied ns eth1 /netprobe client 192.0.2.44
+echo CLOSED_AFTER_LOSS
+allow
+ns eth1 /netprobe client 192.0.2.44
+echo EXPLICIT_REENABLE_OK
+close_uplink
+ipcmd route add default via 192.168.58.2 dev other0 metric 50
+ipcmd route del default via 10.91.2.4 dev wlan0 metric 600
+ipcmd route get 203.0.113.4 |grep 'dev other0'
+echo ETHERNET_DEFAULT_INTACT
+step=scan5
+echo "STEP $step"
+station disconnect > /dev/null
+sleep 2
+iw dev wlan0 scan freq 5180 5200 passive >/tmp/scan
+echo BEGIN_BSS
+grep -E '^BSS |freq: [25]|signal:|SSID: |RSN:|Authentication suites: |Pairwise ciphers:' /tmp/scan
+echo END_BSS
+grep -q 'freq: 5180' /tmp/scan
+if grep -q 'freq: 24' /tmp/scan;then echo CACHED_24_BSS;fi
+iw dev wlan0 scan freq 5180 5200 flush passive >/tmp/scan_fresh
+grep -q 'freq: 5180' /tmp/scan_fresh
+if grep -q 'freq: 24' /tmp/scan_fresh;then exit 1;fi
+echo FLUSH_PASSIVE_OK
+echo PASSIVE_SCAN_5180_OK
+echo WIFI_GUEST_OK
+done_ok=1

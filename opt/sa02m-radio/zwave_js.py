@@ -203,6 +203,8 @@ class Driver:
         if not node:
             return
         if kind in ("sleep", "dead"):
+            self.retry_after.pop(number, None)
+            self.dirty.discard(number)
             node.ready = False
             self.changed()
         elif kind in ("wake up", "alive"):
@@ -229,6 +231,8 @@ class Driver:
             raise Refusal("denied")
         node.ready = latest.ready
         node.listening = latest.listening
+        if not node.ready or not node.listening:
+            self.retry_after.pop(number, None)
         check(node.ready, "offline")
         secured = await self._request("node.has_security_class", nodeId=number, securityClass=node.security)
         if secured.get("hasSecurityClass") is not True or self.nodes.get(number) is not node:
@@ -246,15 +250,26 @@ class Driver:
         node.accept(route, result.get("value"))
         self.changed()
 
+    def _defer_read(self, node):
+        # Retry a live check even if the first poll failed before any value
+        # was observed. Never retry a write or wake a sleeping device.
+        if (self.nodes.get(node.number) is node and node.routes and node.listening
+                and (node.ready or node.number in self.retry_after)):
+            self.retry_after[node.number] = time.monotonic() + 60
+        else:
+            self.retry_after.pop(node.number, None)
+        node.ready = False
+        self.changed()
+
     async def _read(self, node):
         try:
             await self._check_node(node)
             for route in dict.fromkeys(node.routes.values()):
                 await self._poll(node, route)
         except BaseException:
-            node.ready = False
-            self.changed()
+            self._defer_read(node)
             raise
+        self.retry_after.pop(node.number, None)
 
     async def _set(self, node, control, value):
         check(control in ("power", "brightness") and type(value) is int, "invalid")
@@ -281,9 +296,9 @@ class Driver:
             await self._poll(node, route)
             check(node.values.get(control) == expected, "failed")
         except BaseException:
-            node.ready = False
-            self.changed()
+            self._defer_read(node)
             raise
+        self.retry_after.pop(node.number, None)
 
     def _next_refresh(self):
         # Rotate among eligible nodes. Event traffic and slow refreshes each
@@ -296,8 +311,8 @@ class Driver:
                 continue
             if number in self.dirty:
                 events.append(number)
-            elif node.listening and ((node.ready and not node.seen) or
-                                     (node.seen and wall - node.seen >= 600)):
+            elif node.listening and (number in self.retry_after or
+                                     (node.ready and (not node.seen or wall - node.seen >= 600))):
                 quiet.append(number)
         if not events and not quiet:
             return None
@@ -325,11 +340,8 @@ class Driver:
                     async with self.lock:
                         try:
                             await asyncio.wait_for(self._read(node), 12)
-                            self.retry_after.pop(node.number, None)
                         except (TimeoutError, Refusal):
-                            self.retry_after[node.number] = time.monotonic() + 60
-                            node.ready = False
-                            self.changed()
+                            pass  # _read deferred a new check where appropriate.
         except Exception:
             self._lost()
 
@@ -346,8 +358,6 @@ class Driver:
                                 await asyncio.wait_for(self._read(node), 12)
                             except (TimeoutError, Refusal):
                                 failed = True
-                                node.ready = False
-                                self.changed()
                     self.result = "failed" if failed else "done"
         except asyncio.CancelledError:
             self.result = "cancelled"

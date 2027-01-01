@@ -312,6 +312,11 @@ if [ -d "$SCRIPT_DIR/opt/sa02m-radio/vendor/zigpy" ] && [ "${SA02M_SKIP_RADIO:-0
     sa02m_run_module 16-radio.sh || exit 1
 fi
 
+# A separate installer owns the restricted network service and device rules.
+if [ "${SA02M_WIFI5:-0}" = 1 ]; then
+    sa02m_run_module 17-wifi5.sh || exit 1
+fi
+
 # Devices tab (DTV / CE-02m-3 widgets + history) — after MQTT so cache path exists
 if [ "${SA02M_SKIP_DEVICES:-0}" != "1" ] && [ -f "$SCRIPT_DIR/scripts/11-devices.sh" ]; then
     log INFO "──── Устройства ДТВ/СЭ: API + logger ────"

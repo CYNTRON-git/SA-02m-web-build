@@ -8,6 +8,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from sa02m_alice.client.device_registry import DeviceRegistry
 from sa02m_alice.common import constants as AC
@@ -19,7 +20,7 @@ from sa02m_homekit.engine import Engine, WriteRefused, mqtt_device_of
 DO = "/devices/mr02m-COM3-10/controls/do_1"
 DI = "/devices/mr02m-COM3-10/controls/di_1"
 TEMP = "/devices/dtv-COM2-1/controls/t_room"
-# Board telemetry (no `-COM` poller behind it): ages past STATUS_STALE_S.
+# The same topic ages differently on its source controller and on a peer.
 BOARD_TEMP = "/devices/SA-02m/controls/cpu_temp"
 
 DOC = {
@@ -55,10 +56,13 @@ class Clock:
 
 
 class EngineCase(unittest.TestCase):
+    controller_id = "fixture-peer"
+
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.clock = Clock()
-        self.registry = DeviceRegistry(copy.deepcopy(DOC), profile=C.CATALOGUE_PROFILE, clock=self.clock)
+        with patch.dict(os.environ, SA02M_TELEMETRY_DEVICE_ID=self.controller_id):
+            self.registry = DeviceRegistry(copy.deepcopy(DOC), profile=C.CATALOGUE_PROFILE, clock=self.clock)
         self.published = []
         self.connected = True
         self.aids = AidStore(os.path.join(self.dir, "aids.json"))
@@ -128,6 +132,19 @@ class ProjectionAndAidTests(EngineCase):
         self.registry.reload({"rooms": [], "groups": [], "devices": []})
         self.engine.rebuild(document_loaded=False)
         self.assertEqual(self.aids.aids, {"cpu": 2, "door": 3, "relay": 4, "room": 5})
+
+
+class LocalTelemetryTests(EngineCase):
+    controller_id = "SA-02m"
+
+    def test_local_telemetry_tracks_controller_lwt_instead_of_remote_age(self):
+        self.engine.note_mqtt(BOARD_TEMP, "48.0", False)
+        self.assertTrue(self.updates()["cpu"][1])
+        self.clock.t += AC.STATUS_STALE_S + 1
+        self.engine.mark_all_dirty()
+        self.assertEqual(self.updates(), {})
+        self.engine.note_mqtt("/devices/SA-02m/meta/error", "r", False)
+        self.assertFalse(self.updates()["cpu"][1])
 
 
 class ValueTests(EngineCase):

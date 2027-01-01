@@ -23,6 +23,7 @@ can not disagree about what is bindable.
 
 from __future__ import annotations
 
+from functools import cache, partial
 import json
 import os
 import re
@@ -467,14 +468,14 @@ def led_readonly_source(*, follow_changes=False):
     def wb_command_error(capability):
         return wb_inventory.command_error(capability, wb_channel(capability.get("mqtt")))
 
-    def readonly(topic, *, capability=None):
+    def readonly(topic, *, capability=None, _channel=wb_channel, _refresh=refresh):
         path = str(topic or "").strip()
         mid, tag = zigbee.split(path)
         if mid:
             return not zigbee.writable(mid, tag)
         # A WB control can share a name with an LED reading (e.g. di_1).
         # Classify by the registered owner before looking at control names.
-        channel = wb_channel(path)
+        channel = _channel(path)
         if capability is not None and (channel is not None or "wb_binding" in capability):
             return bool(wb_inventory.command_error(capability, channel))
         if channel is not None:
@@ -486,7 +487,7 @@ def led_readonly_source(*, follow_changes=False):
         device_id, _, control = path[len("/devices/"):].rpartition("/controls/")
         if not device_id or control.removesuffix("/on") not in LED_READONLY:
             return False
-        refresh()
+        _refresh()
         # A restricted consumer may briefly see the new YAML before its
         # sanitized index. Do not acknowledge a diagnostic write in that gap.
         if unavailable:
@@ -496,6 +497,12 @@ def led_readonly_source(*, follow_changes=False):
         match = re.fullmatch(r"led-COM[1-5]-([1-9][0-9]{0,2})", device_id)
         return bool(match and int(match[1]) <= 247)
 
+    def for_catalogue():
+        # Share the family decision only across this catalogue. Commands keep
+        # using the live guard, including retries after an unreadable roster.
+        return partial(readonly, _channel=wb_channel.for_catalogue(), _refresh=cache(refresh))
+
+    readonly.for_catalogue = for_catalogue
     readonly.wb_channel = wb_channel
     readonly.wb_command_error = wb_command_error
     readonly.refresh = refresh

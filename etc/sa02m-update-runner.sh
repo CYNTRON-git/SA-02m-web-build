@@ -708,10 +708,10 @@ def map_dst(rel: str):
     rel = rel.replace("\\", "/").lstrip("./")
     # Match the offline selector: updating the radio owner alone would
     # split it from its versioned vendor tree, socket and USB permissions.
-    if (rel.startswith(("opt/sa02m-radio/", "opt/sa02m-radio-")) or rel == "opt/sa02m-radio"
-            or rel == "etc/udev/rules.d/78-sa02m-radio.rules"
+    if (rel.startswith(("opt/sa02m-radio/", "opt/sa02m-radio-", "opt/sa02m-wifi5/")) or rel in ("opt/sa02m-radio", "opt/sa02m-wifi5")
+            or rel in ("etc/udev/rules.d/78-sa02m-radio.rules", "etc/udev/rules.d/79-sa02m-wifi5.rules")
             or (rel.startswith("etc/systemd/") and
-                any(part.startswith(("sa02m-radio.", "sa02m-radio@", "sa02m-radio-")) for part in rel.split("/")))):
+                any(part.startswith(("sa02m-radio.", "sa02m-radio@", "sa02m-radio-", "sa02m-wifi5.")) for part in rel.split("/")))):
         return None
     if rel in (
         "etc/systemd/system/sa02m-status-cache.service",

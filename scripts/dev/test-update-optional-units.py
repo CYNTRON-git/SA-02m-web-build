@@ -145,10 +145,14 @@ install() {
         self.assertFalse(set(UNIT_PATHS) & set(selected))
 
     def test_application_update_leaves_radio_installation_to_its_bundle(self):
-        panel = ('www/network_config/cgi-bin/zigbee.cgi', 'www/network_config/static/js/radios.js',
+        panel = ('www/network_config/cgi-bin/wifi5.cgi', 'www/network_config/static/js/wifi5.js',
+                 'www/network_config/static/css/wifi5.css','www/network_config/cgi-bin/zigbee.cgi', 'www/network_config/static/js/radios.js',
                  'www/network_config/static/js/zigbee.js', 'www/network_config/static/css/zigbee.css',
                  'opt/sa02m-alice/sa02m_alice/config/zigbee.py')
-        bundle = ('opt/sa02m-radio/service.py', 'opt/sa02m-radio/wheels-armhf.lock',
+        bundle = ('opt/sa02m-wifi5/service.py', 'opt/sa02m-wifi5/lease.py',
+                  'etc/systemd/system/sa02m-wifi5.path','etc/systemd/system/sa02m-wifi5.service',
+                  'etc/systemd/system/sa02m-wifi5.socket','etc/udev/rules.d/79-sa02m-wifi5.rules',
+                  'opt/sa02m-radio/service.py', 'opt/sa02m-radio/wheels-armhf.lock',
                   'etc/systemd/system/sa02m-radio.service', 'etc/systemd/system/sa02m-radio.socket',
                   'etc/systemd/system/sa02m-radio-manager.service', 'etc/systemd/system/sa02m-radio-manager.path',
                   'etc/udev/rules.d/78-sa02m-radio.rules')

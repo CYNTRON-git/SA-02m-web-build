@@ -89,36 +89,73 @@ class AdmissionTests(unittest.TestCase):
 
     def test_homekit_source_graph_refuses_extra_top_level_module_or_dropin(self):
         repo = HERE.parents[1]
-        folder = repo / "vendor-src/admission/homekit"
-        review = {"product_files_sha256":sha(folder/"product-files.json"), "package_files_sha256":sha(folder/"package-files.json"),
-                  "builder_inputs_sha256":sha(folder/"candidate.json"), "extra_source_files":{}}
+        # Mutation checks need a valid starting graph even when a newer tree
+        # awaits a separate release review. Never rewrite the registered release evidence.
         with tempfile.TemporaryDirectory() as place:
-            root=Path(place)
-            for relative in homekit_review.SOURCE_ROOTS:
-                shutil.copytree(repo/relative, root/relative)
-            injected=root/"opt/sa02m-homekit/sitecustomize.py"
-            injected.touch()
-            with self.assertRaisesRegex(ValueError,"module membership changed"):
-                homekit_review.verify_graph(Inventory(), root, folder, review, root/"wheelhouse")
-            injected.unlink()
-            override = root/"etc/systemd/system/sa02m-homekit.service.d"
-            override.mkdir(parents=True)
-            with self.assertRaisesRegex(ValueError,"service drop-in"):
-                homekit_review.verify_graph(Inventory(), root, folder, review, root/"wheelhouse")
-            override.rmdir()
-            for name in json.loads((folder / "product-files.json").read_bytes()):
-                if not (root / name).exists():
-                    (root / name).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(repo / name, root / name)
-            for name in ("opt/sa02m-rules/sa02m_rules/capability_binding.py",
-                         "opt/sa02m-alice/sa02m_alice/config/bridge_roster.py",
-                         "opt/sa02m-alice/sa02m_alice/config/__init__.py"):
+            root = Path(place)
+            folder = root / "fixture"
+            folder.mkdir()
+            wheelhouse = root / "wheelhouse"
+            wheelhouse.mkdir()
+            sources = ("opt/sa02m-rules/sa02m_rules/capability_binding.py",
+                       "opt/sa02m-alice/sa02m_alice/config/bridge_roster.py",
+                       "opt/sa02m-alice/sa02m_alice/config/__init__.py")
+            product = {}
+            for name in (*sources, homekit_review.ALICE_MARKER, *homekit_review.INSTALL_RECIPES):
                 path = root / name
-                original = path.read_bytes()
-                path.write_bytes(original + b"\n")
-                with self.assertRaisesRegex(ValueError, "HomeKit review input changed: HomeKit source " + name):
-                    homekit_review.verify_graph(Inventory(), root, folder, review, root/"wheelhouse")
-                path.write_bytes(original)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(repo / name, path)
+                if name in sources:
+                    product[name] = {"sha256": sha(path), "bytes": path.stat().st_size}
+            recipes = {name: sha(root / name) for name in homekit_review.INSTALL_RECIPES}
+            (folder / "product-files.json").write_text(json.dumps(product))
+            (folder / "package-files.json").write_text('{"wheels":{}}')
+            (folder / "candidate.json").write_text("{}")
+            review = {"product_files_sha256": sha(folder / "product-files.json"),
+                      "package_files_sha256": sha(folder / "package-files.json"),
+                      "builder_inputs_sha256": sha(folder / "candidate.json"),
+                      "extra_source_files": {},
+                      "installation_profiles": {"capture_1164445": recipes, "qualified_51d45e": recipes}}
+
+            def verify():
+                inv = Inventory()
+                inv.hk = {}
+                homekit_review.verify_graph(inv, root, folder, review, wheelhouse)
+
+            verify()
+            for manifest in ("product-files.json", "package-files.json", "candidate.json"):
+                with self.subTest(manifest=manifest):
+                    path = folder / manifest
+                    original = path.read_bytes()
+                    path.write_bytes(original + b"\n")
+                    with self.assertRaisesRegex(ValueError, "HomeKit review input changed: HomeKit " + manifest):
+                        verify()
+                    path.write_bytes(original)
+            for relative in homekit_review.SOURCE_ROOTS:
+                with self.subTest(module=relative):
+                    injected = root / relative / "sitecustomize.py"
+                    injected.parent.mkdir(parents=True, exist_ok=True)
+                    injected.touch()
+                    with self.assertRaisesRegex(ValueError, "module membership changed"):
+                        verify()
+                    injected.unlink()
+            for base in ("etc/systemd/system", "lib/systemd/system", "usr/lib/systemd/system"):
+                for suffix in ("sa02m-homekit.service.d", "sa02m-.service.d", "service.d"):
+                    with self.subTest(unit=base, dropin=suffix):
+                        override = root / base / suffix
+                        override.mkdir(parents=True)
+                        with self.assertRaisesRegex(ValueError, "service drop-in"):
+                            verify()
+                        override.rmdir()
+            for name in sources:
+                with self.subTest(source=name):
+                    path = root / name
+                    original = path.read_bytes()
+                    path.write_bytes(original + b"\n")
+                    with self.assertRaisesRegex(ValueError, "HomeKit review input changed: HomeKit source " + name):
+                        verify()
+                    path.write_bytes(original)
+            verify()
 
     def test_homekit_requires_one_complete_installer_profile(self):
         with tempfile.TemporaryDirectory() as place:

@@ -6,9 +6,12 @@ source_dir="$base/opt/sa02m-radio"
 # shellcheck disable=SC1091
 . "$base/scripts/lib.sh"
 sa02m_svc_capture sa02m-radio-manager.path sa02m-radio-manager.service
-new_manager=0
-if [ ! -e /etc/systemd/system/sa02m-radio-manager.path ] &&
-   [ ! -L /etc/systemd/system/sa02m-radio-manager.path ]; then new_manager=1; fi
+for unit in sa02m-radio.service sa02m-radio.socket sa02m-radio-manager.service sa02m-radio-manager.path; do
+    if [ -L "/etc/systemd/system/$unit" ]; then
+        echo "Refusing to replace a masked or linked radio unit: $unit" >&2
+        exit 1
+    fi
+done
 if [ -z "${SA02M_ROOTFS_BUILD:-}" ] && [ ! -f /etc/systemd/system/sa02m-radio-manager.path ] &&
    systemctl is-active --quiet sa02m-radio.service; then
     echo 'Stop the legacy radio service during maintenance before switching ownership' >&2
@@ -67,26 +70,36 @@ if [ -z "${SA02M_ROOTFS_BUILD:-}" ]; then
 fi
 # A path watch in PID 1 has no resident worker. The boot pass also catches
 # dongles which were already connected during installation or udev startup.
+check_radio_result() {
+    local unit=$1
+    case "${SA02M_SVC_LAST_RESULT:-}" in
+        timeout|broken|uncaptured|failed) echo "$unit: $SA02M_SVC_LAST_RESULT" >&2; exit 1 ;;
+    esac
+    # A helper can log a first-install failure and still return zero. Check
+    # each new unit before arming the next one, preserving operator stops.
+    if [ -n "${SA02M_ROOTFS_BUILD:-}" ]; then
+        systemctl --root="${SA02M_ROOTFS_ROOT:-/}" is-enabled --quiet "$unit"
+    elif [ "${SA02M_SVC_EN[$unit]}" = absent ]; then
+        sa02m_systemctl is-enabled --quiet "$unit"
+        if [ "$unit" = sa02m-radio-manager.path ]; then
+            sa02m_systemctl is-active --quiet "$unit"
+        fi
+    fi
+}
 if [ -n "${SA02M_ROOTFS_BUILD:-}" ]; then
-    systemctl --root=/ disable sa02m-radio.service
-    systemctl --root=/ enable sa02m-radio-manager.path sa02m-radio-manager.service
-else
-    if systemctl is-enabled --quiet sa02m-radio.service; then
-        systemctl disable sa02m-radio.service
-    fi
-    sa02m_svc_apply sa02m-radio-manager.service app enabled
-    sa02m_svc_apply sa02m-radio-manager.path app on
-    if [ "$new_manager" = 1 ]; then
-        systemctl is-enabled --quiet sa02m-radio-manager.path
-        systemctl is-enabled --quiet sa02m-radio-manager.service
-        systemctl is-active --quiet sa02m-radio-manager.path
-    fi
+    systemctl --root="${SA02M_ROOTFS_ROOT:-/}" disable sa02m-radio.service
+elif sa02m_systemctl is-enabled --quiet sa02m-radio.service; then
+    sa02m_systemctl disable sa02m-radio.service
 fi
-case "${SA02M_SVC_LAST_RESULT:-}" in
-    timeout|broken|uncaptured|failed) echo "Radio service: $SA02M_SVC_LAST_RESULT" >&2; exit 1 ;;
-esac
-if [ -z "${SA02M_ROOTFS_BUILD:-}" ] && systemctl is-active --quiet sa02m-radio-manager.path; then
-    systemctl start --no-block sa02m-radio-manager.service
+sa02m_svc_apply sa02m-radio-manager.service app enabled
+check_radio_result sa02m-radio-manager.service
+sa02m_svc_apply sa02m-radio-manager.path app on
+check_radio_result sa02m-radio-manager.path
+if [ -z "${SA02M_ROOTFS_BUILD:-}" ] &&
+   sa02m_systemctl is-active --quiet sa02m-radio-manager.path &&
+   sa02m_systemctl is-enabled --quiet sa02m-radio-manager.service; then
+    sa02m_svc_kick sa02m-radio-manager.service
+    test "$SA02M_SVC_LAST_RESULT" = started
 fi
 if ! modinfo cp210x >/dev/null 2>&1; then
     echo 'Missing cp210x: install matching RT modules before plugging in the MG24' >&2

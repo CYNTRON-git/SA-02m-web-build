@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch SA-02m USB wireless adapter events
+Wants=sa02m-wifi5.socket sa02m-wifi5.service
+
+[Path]
+PathChanged=/run/sa02m-wifi5-usb
+Unit=sa02m-wifi5.service
+
+[Install]
+WantedBy=multi-user.target

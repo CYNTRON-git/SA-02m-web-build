@@ -210,6 +210,73 @@ class Verified(unittest.IsolatedAsyncioTestCase):
         await self.set()
         self.assertEqual(len(self.server.writes), 1)
 
+    async def test_cold_poll_timeout_recovers_without_event_or_write(self):
+        import asyncio
+        import time
+        self.server.device["isListening"] = True
+        self.driver._snapshot(await self.server.connect(PROFILE, None, None))
+        node = self.driver.nodes[3]
+        call = self.server.call
+
+        async def timeout_once(cmd, **fields):
+            if cmd == "node.poll_value":
+                self.server.call = call
+                raise TimeoutError
+            return await call(cmd, **fields)
+
+        self.server.call = timeout_once
+        async with asyncio.timeout(4):
+            while 3 not in self.driver.retry_after:
+                await asyncio.sleep(.05)
+        self.assertFalse(node.row()["online"])
+        self.assertFalse(node.seen)
+        self.assertGreater(self.driver.retry_after[3], time.monotonic() + 55)
+        self.assertIsNone(self.driver._next_refresh())
+        self.driver.retry_after[3] = time.monotonic() - 1
+        self.assertIs(self.driver._next_refresh(), node)
+        async with asyncio.timeout(4):
+            while not node.row()["online"]:
+                await asyncio.sleep(.05)
+        self.assertNotIn(3, self.driver.retry_after)
+        self.assertEqual(self.server.writes, [])
+
+    async def test_scan_failure_defers_until_retry_and_sleep_cancels_it(self):
+        self.server.device["isListening"] = True
+        self.server.raw = None
+        await self.driver._scan()
+        node = self.driver.nodes[3]
+        self.assertEqual(self.driver.result, "failed")
+        self.assertFalse(node.row()["online"])
+        self.assertIn(3, self.driver.retry_after)
+        self.assertIsNone(self.driver._next_refresh())
+        self.driver.retry_after[3] = 0
+        self.assertIs(self.driver._next_refresh(), node)
+        self.driver.event(dict(source="node", event="sleep", nodeId=3))
+        self.assertIsNone(self.driver._next_refresh())
+        self.server.raw = 45
+        self.driver.event(dict(source="node", event="wake up", nodeId=3))
+        self.assertIs(self.driver._next_refresh(), node)
+        await self.read()
+        self.assertTrue(node.row()["online"])
+
+    async def test_readback_failure_only_schedules_reads_on_trusted_listening_nodes(self):
+        self.server.device["isListening"] = True
+        await self.read()
+        node = self.driver.nodes[3]
+        self.server.refuse_write = True
+        with self.assertRaises(Refusal):
+            await self.set()
+        self.assertIn(3, self.driver.retry_after)
+        self.assertFalse(node.row()["online"])
+        self.driver.retry_after[3] = 0
+        self.assertIs(self.driver._next_refresh(), node)
+        self.server.device["highestSecurityClass"] = 0
+        with self.assertRaises(Refusal):
+            await self.driver._read(node)
+        self.assertNotIn(3, self.driver.nodes)
+        self.assertNotIn(3, self.driver.retry_after)
+        self.assertEqual(len(self.server.writes), 1)
+
     async def test_idle_refresh_fairness_backoff_and_sleep(self):
         import copy
         import time
@@ -324,6 +391,8 @@ class Server:
                     nodes=[self.device])
 
     async def call(self, cmd, **fields):
+        if cmd == "start_listening":
+            return {"state": await self.connect(PROFILE, None, None)}
         if cmd == "controller.get_state":
             return {"state": self.controller}
         self.assert_node(fields)

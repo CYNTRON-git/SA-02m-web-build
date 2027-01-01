@@ -1,0 +1,35 @@
+[Unit]
+Description=SA-02m dedicated 5 GHz client
+After=sa02m-wifi5.socket network.target
+Requires=sa02m-wifi5.socket
+StartLimitIntervalSec=60
+StartLimitBurst=15
+
+[Service]
+Type=simple
+User=root
+StateDirectory=sa02m-wifi5
+StateDirectoryMode=0700
+RuntimeDirectory=sa02m-wifi5
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+ExecStart=/usr/bin/python3.12 -IB /opt/sa02m-wifi5/service.py
+KillMode=mixed
+TimeoutStopSec=80
+Restart=on-failure
+RestartSec=10
+LimitCORE=0
+MemoryHigh=46M
+MemoryMax=64M
+TasksMax=16
+Nice=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET AF_INET AF_INET6
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE

@@ -225,7 +225,7 @@ class DeviceRegistry:
         """
         saved = devices_doc if devices_doc is not None else load_devices()
         catalogue = scene_devices.attach_exposed_scenes(
-            ahu_status.prepare_catalogue_doc(models.protect_led_readings(saved, self._led_readonly)),
+            ahu_status.prepare_catalogue_doc(models.protect_led_readings(saved, self._led_readonly.for_catalogue())),
             self._profile,
         )
         self._scenario_sources = wb_inventory.scenario_sources(saved)

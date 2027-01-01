@@ -5,6 +5,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import secrets
 from pathlib import Path
 import socket
 import struct
@@ -44,8 +45,8 @@ def form(payload):
 
 
 AUTH_STUB = """
-web_session_check_cookie() { [[ "${HTTP_COOKIE:-}" == "session_token=fixture" ]]; }
-web_csrf_validate() { [[ "${HTTP_X_CSRF_TOKEN:-}" == "fixture" ]]; }
+web_session_check_cookie() { [[ "${HTTP_COOKIE:-}" == "session_token=${TEST_SESSION:?}" ]]; }
+web_csrf_validate() { [[ "${HTTP_X_CSRF_TOKEN:-}" == "${TEST_CSRF:?}" ]]; }
 web_csrf_error_body() { printf '%s\n' '{"ok":false,"error":"csrf","error_code":"E_CSRF"}'; }
 """
 
@@ -76,6 +77,8 @@ class CgiFixture:
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
+        self.session = secrets.token_hex(16)
+        self.csrf = secrets.token_hex(16)
         self.script = self.root / CGI.name
         self.socket_path = str(self.root / "control.sock")
         source = CGI.read_text()
@@ -94,8 +97,9 @@ class CgiFixture:
                    "TEST_PYTHON": sys.executable, "TEST_SOCKET_ADAPTER": SOCKET_ADAPTER,
                    "TEST_FD": str(remote.fileno()), "TEST_SOCKET": self.socket_path,
                    "REQUEST_METHOD": method, "QUERY_STRING": query, "CONTENT_LENGTH": str(len(body)),
-                   "CONTENT_TYPE": "application/x-www-form-urlencoded", "HTTP_X_CSRF_TOKEN": "fixture",
-                   "HTTP_COOKIE": "session_token=fixture", **overrides}
+                   "TEST_SESSION": self.session, "TEST_CSRF": self.csrf,
+                   "CONTENT_TYPE": "application/x-www-form-urlencoded", "HTTP_X_CSRF_TOKEN": self.csrf,
+                   "HTTP_COOKIE": f"session_token={self.session}", **overrides}
             local.sendall(reply)
             local.shutdown(socket.SHUT_WR)
             completed = subprocess.run(["/bin/bash", str(self.script)], cwd=self.root, env=env,
@@ -103,11 +107,17 @@ class CgiFixture:
                                        pass_fds=(remote.fileno(),))
             remote.close()
             local.settimeout(1)
-            with local.makefile("rb") as stream:
+            # Linux may report ECONNRESET after the peer rejects an oversized
+            # response. Keep the request received before that terminal error.
+            wire = b""
+            while len(wire) < 1025:
                 try:
-                    wire = stream.read(1025)
+                    chunk = local.recv(1025 - len(wire))
                 except ConnectionResetError:
-                    wire = b""
+                    break
+                if not chunk:
+                    break
+                wire += chunk
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(completed.stderr, b"")
         headers, separator, response = completed.stdout.replace(b"\r\n", b"\n").partition(b"\n\n")
@@ -151,7 +161,11 @@ class CgiTests(CgiFixture, unittest.TestCase):
     def test_auth_and_csrf(self):
         for method in ("GET", "POST"):
             self.assertEqual(self.call(method, HTTP_COOKIE=""), error("unauthorized"))
+            self.assertEqual(self.call(method, HTTP_COOKIE=f"session_token={self.csrf}"),
+                             error("unauthorized"))
         self.assertEqual(self.call("POST", body=form(SET).encode(), HTTP_X_CSRF_TOKEN=""),
+                         error("csrf"))
+        self.assertEqual(self.call("POST", body=form(SET).encode(), HTTP_X_CSRF_TOKEN=self.session),
                          error("csrf"))
         self.assertEqual(self.call(query=form(GET), HTTP_X_CSRF_TOKEN="", expected_wire=GET),
                          error("busy"))

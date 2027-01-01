@@ -1,0 +1,91 @@
+# Sourced by the guest-only init. The MAC, AP, WAN address and both LANs
+# are virtual. No rootfs or interface from the build host is shared.
+test "$$" = 1
+grep -aq 'sa_wifi_lab=1' /proc/cmdline
+ipcmd() { /usr/sbin/ip "$@"; }
+ns() { ipcmd netns exec "$@"; }
+new_client() {
+ ipcmd netns add "$1"
+ ipcmd link add "$1" type veth peer name "$1-peer"
+ ipcmd link set "$1-peer" netns "$1"
+ ipcmd addr add "192.168.$2.1/24" dev "$1"
+ ipcmd link set "$1" up
+ ns "$1" ip link set lo up
+ ns "$1" ip addr add "192.168.$2.2/24" dev "$1-peer"
+ ns "$1" ip link set "$1-peer" up
+ ns "$1" ip route add default via "192.168.$2.1"
+}
+denied() {
+ rc=0
+ "$@" || rc=$?
+ test "$rc" = 2
+}
+tab=$(cat /root/table)
+replace_policy() {
+ { echo "delete table inet $tab"; cat "$1"; } |nft -f -
+}
+allow() { replace_policy /root/gateway.nft; }
+close_uplink() { replace_policy /root/local.nft; }
+step=wan_fixture
+echo "STEP $step"
+nft --version
+ns five ip address add 192.0.2.44/32 dev lo
+ns five ip route add 192.168.57.0/24 via 10.91.2.2
+ns five ip route add 192.168.58.0/24 via 10.91.2.2
+if ipcmd link show eth1 >/dev/null 2>&1;then
+ ipcmd link set eth1 down
+ ipcmd link set eth1 name sim_unused
+fi
+new_client eth1 57
+new_client other0 58
+# Demonstrate the wired preference. Only the isolated fixture withdraws its
+# synthetic management gateway before switching to the Wi-Fi route.
+ipcmd route add default via 192.168.58.2 dev other0 metric 50
+ipcmd route get 203.0.113.4 |grep 'dev other0'
+echo ETHERNET_PREFERRED
+if ipcmd -4 rule add pref 15001 iif eth1 lookup 123 2>/tmp/policy-error;then
+ ipcmd -4 rule del pref 15001 iif eth1 lookup 123
+ echo RULE_ACCEPTED
+else
+ echo NO_IPV4_MULTIPLE_TABLES
+fi
+ipcmd route del default via 192.168.58.2 dev other0 metric 50
+ipcmd route get 192.0.2.44 |grep 'dev wlan0'
+echo GATEWAY_DEFAULT_ACTIVE
+ns five /netprobe serve 192.0.2.44 > /tmp/wan-server &
+ns eth1 /netprobe serve 192.168.57.2 > /tmp/lan-server &
+/netprobe serve 10.91.2.2 > /tmp/local-server &
+sleep 1
+for service in wan lan local;do grep -q LISTEN_OK "/tmp/$service-server";done
+nft -f /root/local.nft
+echo 1 > /proc/sys/net/ipv4/ip_forward
+step=local_only
+/netprobe client 192.0.2.44
+ipcmd neigh show dev wlan0 |grep '10.91.2.4 .*lladdr '
+echo ARP_OK
+ns five /netprobe udp-ap &
+udp_pid=$!
+sleep 1
+/netprobe udp-sta
+wait "$udp_pid"
+echo DHCP_PORTS_OK
+denied ns eth1 /netprobe client 192.0.2.44
+echo SELF_ONLY_PASS
+step=share
+allow
+ns eth1 /netprobe client 192.0.2.44
+test "$(grep -c '^TCP_FROM 10.91.2.2' /tmp/wan-server)" = 2
+echo SELECTED_LAN_NAT_PASS
+ns eth1 /netprobe burst 192.0.2.44
+test "$(grep -c '^TCP_FROM 10.91.2.2' /tmp/wan-server)" = 34
+denied ns other0 /netprobe client 192.0.2.44
+echo OTHER_LAN_DENIED
+denied ns five /netprobe client 192.168.57.2
+test "$(wc -l </tmp/lan-server)" = 1
+echo UNSOLICITED_DENIED
+denied ns five /netprobe client 10.91.2.2
+test "$(wc -l </tmp/local-server)" = 1
+echo UPLINK_TCP_INPUT_DENIED
+denied ns eth1 /netprobe client 10.91.2.4
+echo PRIVATE_WAN_DENIED
+nft list table inet "$tab"

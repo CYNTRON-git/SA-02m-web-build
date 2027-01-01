@@ -156,7 +156,8 @@ class TestApplicationFit(unittest.TestCase):
         # Even a previously signed input built by an older packer must not be
         # wrapped as an application release if it edits a radio installation.
         services = _sample_manifest()["services"]
-        for path in ("/opt/sa02m-radio/service.py", "/opt/sa02m-radio/vendor/zigpy/__init__.py",
+        for path in ("/opt/sa02m-wifi5/lease.py", "/etc/systemd/system/sa02m-wifi5.path",
+                     "/etc/udev/rules.d/79-sa02m-wifi5.rules", "/opt/sa02m-radio/service.py", "/opt/sa02m-radio/vendor/zigpy/__init__.py",
                      "/etc/systemd/system/sa02m-radio.service", "/etc/systemd/system/sa02m-radio-manager.path",
                      "/etc/systemd/system/sa02m-radio.socket.d/override.conf"):
             with self.subTest(path=path):

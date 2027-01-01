@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT.parent / "sa02m-devices"))
 sys.path.insert(0, str(ROOT.parent / "sa02m-rules"))
 from sa02m_alice.client.device_registry import DeviceRegistry
+from sa02m_alice.config import bridge_families, inventory, topics
 from sa02m_alice.common import constants as C
 from sa02m_alice.home.contract import APIError, command_hash, validate_command, validate_request
 from sa02m_alice.home.dispatcher import Dispatcher
@@ -174,7 +175,27 @@ class HomeTest(unittest.TestCase):
         self.api.note_mqtt(color['mqtt'], '#112233')
         self.assertEqual(self.ledger.get(body['command_id'])['status'], 'observed')
 
+    def test_unreadable_roster_blocks_led_control_even_with_live_evidence(self):
+        capability = {"type": "devices.capabilities.range", "mqtt": "/devices/unknown/controls/temperature",
+                      "parameters": {"instance": "temperature", "range": {"min": 0, "max": 100, "precision": 1}}}
+        doc = {"devices": [{"id": "sensor", "name": "Test", "type": "devices.types.light",
+                             "capabilities": [capability], "properties": []}]}
+        with patch.object(topics, "YAML_CANDIDATES", ()), patch.object(
+                bridge_families, "load_families", return_value=(None, True)):
+            self.registry.reload(doc)
+            self.api.note_mqtt(capability["mqtt"], "25")
+            item = self.api.request("GET", "/snapshot")[1]["devices"][0]["capabilities"][0]
+            self.assertEqual(item["value"], 25)
+            self.assertFalse(item["can_control"])
+            self.assertEqual(item["availability"]["reason"], "readonly")
+
     def test_snapshot_availability_scales_linearly_at_catalog_limit(self):
+        # "temperature" overlaps a read-only LED channel. An unreadable host
+        # roster must not silently select a different policy for these fixtures.
+        source = Path(self.tmp.name) / "bridge.yaml"
+        source.write_text("devices: []\n")
+        self.enterContext(patch.object(topics, "YAML_CANDIDATES", (str(source),)))
+        self.enterContext(patch.object(bridge_families, "INDEX", source.with_suffix(".index")))
         class Counted(dict):
             visits = 0
             def items(self):
@@ -189,7 +210,10 @@ class HomeTest(unittest.TestCase):
                     for instance in ('brightness','temperature','humidity','open')]
             devices.append({'id':f'light-{index}','name':f'Light {index}',
                             'type':'devices.types.light','capabilities':caps,'properties':[]})
-        self.registry.reload({'devices':devices})
+        with patch.object(inventory, "bridge_config_fingerprint",
+                          wraps=inventory.bridge_config_fingerprint) as scans:
+            self.registry.reload({'devices':devices})
+        self.assertLessEqual(scans.call_count, 3)
         self.api.observations.clear()
         for device in devices:
             for cap in device['capabilities']:

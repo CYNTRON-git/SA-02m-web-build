@@ -1,0 +1,2 @@
+# No serial probes. Only start the station on arrival when it owns a saved profile.
+ACTION=="add", SUBSYSTEM=="net", ENV{DEVTYPE}=="wlan", KERNEL=="wl*", SUBSYSTEMS=="usb", TEST=="/var/lib/sa02m-wifi5/profile.json", RUN+="/usr/bin/touch /run/sa02m-wifi5-usb"

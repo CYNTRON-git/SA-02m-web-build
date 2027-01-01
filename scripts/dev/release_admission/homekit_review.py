@@ -50,7 +50,10 @@ def verify_graph(inv, repo, folder, review, wheelhouse):
             require(not path.is_symlink() and path.suffix not in (".so", ".pyd", ".pth", ".pyc"), "unreviewed HomeKit import path")
             if path.suffix == ".py":
                 discovered.add(path.relative_to(repo).as_posix())
-    require(discovered == {p for p in product if p.endswith(".py")} | {ALICE_MARKER}, "HomeKit product module membership changed")
+    expected = {p for p in product if p.endswith(".py")} | {ALICE_MARKER}
+    require(discovered == expected,
+            "HomeKit product module membership changed: "
+            f"added={sorted(discovered - expected)!r}, missing={sorted(expected - discovered)!r}")
     verified_file(inv, "HomeKit source " + ALICE_MARKER, repo / ALICE_MARKER, ALICE_MARKER_SHA)
     for unit_root in ("etc/systemd/system", "usr/lib/systemd/system", "lib/systemd/system"):
         for suffix in ("sa02m-homekit.service.d", "sa02m-.service.d", "service.d"):

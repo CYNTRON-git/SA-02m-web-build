@@ -87,6 +87,19 @@ class WbBinding(unittest.TestCase):
         self.assertFalse(api.upsert_device(unmarked)["ok"])
         self.assertEqual(self.doc["devices"][0]["capabilities"][0], cap)
 
+    def test_catalogue_observation_is_reused_only_inside_one_build(self):
+        cap = self.save(self.card())
+        guard = inventory.led_readonly_source(follow_changes=True)
+        batch = guard.for_catalogue()
+        inventory.live_cache_rows.reset_mock()
+        for _ in range(32):
+            self.assertFalse(batch(cap["mqtt"], capability=cap))
+        self.assertEqual(inventory.live_cache_rows.call_count, 1)
+        # The adapter was replaced without a YAML revision change.
+        self.live["hall-west"]["controls"]["serial"] = "201"
+        self.assertTrue(guard(cap["mqtt"], capability=cap))
+        self.assertTrue(guard.for_catalogue()(cap["mqtt"], capability=cap))
+
     def test_replacement_with_same_profile_needs_an_explicit_selection(self):
         cap = self.save(self.card())
         old_doc = deepcopy(self.doc)
