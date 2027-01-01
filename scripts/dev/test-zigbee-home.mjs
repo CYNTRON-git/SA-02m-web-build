@@ -148,8 +148,17 @@ try {
   const protectedNode = {...dimmer, id:'zw_2222222222222222_1', name:'Secure',
     controls:[], secure:true, online:false};
   const mt = {...dimmer,name:'Свет Matter', id:'mt_00123456789abcde_1',node:'8',endpoint:2,model:'Matter light'};
+  const extraMatter = [
+    {name:'Датчик протечки Matter',device_type:0x43,values:{leak:1,battery:53},dtype:'devices.types.sensor.water_leak'},
+    {name:'Датчик дыма Matter',device_type:0x76,values:{smoke:1,battery:80},dtype:'devices.types.sensor.smoke'},
+    {name:'Счётчик Matter',device_type:0x510,values:{voltage:228,electrical_power:-151,energy:61.42},dtype:'devices.types.smart_meter.electricity'},
+    {name:'Свет в коридоре',device_type:0x100,values:{power:1},dtype:'devices.types.light'}
+  ].map((d,i)=>({...d,id:'mt_112233445566770'+i+'_1', node:'81',endpoint:i+1,online:true,
+    model:'Matter',last_seen:now,controls:Object.keys(d.values)}));
+  const outlet={...mt,device_type:0x10a,id:'mt_0123456789aaaaaa_1',name:'Meter outlet',
+    controls:['voltage','power','brightness'],values:{power:1,brightness:22,voltage:228}};
   const noActions = {...mt, id:'mt_3333333333333333_1',name:'No channels',controls:[],values:{}};
-  writeFileSync(snapshot, JSON.stringify({version:1, devices:[...lamps,dimmer,thermometer,mt]}));
+  writeFileSync(snapshot, JSON.stringify({version:1, devices:[...lamps,dimmer,thermometer,mt,...extraMatter,outlet]}));
   devices.splice(0,devices.length,...run('print(json.dumps(list(zigbee.entries(set()))))'));
   additional.multi = true;
   additional.radios = [
@@ -159,20 +168,30 @@ try {
   ];
   additional.protocols = {
     zwave:{devices:[dimmer,protectedNode],selected:additional.radios[0].id,state:'online'},
-    matter:{devices:[mt,noActions],selected:additional.radios[2].id,state:'online'},
+    matter:{devices:[mt,noActions,...extraMatter,outlet],selected:additional.radios[2].id,state:'online'},
     ble:{devices:[thermometer,unadmitted],selected:additional.radios[1].id,state:'online'}
   };
-  for (const [key,d,other] of [['zwave',dimmer,protectedNode],['ble',thermometer,unadmitted],['matter',mt,noActions]]) {
+  const outletRows=devices.filter(d=>d.id===outlet.id);
+  assert.equal(outletRows.length,1);
+  assert.deepEqual(outletRows[0].channels.other.map(c=>c.zigbee_kind),['voltage']);
+  for (const [key,d,other] of [['zwave',dimmer,protectedNode],['ble',thermometer,unadmitted],['matter',mt,noActions],
+                              ...extraMatter.map(d=>['matter',d,noActions])]) {
     const before = posts.length;
     await page.click('#nav-zigbee');
     await page.locator('#rf-switch [data-radio="'+key+'"]').click();
     const card = item => page.locator('#rf-cards [data-id="'+item.id+'"]');
     await card(other).waitFor();
     assert.equal(await card(other).locator('[data-action="home"]').count(), 0);
+    if(key==='matter') {
+      assert.equal(await card(outlet).locator('[data-action="off"],[data-action="on"],[data-action="brightness"]').count(),0);
+      if(!d.controls.includes('power'))
+        assert.equal(await card(d).locator('[data-action="off"],[data-action="on"],[data-action="brightness"]').count(),0);
+    }
     await card(d).locator('[data-action="home"]').click();
     await modal.waitFor();
     assert.equal(await page.inputValue('#sh-dev-name'), d.name);
     assert.equal(await row.count(), d.controls.length);
+    if(d.dtype)assert.equal(await page.inputValue('#sh-dev-type'),d.dtype);
     assert.equal(await page.locator('#sh-dev-export').isChecked(), false);
     assert.equal(await page.locator('#sh-dev-homekit').isChecked(), false);
     assert.equal(await page.locator('#sh-radio-notice').isVisible(), true);
@@ -182,14 +201,14 @@ try {
     for (const item of desktopNames)
       assert.ok(item.width >= 100, 'Radio title must not split into individual letters: ' + JSON.stringify(item));
     if (process.env.SA_ZIGBEE_SHOTS)
-      await page.screenshot({path:join(process.env.SA_ZIGBEE_SHOTS, 'home-'+key+'.png')});
+      await page.screenshot({path:join(process.env.SA_ZIGBEE_SHOTS, 'home-'+key+(d.dtype?'-'+d.endpoint:'')+'.png')});
     await page.click('#sh-dev-save');
     await page.locator('#sh-device-list .sh-dev-row').nth(before).waitFor();
     const saved = posts[before];
     const cap = saved.capabilities || [];
     assert.equal(saved.alice_visible,false);
     assert.ok(!saved.homekit_visible);
-    assert.equal(cap.length,key === 'zwave' || key === 'matter' ? 2 : 0);
+    assert.equal(cap.length,d.controls.filter(k=>['power','brightness'].includes(k)).length);
     const bindings = [...cap,...(saved.properties || [])].map(c => c.mqtt).sort();
     assert.deepEqual(bindings,d.controls.map(tag => '/devices/'+d.id+'/controls/'+tag).sort());
     await close();
@@ -221,7 +240,7 @@ try {
   assert.ok(await page.locator('#sh-pick-list .sh-pick-dev').count() > 0);
   assert.equal(await page.locator('#sh-dev-name').inputValue(), 'Черновик');
   await close();
-  assert.equal(posts.length,7);
+  assert.equal(posts.length,7+extraMatter.length);
   console.log('BLE, Z-Wave and Matter → Home: read-only sensor, dimmer, private by default, edit and refusal of secure/unadmitted nodes passed.');
   assert.deepEqual(errors,[]);
   console.log('Zigbee → Home: 4 validated drafts, all 14 channels, no implicit export, reopen and picker passed.');

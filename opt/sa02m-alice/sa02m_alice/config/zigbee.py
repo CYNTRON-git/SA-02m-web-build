@@ -37,6 +37,9 @@ CHANNELS = {
     "battery": ("battery_level", "battery_level", "%", "unit.percent"),
 }
 WRITABLE = frozenset(("power", "brightness"))
+# Matter On/Off Light, Dimmable Light, Color Temperature and Extended Color Light.
+# An outlet can report instantaneous power without granting actuator control.
+MATTER_LIGHTS = frozenset((0x0100, 0x0101, 0x010C, 0x010D))
 
 
 def device_id(mid):
@@ -100,6 +103,12 @@ def _read(path, identity):
             if row.get("saved", True) is not True:
                 continue
             row = dict(row, controls=[tag for tag in controls if tag not in WRITABLE])
+        if mid.startswith("mt_") and "device_type" in row:
+            kind = row["device_type"]
+            trusted = type(kind) is int and kind in MATTER_LIGHTS and "power" in controls
+            controls = [tag for tag in controls if tag not in WRITABLE or
+                        (trusted and (tag == "power" or kind != 0x0100))]
+            row = dict(row, controls=controls)
         if mid.startswith("zw_") and row.get("secure", False) is not False:
             continue
         result[mid] = row

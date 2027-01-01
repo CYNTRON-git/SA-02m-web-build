@@ -9,7 +9,8 @@
   <title>СА-02м — Панель управления</title>
   <link rel="icon" type="image/svg+xml" href="static/favicon_cyntron.svg?v=1.0.8.15&r=devhist1">
   <link rel="stylesheet" href="static/css/main.css?v=1.0.8.15&r=radio15">
-  <link rel="stylesheet" href="static/css/wifi5.css?v=1.0.8.15&r=wifi51">
+  <link rel="stylesheet" href="static/css/ethernet-bridge.css?v=1.0.8.15&r=net3">
+  <link rel="stylesheet" href="static/css/wifi5.css?v=1.0.8.15&r=net3">
   <link rel="stylesheet" href="static/css/zigbee.css?v=1.0.8.15&r=radio2">
   <link rel="stylesheet" href="static/css/wb-widgets.css?v=1.0.8.15&r=gears3">
   <script>try{var _lt=localStorage.getItem('sa02m-theme')==='light';if(_lt)document.documentElement.setAttribute('data-theme','light');var _m=document.getElementById('theme-color-meta');if(_m)_m.setAttribute('content',_lt?'#ececf3':'#161618');}catch(e){}</script>
@@ -387,8 +388,24 @@
       <div id="tab-network" class="tab-pane">
         <div class="page-header">
           <h2>Настройки сети</h2>
-          <p id="network-page-desc">Конфигурация Ethernet № 1</p>
         </div>
+
+        <section id="eth-bridge" class="widget" aria-labelledby="eb-title" hidden>
+          <header>
+            <h3 id="eb-title">Порты Ethernet</h3>
+            <span id="eb-state" role="status"></span>
+            <button type="button" class="btn" id="eb-refresh" aria-label="Обновить" title="Обновить">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 11a8 8 0 1 0-2.4 6.7M20 4v7h-7"/>
+              </svg>
+            </button>
+          </header>
+          <div id="eb-actions" aria-label="Связь портов" role="group">
+            <button type="button" class="btn" id="eb-separate" disabled>Отдельно</button>
+            <button type="button" class="btn" id="eb-apply" disabled>Прозрачный</button>
+          </div>
+          <p id="eb-error" role="alert" hidden></p>
+        </section>
 
         <div class="network-eth-grid network-eth-grid-single">
           <div class="widget network-eth-widget">
@@ -464,15 +481,19 @@
 
         <section id="wifi5" class="widget" aria-labelledby="w5-title">
           <details id="w5-hint">
-            <summary id="w5-summary">Wi‑Fi 5 ГГц · подключение адаптера</summary>
-            <p class="w5-note" id="w5-install">Установите совместимый USB-адаптер 5 ГГц. Настройки появятся после обнаружения устройства.</p>
+            <summary id="w5-summary">Wi‑Fi 5 ГГц</summary>
+            <p class="w5-note" id="w5-install">Адаптер отключён</p>
             <button type="button" class="btn" id="w5-retry">Проверить адаптер</button>
           </details>
           <div id="w5-main" hidden>
             <header class="w5-line">
               <h3 id="w5-title">Wi‑Fi 5 ГГц</h3>
               <span id="w5-state" role="status"></span>
-              <button type="button" class="btn" id="w5-refresh">Обновить</button>
+              <button type="button" class="btn" id="w5-refresh" aria-label="Обновить" title="Обновить">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 11a8 8 0 1 0-2.4 6.7M20 4v7h-7"/>
+              </svg>
+            </button>
             </header>
             <div id="w5-status" role="status" aria-live="polite" hidden></div>
             <div id="w5-current" hidden>
@@ -503,8 +524,7 @@
             </div>
             <p id="w5-device-note" class="w5-note"></p>
             <div id="w5-networks" aria-label="Найденные сети 5 ГГц"></div>
-            <p class="w5-note">Точка доступа и Ethernet должны быть в разных подсетях. Контроллер получает адрес Wi‑Fi по DHCP.</p>
-            <p class="w5-warning" id="w5-https" hidden>Для ввода пароля откройте панель по HTTPS. По HTTP пароль не передаётся.</p>
+            <p class="w5-note" id="w5-https" role="status" hidden>Требуется HTTPS</p>
             <form id="w5-form" autocomplete="off" novalidate>
               <fieldset id="w5-mode">
                 <legend>Назначение Wi‑Fi</legend>
@@ -514,8 +534,6 @@
                   <label><input type="radio" name="w5-mode" value="gateway"><span>СА как шлюз</span></label>
                 </div>
               </fieldset>
-              <p class="w5-note" id="w5-use"></p>
-              <p id="w5-wan-hint" class="w5-warning" hidden>Только IPv4. Нужна отдельная сеть Ethernet без другого шлюза на СА. При существующем основном маршруте Ethernet или пересечении подсетей подключение отклоняется. Текущий DNS СА сохраняется. Укажите доступные публичные DNS.</p>
               <div class="w5-grid">
                 <label>Имя сети (SSID)
                   <input id="w5-ssid" class="w5-field" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" maxlength="32" required>
@@ -527,8 +545,7 @@
                   </select>
                 </label>
                 <label class="w5-wide">Пароль Wi‑Fi
-                  <input id="w5-pass" class="w5-field" type="password" autocomplete="new-password" spellcheck="false" minlength="8" maxlength="63" aria-describedby="w5-pass-help" disabled required>
-                  <span id="w5-pass-help" class="w5-note">8–63 печатных символа ASCII</span>
+                  <input id="w5-pass" class="w5-field" type="password" autocomplete="new-password" spellcheck="false" minlength="8" maxlength="63" disabled required>
                 </label>
               </div>
               <div id="w5-master" class="w5-grid">
@@ -548,7 +565,8 @@
                 </label>
               </div>
               <div id="w5-gateway" hidden>
-                <div class="w5-grid">
+                <div id="w5-lans" class="w5-grid" role="group" aria-label="Выдача Интернета по портам" hidden></div>
+                <div id="w5-single" class="w5-grid">
                   <label>Выделенный порт Ethernet
                     <select id="w5-lan" class="w5-field" required></select>
                   </label>
@@ -557,16 +575,14 @@
                   </label>
                 </div>
                 <p class="w5-note" id="w5-lan-help" role="status"></p>
-                <p class="w5-note">На клиентах укажите адрес СА как шлюз и задайте DNS вручную. Адреса назначьте вручную или через действующий DHCP. СА не запускает DHCP-сервер.</p>
               </div>
               <label id="w5-lock-row" class="w5-actions" hidden>
                 <input id="w5-lock" type="checkbox">
                 <span>Закрепить за точкой доступа</span>
                 <span class="w5-note" id="w5-mac" translate="no"></span>
               </label>
-              <p class="w5-note" id="w5-hint-tcp"></p>
               <div class="w5-actions">
-                <button type="submit" class="btn btn-primary" id="w5-connect" disabled>Проверить и подключить</button>
+                <button type="submit" class="btn btn-primary" id="w5-connect" disabled>Подключить</button>
                 <button type="button" class="btn" id="w5-reset">Сбросить правки</button>
               </div>
               <div id="w5-feedback" role="status" aria-live="polite"></div>
@@ -1442,6 +1458,18 @@
             <p id="rf-info" class="zb-note"></p>
             <p id="rf-tip" role="status"></p>
             <div id="rf-controls" class="zb-row zb-left"></div>
+            <div id="rf-matter" hidden>
+              <dl id="rf-matter-metrics" class="zb-values" hidden></dl>
+              <details id="rf-matter-guide" class="zb-manage">
+                <summary>Как добавить устройство Matter</summary>
+                <ol class="zb-note">
+                  <li>Введите прибор в сеть на доверенном Matter Server. Проверьте, что его узел и конечная точка разрешены в профиле СА.</li>
+                  <li>Запустите Matter в панели и нажмите «Проверить сеть». Для уже назначенных приборов поиск не требуется.</li>
+                  <li>Нажмите «Опросить» на карточке. Проверьте показания, затем выберите «В Умный дом», комнату и сохраните карточку.</li>
+                </ol>
+                <p class="zb-note">Для Matter over Thread требуется доступный пограничный маршрутизатор и связь IPv6. Сопряжение и ввод кода выполняются вне панели СА.</p>
+              </details>
+            </div>
             <progress max="120" value="0" id="rf-progress" aria-label="Оставшееся время поиска" hidden></progress>
           </section>
           <section id="rf-results" class="widget" hidden>
@@ -2149,13 +2177,14 @@
   </div>
 </div>
 
-<script src="static/js/i18n.js?v=1.0.8.15&r=wifi51"></script>
+<script src="static/js/i18n.js?v=1.0.8.15&r=net3"></script>
 <script src="static/js/app.js?v=1.0.8.15&r=multi1"></script>
 <script src="static/js/app/status.js?v=1.0.8.15&r=mplcdeploy1"></script>
 <script src="static/js/app/hw.js?v=1.0.8.15&r=usbclock2"></script>
 <script src="static/js/app/rs485.js?v=1.0.8.15&r=presence83"></script>
 <script src="static/js/app/forms.js?v=1.0.8.15&r=tzkeep1"></script>
-<script src="static/js/wifi5.js?v=1.0.8.15&r=wifi51"></script>
+<script src="static/js/ethernet-bridge.js?v=1.0.8.15&r=net3"></script>
+<script src="static/js/wifi5.js?v=1.0.8.15&r=net3"></script>
 <script src="static/js/app/services.js?v=1.0.8.15&r=services83"></script>
 <script src="static/js/app/misc.js?v=1.0.8.15&r=console83"></script>
 <script src="static/js/app/init.js?v=1.0.8.15&r=cloud53a"></script>
@@ -2171,8 +2200,8 @@
 <script type="module" src="static/js/devices.js?v=1.0.8.15&r=gears3"></script>
 <script src="static/js/cloud.js?v=1.0.8.15&r=audit39a"></script>
 <script src="static/js/app/alice.js?v=1.0.8.15&r=alicepoll2"></script>
-<script src="static/js/app/smarthome.js?v=1.0.8.15&r=radio2"></script>
-<script src="static/js/radios.js?v=1.0.8.15&r=radio2"></script>
+<script src="static/js/app/smarthome.js?v=1.0.8.15&r=net3"></script>
+<script src="static/js/radios.js?v=1.0.8.15&r=net3"></script>
 <script src="static/js/zigbee.js?v=1.0.8.15&r=multi1"></script>
 <script src="static/js/app/homekit.js?v=1.0.8.15&r=syssub1"></script>
 <script src="static/js/app/homeconnect.js?v=1.0.8.15&r=syssub1"></script>

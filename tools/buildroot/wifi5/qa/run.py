@@ -21,8 +21,8 @@ RUNTIME_IMAGE = "sha256:24e9690dde33d5c6284f949af8cf24050d623bae949fad84d1add1d6
 
 
 def runtime(folder, kind):
-    pins = "debs.sha256" if kind == "deb" else "nft.sha256"
-    name = "runtime.tar" if kind == "deb" else "nft.tar"
+    pins = "debs.sha256" if kind == "deb" else kind+".sha256"
+    name = "runtime.tar" if kind == "deb" else kind+".tar"
     path = folder/name
     if not path.exists():
         with tempfile.NamedTemporaryFile(dir=folder) as tmp:
@@ -42,7 +42,7 @@ def stage(stream, simulation, archives, security):
     # Generated test credentials exist only in this disposable initramfs.
     # No current WLAN is read. No dynamic USB passthrough or host networking.
     with tarfile.open(fileobj=stream,mode="w") as t:
-        for f in [*archives,QA/"modes",QA/"netprobe.c",simulation,QA/"init"]:
+        for f in [*archives,QA/"modes",QA/"dual",QA/"bridge",QA/"netprobe.c",simulation,QA/"init"]:
             t.add(f,arcname=f.name)
         def write(name,text):
             data=text.encode() if isinstance(text,str) else text
@@ -60,6 +60,13 @@ def stage(stream, simulation, archives, security):
         write("client.nft",linux.fence(device,"10.91.2.4",8883))
         write("local.nft",linux.internet_fence(device))
         write("gateway.nft",linux.internet_fence(device,lan="eth1",cidr="192.168.57.0/24"))
+        first=dict(iface="eth0",cidr="192.168.56.0/24")
+        second=dict(iface="eth1",cidr="192.168.57.0/24")
+        write("eth0.nft",linux.internet_fence(device,selected=[first]))
+        write("eth1.nft",linux.internet_fence(device,selected=[second]))
+        write("both.nft",linux.internet_fence(device,selected=[first,second]))
+        bridge=dict(iface="br-sa",cidr="192.168.57.0/24")
+        write("bridge.nft",linux.internet_fence(device,selected=[bridge]))
         write("table",linux.table(device)+"\n")
         for slot,band,channel in [(1,"a",36),(2,"g",1)]:
             mode="WPA-PSK" if security=="wpa2" else "SAE"
@@ -96,10 +103,20 @@ def check_log(lines,key,security):
                   "UNSOLICITED_DENIED", "CLOSED_AFTER_LOSS", "EXPLICIT_REENABLE_OK",
                   "ETHERNET_DEFAULT_INTACT","FLUSH_PASSIVE_OK","PASSIVE_SCAN_5180_OK"):
         require(lines.count(value)==1, value)
+    for name in ("BRIDGE_L2_OK local", "BRIDGE_L2_OK gateway", "BRIDGE_NAT_PASS",
+                 "BRIDGE_L2_OK restored", "BRIDGE_ALL_OK"):
+        require(lines.count(name)==1, "missing bridge check: " + name)
     require(lines.count("NO_24_FALLBACK")==2, "fallback")
     require(lines.count("freq=5180")==2 and lines.count("pairwise_cipher=CCMP")==2, "frequency or cipher")
     require(lines.count("key_mgmt="+("SAE" if security=="sae" else "WPA2-PSK"))==2, "mode mismatch")
     require(lines.count("TCP_OK")==4, "missing TCP result")
+    require(lines.count("DUAL_MATRIX_OK")==1 and lines.count("LISTENER_CONFIRMED")==2,
+            "two isolated Ethernet client fixtures")
+    for a,b in ((0,0),(1,0),(0,1),(1,1)):
+        require(lines.count(f"DUAL_TCP_OK eth0={a} eth1={b} between=blocked")==1,
+                f"expected isolated LAN state {a}/{b}")
+    for name in ("eth0","eth1"):
+        require(lines.count("DUAL_STREAM_SURVIVED "+name)==1, "lost stream on "+name)
     require(sum(s.startswith("TCP_BURST_OK count=32 bytes=262144 guest_ms=")
                 for s in lines)==1,"missing TCP stress")
     require(sum("3 packets transmitted, 3 packets received, 0% packet loss" in line
@@ -114,6 +131,22 @@ def check_log(lines,key,security):
             "real iw BSS syntax or mixed-band cache")
 
 
+def stage_switch(stream, archives):
+    app=QA.parents[3]/"opt/sa02m-wifi5"
+    with tarfile.open(fileobj=stream,mode="w") as t:
+        for f in [*archives, QA/"switch.py", QA/"switch-init",
+                  *(app/file for file in ("linux.py","model.py","etherlink.py","service.py"))]:
+            t.add(f,arcname=f.name)
+
+
+def check_switch(lines,key):
+    for marker in ("KERNEL "+RELEASES[key], "SINGLE_APPLY_OK", "PROCESS_RESTART_OK",
+                   "SEPARATE_OK", "ROLLBACK_OK", "SWITCH_GUEST_OK"):
+        require(lines.count(marker)==1, "missing guest marker: "+marker)
+    require(not any("GUEST_FAILED" in line or "Kernel panic" in line or "Traceback" in line
+                    for line in lines), "guest failed")
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("key",choices=tuple(RELEASES))
@@ -123,6 +156,8 @@ def main():
     parser.add_argument("cache",type=Path)
     parser.add_argument("result",type=Path)
     parser.add_argument("--security",choices=("wpa2","sae"),default="wpa2")
+    parser.add_argument("--switch", action="store_true",
+                        help="Test the production 2ETH bridge controller in a separate ARM guest")
     args=parser.parse_args()
     verify_kernel(args.kernel,args.key)
     check_profile(args.modules,args.key,HERE)
@@ -131,15 +166,21 @@ def main():
     require(not args.result.exists() and not args.result.is_symlink(), "new log required")
     args.cache.mkdir(parents=True,exist_ok=True)
     deps=[runtime(args.cache,item) for item in ("deb","nft")]
+    if args.switch:
+        deps.append(runtime(args.cache,"dhcp"))
     with tempfile.TemporaryDirectory(dir=args.result.parent) as tmp:
         dtb=Path(tmp)/"guest.dtb"
         init=Path(tmp)/"guest.cpio.gz"
         prepare_dtb(args.dtb,dtb)
         with tempfile.TemporaryFile(dir=tmp) as src,init.open('wb') as out:
-            stage(src,sim,deps,args.security)
+            if args.switch:
+                stage_switch(src,deps)
+            else:
+                stage(src,sim,deps,args.security)
             src.seek(0)
             subprocess.run(["docker","run","--rm","-i","--network","none","--platform","linux/amd64",
-                            "--memory=290m","--tmpfs","/trial:size=160m,exec","--cpus=1.4",
+                            "--memory=510m" if args.switch else "--memory=290m","--tmpfs",
+                            "/trial:size=342m,exec" if args.switch else "/trial:size=160m,exec","--cpus=1.4",
                             "-v",VOLUME+":/work:ro","-v",str(QA)+":/inputs:ro",IMAGE,
                             "bash","/inputs/build.sh"],stdin=src,stdout=out,check=True)
         with args.result.open('xb') as log:
@@ -151,7 +192,12 @@ def main():
                             "mem=512M maxcpus=1 cma=8M "
                             "initcall_blacklist=sunxi_sid_driver_init,sun8i_ce_driver_init sa_wifi_lab=1"],
                            timeout=180,stdout=log,stderr=subprocess.STDOUT,check=True)
-    check_log(args.result.read_text(errors="replace").splitlines(), args.key, args.security)
+    lines=args.result.read_text(errors="replace").splitlines()
+    if args.switch:
+        check_switch(lines,args.key)
+        print("PASS",args.key,"2ETH apply, STP, restart, separate, rollback")
+        return
+    check_log(lines,args.key,args.security)
     print("PASS",args.key,args.security,"5180 MHz, TCP/ICMP, NAT policy, reconnect")
 
 

@@ -13,10 +13,11 @@ import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import linux
-from model import RUN, Refusal, check, decode, load, request, save, scan
+from model import selected_lans, RUN, Refusal, check, decode, load, request, save, scan
 
 ERRORS={'invalid','denied','unavailable','busy','timeout','driver','firmware','dependencies',
-        'identity','conflict','authentication','dhcp','unreachable','rollback','unsupported'}
+        'identity','conflict','authentication','dhcp','unreachable','rollback','unsupported',
+        'link','gateway','route','ipv6'}
 DEPS=(linux.IP,linux.CLI,linux.IW,linux.NFT,linux.DHCP,linux.WPA,linux.HOOK)
 
 
@@ -34,6 +35,7 @@ def devices():
 class Controller:
     def __init__(self,driver=linux.Station,inspect=devices,clock=time.monotonic,store=save,
                  fetch=load,settle=time.sleep):
+        self.bridge=None
         self.driver,self.inspect,self.now,self.store=driver,inspect,clock,store
         self.settle=settle
         self.fetch=fetch
@@ -78,6 +80,10 @@ class Controller:
         return hits[0]
 
     def submit(self,data):
+        if 'bridge' in data:
+            with self.lock:
+                check(self.bridge is not None,'unsupported')
+                return self.bridge.submit(data,self.busy)
         action,arg=request(data)
         with self.lock:
             if action=='status':
@@ -90,6 +96,17 @@ class Controller:
                     self.info['state']='ready' if rows else 'absent'
                 return dict(ok=True,profile=pub,adapters=rows,busy=self.busy,lans=linux.lans(),**self.info)
             check(not self.busy and not self.cleanup,'busy')
+            check(not self.bridge or self.bridge.state in ('bridge','separate') or
+                  (self.bridge.state=='error' and action in ('pause','forget')),'busy')
+            if action=='sharing':
+                check(self.link and self.saved and self.saved.get('mode') in ('local','gateway')
+                      and self.info['state']=='online','unavailable')
+                self.chosen=self.selected(self.saved['adapter'])
+            if self.bridge:
+                proposed=arg if action=='sharing' else (
+                    selected_lans(arg) if action=='connect' else [])
+                check(all(entry in [dict(iface=k['iface'],cidr=k['cidr']) for k in linux.lans()]
+                          for entry in proposed),'conflict')
             check(not self.hold or action in ('forget','pause'),'denied')
             if action=='scan':
                 check(not self.link and self.now()-self.last_scan>=10,'busy')
@@ -133,10 +150,20 @@ class Controller:
             self.link.share(True)
             self.guard(p,device)
             active['shared']=True
+            active['shared_lans']=[r['iface'] for r in getattr(self.link,'shared_lans',selected_lans(p))]
         self.bad=0
         self.check_at=self.now()+15
         self.ready=self.now()
         self.update(active=active,state='online')
+
+    def mark_ports(self):
+        if not self.bridge:
+            return
+        marker=self.bridge.folder/'shared'
+        if self.saved and self.saved.get('mode')=='gateway':
+            marker.touch()
+        else:
+            marker.unlink(missing_ok=True)
 
     def persist(self,value):
         try:
@@ -158,9 +185,44 @@ class Controller:
             raise
         with self.lock:
             self.saved=value
+            self.mark_ports()
+
+    def validate_lan_roles(self,p):
+        if self.bridge and p.get('mode')=='gateway':
+            from etherlink import dual
+            allowed={'br-sa'} if self.bridge.state=='bridge' else (
+                {'eth0','eth1'} if dual() else {'eth0'})
+            check(all(row['iface'] in allowed for row in selected_lans(p)),'conflict')
+
+    def sharing(self,rows):
+        old=self.saved
+        check(self.link and self.bound==self.chosen==self.selected(old['adapter']),'identity')
+        candidate={k:v for k,v in old.items() if k not in ('lan','lan_cidr','lans')}
+        candidate['mode']='gateway' if rows else 'local'
+        if rows:
+            candidate['lans']=rows
+        self.validate_lan_roles(candidate)
+        try:
+            self.link.reconfigure(candidate)
+            self.guard(candidate,self.bound)
+            self.persist(candidate)
+        except Exception:
+            try:
+                self.link.reconfigure(old)
+                self.guard(old,self.bound)
+            except Exception:
+                self.drop()
+                raise Refusal('rollback') from None
+            raise
+        self.check_at=self.now()
+        self.update(active=dict(self.info['active'],shared=bool(rows),
+                                shared_lans=[r['iface'] for r in rows]))
 
     def work(self,action,arg):
         self.update(error='')
+        if action=='sharing':
+            self.sharing(arg)
+            return
         if action=='scan':
             self.update(state='scanning',networks=[],scan_adapter=arg)
             check(self.scan_device==self.selected(arg),'identity')
@@ -189,6 +251,7 @@ class Controller:
             self.update(networks=[],scan_adapter='',state='paused' if self.saved else 'ready')
             return
         candidate=arg if action=='connect' else dict(self.saved,enabled=True)
+        self.validate_lan_roles(candidate)
         old=self.saved
         previous=self.bound
         if self.chosen is not None:
@@ -221,6 +284,10 @@ class Controller:
         now=self.now()
         with self.lock:
             args,self.op=self.op,None
+            if self.bridge and not args:
+                self.bridge.tick()
+                if self.bridge.state not in ('separate','bridge'):
+                    return
             if not args:
                 if self.cleanup:
                     args=('cleanup',None)
@@ -248,10 +315,12 @@ class Controller:
                     self.update(state='paused' if self.saved else 'ready')
                 return
             if args[0]=='check':
+                self.validate_lan_roles(self.saved)
                 active=self.link.health()
                 if self.saved.get('mode')=='gateway':
                     self.link.share(True)
                     active['shared']=True
+                    active['shared_lans']=[r['iface'] for r in getattr(self.link,'shared_lans',selected_lans(self.saved))]
                 self.update(active=active,state='online',error='')
                 self.check_at=now+15
                 self.bad=0
@@ -278,14 +347,17 @@ class Controller:
                     self.cleanup=True
                 self.retry=now+self.delay
                 self.delay=min(120,self.delay*2)
-            self.update(state='error',error=failure,active=None)
+            if args[0]=='sharing' and self.link and self.info['active']:
+                self.update(error=failure)
+            else:
+                self.update(state='error',error=failure,active=None)
         finally:
             with self.lock:
                 self.chosen=None
                 self.busy=False
 
     def keep_alive(self):
-        return bool(self.busy or self.cleanup or self.link or
+        return bool((self.bridge and self.bridge.state!='separate') or self.busy or self.cleanup or self.link or
                     (self.scan_device and self.now()-self.last_scan<=60 and self.scan_device in self.inspect())
                     or (self.saved and self.saved['enabled'] and
                     any(d['id']==self.saved['adapter'] and not d['issue'] for d in self.inspect())))
@@ -309,7 +381,10 @@ def main():
     check(os.geteuid()==0 and os.environ.get('LISTEN_PID')==str(os.getpid())
           and os.environ.get('LISTEN_FDS')=='1','denied')
     os.umask(0o077)
+    from etherlink import Bridge
     controller=Controller()
+    controller.bridge=Bridge()
+    controller.mark_ports()
     if not controller.hold:
         controller.guard(controller.saved)
     linux.clear_owned()
@@ -328,6 +403,9 @@ def main():
             stop.set()
             try:
                 controller.drop()
+                # During cold boot the saved intent may be waiting for ifupdown.
+                if controller.bridge.state in ('applying','restoring') and not controller.bridge.recover_at:
+                    controller.bridge.restore()
             except Exception:
                 crashed.set()
 

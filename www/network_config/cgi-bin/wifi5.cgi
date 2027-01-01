@@ -34,7 +34,7 @@ def call():
         with os.fdopen(3,'rb') as f:body=f.read(int(size))
         if len(body)!=int(size):raise ValueError
         data=json.loads(body.decode(),object_pairs_hook=unique)
-        if type(data) is not dict or data.get('action') not in ('scan','connect','pause','resume','forget'):raise ValueError
+        if type(data) is not dict or data.get('action') not in ('scan','connect','sharing','pause','resume','forget'):raise ValueError
         if not secure and (data['action']=='connect' or 'passphrase' in data):
             return {'ok':False,'error':'https_required'}
     with socket.socket(socket.AF_UNIX) as sock:

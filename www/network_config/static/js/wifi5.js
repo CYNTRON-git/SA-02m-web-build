@@ -34,7 +34,7 @@
       && !(a === 203 && b === 0 && c === 113);
   };
   function validLan(row) {
-    if (!row || !['eth0','eth1'].includes(row.iface) || typeof row.ip !== 'string' ||
+    if (!row || !['eth0','eth1','br-sa'].includes(row.iface) || typeof row.ip !== 'string' ||
         typeof row.cidr !== 'string' || !ipv4(row.ip)) return false;
     const [base,prefix,...extra] = row.cidr.split('/');
     if (extra.length || !ipv4(base) || !/^[1-3][0-9]$|^[89]$/.test(prefix) || Number(prefix) > 30) return false;
@@ -46,9 +46,35 @@
   }
   const lans = () => {
     const candidates = Array.isArray(data?.lans) ? data.lans : [];
-    return candidates.filter(row => validLan(row) && candidates.filter(item => item?.iface===row.iface).length===1);
+    const bridge=window.sa02mEthernetBridge?.();
+    if (bridge==='blocked') return [];
+    const unified=bridge==='bridge'||candidates.some(x=>x?.iface==='br-sa');
+    return candidates.filter(row => validLan(row) && (row.iface==='br-sa')===unified &&
+        candidates.filter(item => item?.iface===row.iface).length===1)
+      .sort((a,b)=>a.iface.localeCompare(b.iface));
   };
-  const selectedLan = () => lans().find(item => item.iface === field('lan').value && item.cidr === field('cidr').value);
+  const requested = new Map();
+  function selection(){
+    return lans().filter(row=>sameNetwork(requested.get(row.iface),row));
+  }
+  function sameNetwork(a,b){
+    return !!a && a.iface===b.iface && a.cidr===b.cidr && (!a.ip||a.ip===b.ip);
+  }
+  function overlaps(rows){
+    if(rows.length<2)return false;
+    const bounds=rows.map(item=>{
+      const [base,prefix]=item.cidr.split('/');
+      const start=base.split('.').reduce((n,octet)=>256*n+Number(octet),0);
+      return [start,start+2**(32-Number(prefix))];
+    });
+    return bounds[0][0]<bounds[1][1] && bounds[1][0]<bounds[0][1];
+  }
+  const gatewayOK=()=>selection().length>0 && !overlaps(selection());
+  function configured(profile){
+    if(profile?.mode!=='gateway')return [];
+    if(Array.isArray(profile.lans))return profile.lans;
+    return [{iface:profile.lan,cidr:profile.lan_cidr}];
+  }
   const modeTitle = value => value === 'gateway' ? uiT('СА как шлюз') :
     value === 'local' ? uiT('Интернет только для СА') : uiT('Связь с мастером');
   const metric = (value, unit) => Number.isFinite(value) ? value + ' ' + unit : '—';
@@ -60,15 +86,15 @@
   };
   const errors = {
     invalid:'Проверьте параметры сети и мастера.', denied:'Действие запрещено.',
-    unavailable:'Служба Wi‑Fi недоступна. Обновите состояние.',
-    busy:'Дождитесь завершения операции.', timeout:'Ответ не получен. Проверьте состояние перед повтором.',
+    unavailable:'Служба Wi‑Fi недоступна',
+    busy:'Дождитесь завершения операции.', timeout:'Нет ответа',
     driver:'Драйвер адаптера не загружен.', firmware:'Для адаптера требуется прошивка.',
     ambiguous:'Не удалось однозначно определить адаптер.', dependencies:'Проверьте установку компонентов Wi‑Fi.',
-    identity:'Адаптер изменился. Выберите его заново.', conflict:'Проверьте разделение подсетей Wi‑Fi и Ethernet.',
-    authentication:'Сеть отклонила подключение. Проверьте пароль и тип защиты.',
-    dhcp:'Не получен адрес по DHCP.', unreachable:'Порт мастера недоступен. Проверьте адрес, подсеть и порт TCP.',
-    rollback:'Не удалось применить профиль. Проверьте состояние прежнего подключения.',
-    https_required:'Для ввода пароля откройте панель по HTTPS. По HTTP пароль не передаётся.',
+    identity:'Адаптер изменился', conflict:'Конфликт подсетей',
+    authentication:'Ошибка авторизации Wi‑Fi',
+    dhcp:'Не получен адрес по DHCP.', unreachable:'Порт TCP мастера недоступен',
+    rollback:'Ошибка применения профиля',
+    https_required:'Требуется HTTPS',
     unsupported:'Этот режим работы не поддерживается.'
   };
   const own = (map,key) => Object.prototype.hasOwnProperty.call(map,key);
@@ -93,48 +119,64 @@
     field('lock').checked = !!pin && checked;
   }
   function showLan() {
-    const options=lans();
-    const found=options.find(item => item.iface===field('lan').value);
-    field('cidr').value=found?.cidr || '';
-    text('lan-help', found ? uiT('Шлюз для клиентов')+' · '+found.ip :
-      options.length ? uiT('Выберите выделенный порт для сети клиентов.') :
-      uiT('Нет подходящего порта. Настройте отдельную частную подсеть Ethernet.'));
+    const rows=selection();
+    field('cidr').value=rows[0]?.cidr || '';
+    const message=overlaps(rows) ? uiT('Подсети пересекаются') :
+      rows.length ? uiT('Шлюз для клиентов')+' · '+rows.map(r=>r.iface+' — '+r.ip).join(' / ') :
+      lans().length ? '' :
+      uiT('Нет доступных портов');
+    text('lan-help',message);
+  }
+  function createLans(options) {
+    const group=field('lans');
+    group.replaceChildren();
+    for (const row of options){
+      const label=document.createElement('label');
+      label.className='w5-lan';
+      const check=document.createElement('input');
+      check.type='checkbox';check.value=row.iface;check.checked=requested.has(row.iface);
+      const description=document.createElement('span');
+      description.setAttribute('translate','no');
+      const title=document.createElement('strong');
+      title.textContent=row.iface+' · '+row.ip;
+      const network=document.createElement('span');
+      network.className='w5-note';network.textContent=row.cidr;
+      description.append(title,network);
+      label.append(check,description);
+      group.append(label);
+      check.addEventListener('change',()=>{
+        if(check.checked)requested.set(row.iface,row);else requested.delete(row.iface);
+        dirty=true;showLan();controls();feedback();
+      });
+    }
   }
   function renderModes(saved) {
     const current=mode();
     show('master',current==='master');
     show('internet',current!=='master');
-    show('wan-hint',current!=='master');
     show('gateway',current==='gateway');
-    text('use',current==='gateway' ?
-      uiT('Интернет для СА и одной сети Ethernet. В этой сети не должно быть другого маршрутизатора. Входящие подключения со стороны Wi‑Fi закрыты.') :
-      current==='local' ? uiT('Интернет через Wi‑Fi использует только СА. Доступ для клиентов Ethernet не предоставляется.') :
-      uiT('Только связь с мастером по Wi‑Fi. Основной маршрут через Ethernet сохраняется.'));
-    text('hint-tcp',current==='master' ?
-      uiT('Перед сохранением проверяется доступность порта TCP мастера в подсети Wi‑Fi. При неудаче контроллер вернёт прежние настройки.') :
-      uiT('Укажите доступный публичный IPv4 и открытый порт TCP для проверки выхода в Интернет. При неудаче контроллер вернёт прежние настройки.'));
-    text('connect',current==='gateway'?uiT('Проверить и включить шлюз'):uiT('Проверить и подключить'));
     const options=lans(),select=field('lan');
     const version=JSON.stringify([options,document.documentElement.lang]);
     if (version!==select.listVersion || saved!==undefined) {
-      const same=select.networks?.find(row => row.iface===select.value);
+      const keep=saved===undefined ? Array.from(requested.values()) : configured(saved);
+      requested.clear();
+      for(const row of options) {
+        if(keep.some(previous=>sameNetwork(previous,row)))requested.set(row.iface,row);
+      }
+      const many=options.length>1;
+      show('lans',many);show('single',!many);
       select.listVersion=version;
-      select.networks=options;
       select.replaceChildren();
       const placeholder=document.createElement('option');
       placeholder.value='';placeholder.textContent=uiT('Выберите порт');
       select.append(placeholder);
       for (const row of options) {
         const option=document.createElement('option');
-        option.value=row.iface;
-        option.textContent=row.iface+' · '+row.ip;
+        option.value=row.iface;option.textContent=row.iface+' · '+row.ip;
         select.append(option);
       }
-      // A changed port, address or CIDR requires a fresh selection and consent.
-      const keep=saved===undefined ? same : saved;
-      const match=options.find(row => keep && keep.iface===row.iface && keep.cidr===row.cidr &&
-         (!keep.ip||keep.ip===row.ip));
-      select.value=match?.iface || '';
+      select.value=many?'':selection()[0]?.iface||'';
+      createLans(many?options:[]);
       showLan();
     }
   }
@@ -149,11 +191,28 @@
     field('probe-port').value = String(profile?.probe_port || 443);
     const kind = profile?.mode || 'master';
     for(const option of field('mode').querySelectorAll('input'))option.checked=option.value===kind;
-    renderModes(kind==='gateway'?{iface:profile.lan,cidr:profile.lan_cidr}:null);
+    renderModes(kind==='gateway'?profile:null);
     setPin(same ? profile.bssid : '', true);
     dirty = false;
     emptySecret();
     feedback();
+  }
+  function liveChange(){
+    const saved=data?.profile, link=data?.active;
+    return data?.state==='online' && !!saved?.enabled && !!link && link.adapter===chosen &&
+      saved.adapter===chosen && ['local','gateway'].includes(saved.mode) &&
+      ['local','gateway'].includes(mode()) && link.ssid===saved.ssid &&
+      field('ssid').value===saved.ssid && field('security').value===saved.security &&
+      (field('lock').checked?pin:'')===(saved.bssid||'') && !field('pass').value &&
+      field('probe-ip').value.trim()===saved.probe_ip && Number(field('probe-port').value)===saved.probe_port;
+  }
+  function sharingCTA(){
+    const hot=liveChange() && secure();
+    field('pass').required=!hot;
+    text('connect',hot ? mode()==='gateway'?uiT('Применить выбор портов'):uiT('Отключить раздачу') :
+      mode()==='gateway'?uiT('Включить шлюз'):uiT('Подключить'));
+    field('connect').disabled=field('pass').disabled || (mode()==='gateway' && !gatewayOK()) ||
+      (hot && mode()==='local' && data.profile.mode==='local');
   }
   function controls() {
     const adapter = selected();
@@ -168,8 +227,9 @@
     field('forget').disabled = block || (!saved && !lockedProfile());
     show('https', !secure());
     for (const key of ['mode','ssid','security','ip','port','probe-ip','probe-port','lan','lock','reset']) field(key).disabled = block || !current;
+    for(const input of field('lans').querySelectorAll('input'))input.disabled=block||!current;
     field('pass').disabled = block || !current || !secure();
-    field('connect').disabled = field('pass').disabled || (mode()==='gateway' && !selectedLan());
+    sharingCTA();
     if (!current || !secure()) emptySecret();
     for (const button of field('networks').querySelectorAll('button')) {
       button.disabled = block || !current || button.dataset.supported !== 'yes';
@@ -203,6 +263,7 @@
         field('security').value = n.security;
         emptySecret();setPin(n.bssid,false);dirty = true;feedback();
         for (const b of container.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b === option));
+        sharingCTA();
         if (secure()) field('pass').focus();
       });
       container.append(option);
@@ -223,7 +284,10 @@
     if(Number.isSafeInteger(link.route_metric) && link.route_metric>0) {
       details.push(uiT('Метрика маршрута')+' '+link.route_metric);
     }
-    if(link.shared===true)details.push(uiT('Шлюз активен'));
+    const open=Array.isArray(link.shared_lans) ? link.shared_lans.filter(x=>['eth0','eth1','br-sa'].includes(x)) : null;
+    if(open?.length)details.push(uiT('Шлюз активен')+' · '+open.join(' + '));
+    else if(link.shared===true && !open)details.push(uiT('Шлюз активен'));
+    else if(open && data.profile?.mode==='gateway')details.push(uiT('Нет активных портов раздачи'));
     else if(link.shared===false && Number.isSafeInteger(link.route_metric)){
       details.push(uiT('Только для СА'));
     }
@@ -243,7 +307,7 @@
     show('main',available);show('hint',!available);
     if (!available) {
       emptySecret();
-      text('install',data.error ? reason(data.error) : uiT('Установите совместимый USB-адаптер 5 ГГц. Настройки появятся после обнаружения устройства.'));
+      text('install',data.error ? reason(data.error) : uiT('Адаптер отключён'));
       return;
     }
     const selector=field('adapter');
@@ -260,29 +324,28 @@
       }
     }
     selector.value=chosen;
-    const identity=JSON.stringify([chosen,profile?.adapter,profile?.ssid,profile?.bssid,profile?.security,profile?.target_ip,profile?.target_port,profile?.mode,profile?.probe_ip,profile?.probe_port,profile?.lan,profile?.lan_cidr]);
+    const identity=JSON.stringify([chosen,profile?.adapter,profile?.ssid,profile?.bssid,profile?.security,profile?.target_ip,profile?.target_port,profile?.mode,profile?.probe_ip,profile?.probe_port,profile?.lan,profile?.lan_cidr,profile?.lans]);
     if (!dirty && identity!==lastProfile) populate();
     lastProfile=identity;
     renderModes();
     field('state').dataset.state=data.state;text('state',uiT(states[data.state]));
     text('device-note',selected()?.issue ? reason(selected().issue) : !selected() ? (chosen ?
-         reason('identity') : uiT('Выберите адаптер')) : data.active ?
-         uiT('Приостановите Wi‑Fi, чтобы найти другие сети.') : '');
+         reason('identity') : uiT('Выберите адаптер')) : '');
     const connectionMode=data.profile?.mode||mode();
     const internet=connectionMode!=='master';
     if(internet&&data.state==='checking')text('state',uiT('Проверка Интернета'));
-    text('status',data.error==='unreachable'&&internet ? uiT('Контрольный порт TCP недоступен. Проверьте настройки выхода в Интернет.') :
+    text('status',data.error==='unreachable'&&internet ? uiT('Порт TCP недоступен') :
       data.error?reason(data.error):'');show('status',!!data.error);
     show('profile',!!profile || lockedProfile());
     if(lockedProfile()){
-      text('profile-name',uiT('Профиль недоступен. Проверьте права или удалите профиль для повторной настройки.'));
+      text('profile-name',uiT('Профиль недоступен'));
       text('profile-meta','');show('pause',false);show('resume',false);
     }else if(profile){
       text('profile-name',profile.ssid);
       const destination=profile.mode && profile.mode!=='master' ?
         profile.probe_ip+':'+profile.probe_port : profile.target_ip+':'+profile.target_port;
       text('profile-meta',[modeTitle(profile.mode),auth(profile.security),profile.bssid,destination,
-        profile.lan,profile.lan_cidr].filter(Boolean).join(' · '));
+        ...configured(profile).map(entry=>entry.iface+' '+entry.cidr)].filter(Boolean).join(' · '));
       show('pause',profile.enabled);show('resume',!profile.enabled);
     }
     activeLink(data.active);networks();controls();
@@ -338,12 +401,12 @@
     if(disabled()||!running||!visible())return;
     polling?.abort();polling=null;clearTimeout(timer);
     const gen=++epoch,ctrl=new AbortController();
-    pending=ctrl;controls();feedback(uiT('Запрос отправлен. Проверяем состояние.'));
+    pending=ctrl;controls();feedback(uiT('Проверка соединения'));
     try{
       await request(body,ctrl);
       if(gen!==epoch||!visible())return;
       if(body.action==='scan')scanResult=true;
-      if(body.action==='connect'||body.action==='forget'){dirty=false;lastProfile='';}
+      if(['connect','forget','sharing'].includes(body.action)){dirty=false;lastProfile='';}
     }catch(e){
       if(gen===epoch && visible())feedback(reason(e.message),true);
     } finally {
@@ -359,11 +422,11 @@
     if(!selected()||selected().issue)return ['adapter',reason('identity')];
     if(!ssidOk(ssid))return ['ssid',uiT('Имя сети должно занимать от 1 до 32 байт UTF-8.')];
     if(!supported(security))return ['security',reason('unsupported')];
-    if(!passOk(field('pass').value))return ['pass',uiT('Введите от 8 до 63 печатных символов ASCII.')];
+    if(!liveChange()&&!passOk(field('pass').value))return ['pass',uiT('Введите от 8 до 63 печатных символов ASCII.')];
     if(mode()==='master'&&!ipv4(ip))return [ipKey,uiT('Введите частный IPv4 мастера в подсети Wi‑Fi.')];
     if(mode()!=='master'&&!publicIP(ip))return [ipKey,uiT('Введите публичный IPv4 для проверки Интернета.')];
     if(!validPort(port))return [portKey,uiT('Допустимый порт TCP от 1 до 65535.')];
-    if(mode()==='gateway'&&!selectedLan())return ['lan',uiT('Выберите выделенный порт для сети клиентов.')];
+    if(mode()==='gateway'&&!gatewayOK())return ['lan',uiT('Выберите выделенный порт для сети клиентов.')];
     return null;
   }
 
@@ -373,6 +436,17 @@
     const invalid=validate();
     if(invalid){feedback(invalid[1],true);field(invalid[0]).focus();return;}
     const kind=mode();
+    if(liveChange()){
+      const body={action:'sharing',mode:kind};
+      if(kind==='gateway'){
+        const rows=selection();
+        if(!gatewayOK())return;
+        body.lans=rows.map(({iface,cidr})=>({iface,cidr}));
+        body.confirm_gateway=true;
+      }else if(data.profile.mode!=='gateway')return;
+      post(body);
+      return;
+    }
     const body={action:'connect',adapter:chosen,ssid:field('ssid').value,mode:kind,
       security:field('security').value,bssid:field('lock').checked?pin:''};
     if(kind==='master'){
@@ -381,10 +455,14 @@
       body.probe_ip=field('probe-ip').value.trim();body.probe_port=Number(field('probe-port').value);
     }
     if(kind==='gateway'){
-      const downstream=selectedLan();
-      if(!downstream||!window.confirm(uiT('Включить общий доступ в Интернет для этой сети Ethernet?')+
-        '\n'+downstream.iface+' · '+downstream.cidr+'\n'+uiT('Шлюз для клиентов')+' · '+downstream.ip))return;
-      body.lan=downstream.iface;body.lan_cidr=downstream.cidr;body.confirm_gateway=true;
+      const downstream=selection();
+      if(!gatewayOK())return;
+      if(downstream.length===1){
+        body.lan=downstream[0].iface;body.lan_cidr=downstream[0].cidr;
+      }else{
+        body.lans=downstream.map(({iface,cidr})=>({iface,cidr}));
+      }
+      body.confirm_gateway=true;
     }
     body.passphrase=field('pass').value;
     emptySecret();post(body);
@@ -395,9 +473,16 @@
       setPin('',false);emptySecret();
       for(const b of field('networks').querySelectorAll('button'))b.setAttribute('aria-pressed','false');
     }
+    sharingCTA();
   });
   field('mode').addEventListener('change',()=>{dirty=true;renderModes();controls();feedback();});
-  field('lan').addEventListener('change',()=>{dirty=true;showLan();controls();feedback();});
+  field('lan').addEventListener('change',()=>{
+    requested.clear();
+    const row=lans().find(item=>item.iface===field('lan').value);
+    if(row)requested.set(row.iface,row);
+    dirty=true;showLan();controls();feedback();
+  });
+  window.addEventListener('sa02m-ethernet-mode',()=>{if(data){renderModes();controls();}});
   field('adapter').addEventListener('change',()=>{
     chosen=field('adapter').value;scanResult=false;populate();render();
   });
@@ -406,8 +491,6 @@
   });
   for (const op of ['pause','resume','forget'])field(op).addEventListener('click',()=>{
     if(disabled() || (!data.profile && !(op==='forget'&&lockedProfile())))return;
-    if(op==='resume'&&data.profile?.mode==='gateway'&&
-        !window.confirm(uiT('Возобновить общий доступ в Интернет для сохранённой сети Ethernet?')))return;
     if(op==='forget'&&!window.confirm(uiT('Удалить сохранённый профиль Wi‑Fi?')))return;
     emptySecret();post({action:op});
   });

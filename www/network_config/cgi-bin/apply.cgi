@@ -320,6 +320,15 @@ IP=$(get_f "ip"); NETMASK=$(get_f "netmask"); GATEWAY=$(get_f "gateway"); DNS=$(
 IP_ETH1=$(get_f "ip_eth1"); NETMASK_ETH1=$(get_f "netmask_eth1")
 GATEWAY_ETH1=$(get_f "gateway_eth1"); DNS_ETH1=$(get_f "dns_eth1")
 ETH0_ENABLE=$(get_f "eth0_enable"); ETH1_ENABLE=$(get_f "eth1_enable"); SKIP_NETWORK=$(get_f "skip_network")
+# Serialize against the root broker. The read-only lock survives a delayed
+# ifup child. Clock-only changes never touch the Ethernet configuration.
+if [ "$SKIP_NETWORK" != 1 ] && [ -e /run/sa02m-etherlink/change.lock ]; then
+    if ! { exec 8</run/sa02m-etherlink/change.lock; } || ! flock -n -x 8 ||
+       [ -e /run/sa02m-etherlink/active ]; then
+        printf 'Content-Type: application/json\r\n\r\n{"ok":false,"error":"bridge_active"}\n'
+        exit 0
+    fi
+fi
 TIMEZONE=$(get_f "timezone")
 DATETIME=$(get_f "datetime")
 DATETIME=$(printf '%s' "${DATETIME:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')

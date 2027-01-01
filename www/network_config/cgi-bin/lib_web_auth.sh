@@ -28,6 +28,21 @@ web_session__ensure_dir() {
     return 0
 }
 
+# Lock the session directory inode, shared by login/renewal and exclusive
+# during credential changes. It survives replacement of the credentials.
+# Keep fd 9 only for the calling CGI (or a short renewal subshell).
+web_session_lock() {
+    [ -d "$SA02M_SESSION_DIR" ] && [ ! -L "$SA02M_SESSION_DIR" ] || return 1
+    exec 9< "$SA02M_SESSION_DIR" || return 1
+    if command -v flock >/dev/null 2>&1; then
+        flock "$1" -w 8 9
+    else
+        python3 -I -c 'import fcntl, signal, sys
+signal.alarm(8)
+fcntl.flock(9, fcntl.LOCK_SH if sys.argv[1] == "-s" else fcntl.LOCK_EX)' "$1"
+    fi
+}
+
 # sha256 of the token. The session file is named by this hash — never the raw
 # token — so listing the store never reveals a live token, and it MUST match the
 # flasher daemon (opt/sa02m-flasher/sa02m_flasher/auth.py) and the login layer.
@@ -111,11 +126,13 @@ web_csrf_token_for_session() {
 }
 
 # CSRF token for the current Cookie session (create if missing). Prints token.
-web_csrf_get_or_create() {
-    local tok
+web_csrf_get_or_create() (
+    local tok hash
     tok=$(web_session__cookie_token) || return 1
+    hash=$(web_session__hash "$tok") || return 1
+    web_session_lock -s && [ -f "$SA02M_SESSION_DIR/$hash" ] || return 1
     web_csrf_token_for_session "$tok"
-}
+)
 
 # Validate X-SA02M-CSRF against the session's .csrf file. Fail closed.
 # On a deny the reason is left in WEB_CSRF_FAIL_REASON (1.0.6.53) — metadata,
@@ -201,10 +218,15 @@ web_session_check_cookie() {
     if [ "$(( SA02M_SESSION_TTL - (exp - now) ))" -gt 3600 ]; then
         user="${line#* }"
         [ "$user" = "$line" ] && user="${SA02M_WEB_USER:-admin}"
-        local tmp="$f.$$.$RANDOM"
-        if ( umask 027; printf '%s %s\n' "$(( now + SA02M_SESSION_TTL ))" "$user" > "$tmp" ) 2>/dev/null; then
-            mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null
-        fi
+        (
+            web_session_lock -s || exit 1
+            # A password change or logout could have run since our first read.
+            [ -f "$f" ] || exit 1
+            tmp="$f.$$.$RANDOM"
+            if ( umask 027; printf '%s %s\n' "$(( now + SA02M_SESSION_TTL ))" "$user" > "$tmp" ) 2>/dev/null; then
+                mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+            fi
+        ) || return 1
     fi
     return 0
 }
@@ -214,7 +236,9 @@ web_session_destroy_cookie() {
     local tok hash
     tok=$(web_session__cookie_token) || return 0
     hash=$(web_session__hash "$tok") || return 0
+    web_session_lock -x || return 1
     rm -f "$SA02M_SESSION_DIR/$hash" "$(web_csrf__path_for_hash "$hash")" 2>/dev/null
+    exec 9<&-
     return 0
 }
 

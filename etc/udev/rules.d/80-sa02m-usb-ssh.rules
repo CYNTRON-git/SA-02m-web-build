@@ -1,0 +1,2 @@
+# The service opens only the local gadget. Never claim a peripheral or a UART.
+SUBSYSTEM=="tty", KERNEL=="ttyGS0", GROUP:="root", MODE:="0600", TAG+="systemd"

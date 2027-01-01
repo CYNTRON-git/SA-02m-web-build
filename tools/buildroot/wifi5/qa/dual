@@ -1,0 +1,68 @@
+# Sourced by the disconnected guest. Each local Ethernet port is a virtual
+# pair whose far end belongs to a different namespace and has a real listener.
+test "$$" = 1
+grep -aq 'sa_wifi_lab=1' /proc/cmdline
+step=two_ports
+echo "STEP $step"
+# Confirm connectivity of both LAN listeners before testing negative paths.
+ns eth0 /netprobe listener-check 192.168.56.2
+ns eth1 /netprobe listener-check 192.168.57.2
+ns five /netprobe echo-server 192.0.2.44 >/tmp/echo-server &
+for _ in $(seq 1 10); do
+ grep -q ECHO_READY /tmp/echo-server && break
+ sleep 1
+done
+grep -q ECHO_READY /tmp/echo-server
+expect_port() {
+ if [ "$2" = 1 ];then
+  ns "$1" /netprobe client 192.0.2.44 >/dev/null
+ else
+  denied ns "$1" /netprobe client 192.0.2.44
+ fi
+}
+verify_pair() {
+ step="dual_$1$2"
+ echo "STEP $step"
+ expect_port eth0 "$1" & probe0=$!
+ expect_port eth1 "$2" & probe1=$!
+ denied ns eth0 /netprobe client 192.168.57.2 & cross0=$!
+ denied ns eth1 /netprobe client 192.168.56.2 & cross1=$!
+ wait "$probe0"
+ wait "$probe1"
+ wait "$cross0"
+ wait "$cross1"
+ # Network namespaces and routes must still exist after every refusal.
+ ns eth0 ip route get 192.168.57.2 |grep -q 'via 192.168.56.1'
+ ns eth1 ip route get 192.168.56.2 |grep -q 'via 192.168.57.1'
+ test "$(wc -l </tmp/lan-server)" = 2
+ test "$(wc -l </tmp/lan0-server)" = 2
+ echo "DUAL_TCP_OK eth0=$1 eth1=$2 between=blocked"
+}
+carry() {
+ step="preserve_$1"
+ ns "$1" /netprobe "keep-$1" 192.0.2.44 &
+ stream=$!
+ for _ in $(seq 1 15); do
+  test -e "/tmp/$1-open" && break
+  sleep 1
+ done
+ test -e "/tmp/$1-open"
+ # No reconnect permitted. The echo request after rule replacement uses
+ # the very same socket descriptor and TCP source port as the first one.
+ replace_policy "/root/$1.nft"
+ touch "/tmp/$1-continue"
+ wait "$stream"
+ echo "DUAL_STREAM_SURVIVED $1"
+}
+replace_policy /root/local.nft
+verify_pair 0 0
+replace_policy /root/both.nft
+verify_pair 1 1
+carry eth0
+verify_pair 1 0
+replace_policy /root/both.nft
+carry eth1
+verify_pair 0 1
+# Old single-LAN syntax remains valid for an existing saved profile.
+allow
+echo DUAL_MATRIX_OK

@@ -140,7 +140,8 @@ class Slot:
             rows = self.status()["devices"]
             self.previous = [
                 {key: row.get(key) for key in ("id", "name", "online", "model", "last_seen",
-                                              "controls", "values", "observed")}
+                                              "controls", "values", "observed", "device_type")
+                 if key != "device_type" or (self.protocol == "matter" and key in row)}
                 for row in rows if row.get("controls") and ID.fullmatch(row["id"])
                 and (self.protocol != "ble" or row.get("saved") is True)
                 and not row.get("secure")

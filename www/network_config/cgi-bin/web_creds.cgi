@@ -44,6 +44,10 @@ case "$NEWP" in
   *"'"*|*'$'*|*'`'*|*';'*|*'|'*|*'&'*|*'<'*|*'>'*|*'('*|*')'*) json_err "bad_password_char" ;;
 esac
 
+# Do not wait for a request body while holding the writer lock. Recheck
+# CSRF after acquiring it in case another change has revoked this session.
+web_session_lock -x || json_err "save_failed"
+web_csrf_validate || json_err "unauthorized"
 AUTH=/etc/sa02m_web.env
 if [ ! -f "$AUTH" ]; then
   json_err "no_auth_file"

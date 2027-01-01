@@ -10,7 +10,7 @@ sed -i 's|http://ports.ubuntu.com|https://ports.ubuntu.com|g;s/^Components:.*/Co
 apt-get -o Acquire::Languages=none -o Acquire::Retries=1 -qq update
 cd /result
 mkdir files
-case "$1" in deb|nft) ;; *) exit 2 ;; esac
+case "$1" in deb|nft|dhcp) ;; *) exit 2 ;; esac
 pins="$1.sha256"
 cp "/inputs/${2:?}" "$pins"
 packages=()

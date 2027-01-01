@@ -73,7 +73,7 @@ def public_ip(value):
 
 
 def lan_network(lan,cidr):
-    check(lan in ('eth0','eth1') and type(cidr) is str)
+    check(lan in ('eth0','eth1','br-sa') and type(cidr) is str)
     try:
         network=ipaddress.IPv4Network(cidr)
     except ValueError:
@@ -81,6 +81,22 @@ def lan_network(lan,cidr):
     check(str(network)==cidr and 8<=network.prefixlen<=30 and
           any(network.subnet_of(n) for n in PRIVATE))
     return network
+
+
+def selected_lans(p):
+    if p.get('mode')!='gateway':
+        return []
+    rows=p['lans'] if 'lans' in p else [dict(iface=p.get('lan'),cidr=p.get('lan_cidr'))]
+    check(type(rows) is list and 1<=len(rows)<=2)
+    seen={}
+    for item in rows:
+        check(type(item) is dict and item.keys()=={'iface','cidr'})
+        iface=item['iface']
+        network=lan_network(iface,item['cidr'])
+        check(iface not in seen and not any(network.overlaps(previous) for previous in seen.values()))
+        check(iface!='br-sa' or len(rows)==1)
+        seen[iface]=network
+    return [dict(iface=k,cidr=str(seen[k])) for k in sorted(seen)]
 
 
 def valid_ssid(value):
@@ -98,7 +114,7 @@ def profile(data):
     if mode!='master':
         expected=(expected-{'target_ip','target_port'}) | {'probe_ip','probe_port'}
     if mode=='gateway':
-        expected=expected | {'lan','lan_cidr'}
+        expected=expected | ({'lans'} if 'lans' in data else {'lan','lan_cidr'})
     check(set(data)==expected)
     check(type(data['enabled']) is bool and type(data['adapter']) is str and UID.fullmatch(data['adapter']))
     check(valid_ssid(data['ssid']))
@@ -114,7 +130,7 @@ def profile(data):
         public_ip(data['probe_ip'])
         port=data['probe_port']
         if mode=='gateway':
-            lan_network(data['lan'],data['lan_cidr'])
+            selected_lans(data)
     check(type(port) is int and 1<=port<=65535)
     return dict(data)
 
@@ -122,6 +138,14 @@ def profile(data):
 def request(data):
     check(type(data) is dict)
     action = data.get('action')
+    if action == 'sharing':
+        mode=data.get('mode')
+        if mode=='local':
+            check(set(data)=={'action','mode'})
+            return action, []
+        check(mode=='gateway' and set(data)=={'action','mode','lans','confirm_gateway'})
+        check(data['confirm_gateway'] is True,'denied')
+        return action, selected_lans(data)
     if action == 'connect':
         obj=dict(data)
         del obj['action']

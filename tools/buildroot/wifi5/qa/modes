@@ -30,12 +30,18 @@ step=wan_fixture
 echo "STEP $step"
 nft --version
 ns five ip address add 192.0.2.44/32 dev lo
+ns five ip route add 192.168.56.0/24 via 10.91.2.2
 ns five ip route add 192.168.57.0/24 via 10.91.2.2
 ns five ip route add 192.168.58.0/24 via 10.91.2.2
 if ipcmd link show eth1 >/dev/null 2>&1;then
  ipcmd link set eth1 down
  ipcmd link set eth1 name sim_unused
 fi
+if ipcmd link show eth0 >/dev/null 2>&1;then
+ ipcmd link set eth0 down
+ ipcmd link set eth0 name sim_unused0
+fi
+new_client eth0 56
 new_client eth1 57
 new_client other0 58
 # Demonstrate the wired preference. Only the isolated fixture withdraws its
@@ -53,10 +59,11 @@ ipcmd route del default via 192.168.58.2 dev other0 metric 50
 ipcmd route get 192.0.2.44 |grep 'dev wlan0'
 echo GATEWAY_DEFAULT_ACTIVE
 ns five /netprobe serve 192.0.2.44 > /tmp/wan-server &
+ns eth0 /netprobe serve 192.168.56.2 > /tmp/lan0-server &
 ns eth1 /netprobe serve 192.168.57.2 > /tmp/lan-server &
 /netprobe serve 10.91.2.2 > /tmp/local-server &
 sleep 1
-for service in wan lan local;do grep -q LISTEN_OK "/tmp/$service-server";done
+for service in wan lan lan0 local;do grep -q LISTEN_OK "/tmp/$service-server";done
 nft -f /root/local.nft
 echo 1 > /proc/sys/net/ipv4/ip_forward
 step=local_only
@@ -89,3 +96,4 @@ echo UPLINK_TCP_INPUT_DENIED
 denied ns eth1 /netprobe client 10.91.2.4
 echo PRIVATE_WAN_DENIED
 nft list table inet "$tab"
+. /dual

@@ -78,7 +78,10 @@ def build(output, cache=None):
             archive.extractall(output, filter="data")
     target = output / "opt/sa02m-radio"
     count = prepare(target, cache)
-    for name in ("install.sh", "scripts/16-radio.sh", "www/network_config/cgi-bin/zigbee.cgi",
+    for name in ("install.sh", "scripts/16-radio.sh", "scripts/17-wifi5.sh", "scripts/18-usb-ssh.sh",
+                 "opt/sa02m-wifi5/etherlink.py", "opt/sa02m-usb/sa02m_usb.py",
+                 "etc/systemd/system/sa02m-usb-ssh.service", "usr/local/sbin/sa02m-recovery",
+                 "www/network_config/cgi-bin/ethernet_bridge.cgi", "www/network_config/cgi-bin/zigbee.cgi",
                  "etc/udev/rules.d/78-sa02m-radio.rules", "etc/systemd/system/sa02m-radio.socket",
                  "etc/systemd/system/sa02m-radio.service", "opt/sa02m-radio/service.py",
                  "opt/sa02m-radio/zwave_js.py", "opt/sa02m-radio/zwave_js_link.py",

@@ -30,4 +30,32 @@ size=${size//[[:space:]]/}
 web_auth_validate_staging "$work/in" || exit 1
 # Preserve whatever the input carries (hash or legacy plaintext), normalised.
 web_auth_write "$SA02M_WEB_USER" "$(web_auth_stored_secret)" > "$work/norm"
-install -m 640 -o root -g www-data "$work/norm" /etc/sa02m_web.env
+# Both trusted callers hold the exclusive lock on the session directory.
+# Revoke before publishing: even interruption at rename cannot retain old
+# cookies alongside new credentials. Keep staging on the same filesystem.
+target=/etc/sa02m_web.env
+staged=$(mktemp "${target}.XXXXXX")
+trap 'rm -f -- "$staged"; rm -rf -- "$work"' EXIT
+install -m 640 -o root -g www-data "$work/norm" "$staged"
+python3 -I - "$staged" "$target" /run/sa02m-web-sessions <<'COMMIT'
+import os, re, sys
+src, target, sessions = sys.argv[1:]
+with open(src, "rb") as staged:
+    os.fsync(staged.fileno())
+fd = os.open(sessions, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    for key in os.listdir(fd):
+        if re.fullmatch(r"[0-9a-f]{64}(?:\.csrf)?", key):
+            try:
+                os.unlink(key, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+    os.replace(src, target)
+finally:
+    os.close(fd)
+fd = os.open(os.path.dirname(target), os.O_DIRECTORY | os.O_RDONLY)
+try:
+    os.fsync(fd)
+finally:
+    os.close(fd)
+COMMIT

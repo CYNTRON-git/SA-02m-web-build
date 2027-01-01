@@ -23,10 +23,7 @@
 }
 #wifi5 #w5-state[data-state="online"] {background:var(--chip-green-bg);color:var(--chip-green-fg);}
 #wifi5 #w5-state[data-state="error"],#wifi5 #w5-state[data-state="rollback"] {background:var(--chip-orange-bg);color:var(--chip-orange-fg);}
-#wifi5 .w5-warning,#wifi5 #w5-status {
-  background:var(--chip-orange-bg);color:var(--chip-orange-fg);padding:10px 12px;
-  border-radius:10px;font-size:14px;
-}
+#wifi5 #w5-status {color:var(--chip-red-fg);font-size:14px;}
 #wifi5 #w5-current {background:var(--bg-panel);padding:14px;border-radius:12px;}
 #wifi5 #w5-readings {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,115px),1fr));gap:12px;margin-top:10px;}
 #wifi5 #w5-readings dt {font-size:13px;color:var(--text-sec);}
@@ -81,3 +78,10 @@
 @media(max-width:830px){
   #wifi5 .w5-modes {grid-template-columns:minmax(0,1fr);}
 }
+#wifi5 #w5-lans .w5-lan {
+  display:flex; align-items:center; min-height:56px; padding:10px 12px; gap:10px;
+  border-radius:10px; border:1px solid var(--border-md); background:var(--bg-card); cursor:pointer;
+}
+#wifi5 .w5-lan input {flex:none;width:20px;height:20px;accent-color:var(--cyan-btn);}
+#wifi5 .w5-lan > span {display:grid;min-width:0;gap:2px;}
+#wifi5 .w5-lan input:checked+span strong {color:var(--chip-cyan-fg);}

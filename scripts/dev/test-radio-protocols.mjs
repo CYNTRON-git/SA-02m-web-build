@@ -214,6 +214,40 @@ try {
   await page.locator('[lang=ru]').waitFor();
   await page.setViewportSize({width:360,height:800});
   await shot('matter-phone');
+  const mtMeter={id:'mt_1133557799002244_1', node:'51', endpoint:2, name:'Счётчик', device_type:0x510,
+    controls:['electrical_power','voltage','energy'],values:{electrical_power:-172,voltage:229.2,energy:71.3},online:true};
+  const mtLeak={id:'mt_2244668800113355_1',node:'52',endpoint:1,name:'Протечка под раковиной',device_type:0x43,
+    controls:['leak','battery'],values:{leak:1,battery:50},online:true};
+  const mtSmoke={id:'mt_3344556677889911_1',node:'52',endpoint:3,name:'Дым в прихожей',device_type:0x76,
+    controls:['smoke'],values:{smoke:1},online:false};
+  Object.assign(protocols.matter,{configured_endpoints:6,active_endpoints:4,
+    devices:[...protocols.matter.devices,mtMeter,mtLeak,mtSmoke]});
+  await page.locator('#zb-refresh').click();
+  await id('cards').getByText(mtMeter.name,{exact:true}).waitFor();
+  assert.deepEqual(await id('matter-metrics').locator('dd').allTextContents(), ['3','3 / 4','1','6']);
+  const card=d=>id('cards').locator('[data-id="'+d.id+'"]');
+  assert.ok((await card(mtMeter).innerText()).includes('-172'));
+  assert.match(await card(mtLeak).innerText(),/Тревога/);
+  assert.doesNotMatch(await card(mtSmoke).innerText(),/Тревога/);
+  for(const d of [mtMeter,mtLeak,mtSmoke]){
+    assert.equal(await card(d).locator('[data-action="on"],[data-action="off"],[data-action="brightness"]').count(),0);
+    assert.equal(await card(d).locator('[data-action="home"]').count(),1);
+  }
+  await id('matter-guide').locator('summary').click();
+  await id('filter').selectOption('meter');
+  assert.equal(await id('cards').locator('article:visible').count(),1);
+  await shot('matter-meter-phone');
+  await id('filter').selectOption('alarm');
+  assert.equal(await id('cards').locator('article:visible').count(),2);
+  await id('matter-guide').locator('summary').click();
+  await id('filter').selectOption('all');await id('grid').click();
+  await page.setViewportSize({width:1440,height:1050});
+  await shot('matter-extended');
+  await page.setViewportSize({width:320,height:840});await shot('matter-320');
+  protocols.matter.mode='scan';protocols.matter.seconds=27;
+  await page.locator('#zb-refresh').click();
+  await page.waitForFunction(()=>document.getElementById('rf-progress').max===30);
+  assert.equal(await id('panel').locator('input[type=password]').count(),0);
   console.log('PASS Matter adapter, unadmitted discovery, writes, S2 owner and Classic denial');
   data.radios = []; data.adapters = [];
   await page.locator('#zb-refresh').click();

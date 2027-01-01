@@ -24,6 +24,9 @@ fail_login() {
     exit 0
 }
 
+# Read the password and mint the session in the same credential epoch.
+web_session__ensure_dir && web_session_lock -s || fail_login
+
 # Fail CLOSED: if the credentials file is missing or unreadable, deny login —
 # never default to a built-in admin/cyntron (that was a fail-open to a committed
 # default). A device without a provisioned env cannot be logged into until the
@@ -71,6 +74,7 @@ if [ "$u_in" = "$u_ok" ] && web_auth_verify "$PASSWORD" "$STORED_SECRET"; then
     echo "Location: /"
     echo ""
 else
+    exec 9<&-
     web_login_record_failure
     # A short delay slows scripted guessing before the window lockout trips.
     # HONEST LIMIT (security review 1.0.6.24): this does NOT protect the worker

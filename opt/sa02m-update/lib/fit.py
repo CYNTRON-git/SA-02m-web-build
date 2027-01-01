@@ -166,8 +166,10 @@ def _check_application_scope(manifest: dict) -> None:
     paths = [entry["dst"] for entry in manifest["deploy"]] + manifest["delete"]
     for path in paths:
         dst = Path(path).as_posix()
-        if dst in ("/opt/sa02m-radio", "/opt/sa02m-wifi5", "/etc/udev/rules.d/79-sa02m-wifi5.rules",
+        if dst in ("/opt/sa02m-usb", "/usr/local/sbin/sa02m-recovery", "/etc/udev/rules.d/80-sa02m-usb-ssh.rules",
+                   "/opt/sa02m-radio", "/opt/sa02m-wifi5", "/etc/udev/rules.d/79-sa02m-wifi5.rules",
                    "/etc/udev/rules.d/78-sa02m-radio.rules") or dst.startswith((
+            "/opt/sa02m-usb/", "/etc/systemd/system/sa02m-usb-ssh.",
             "/opt/sa02m-wifi5/", "/etc/systemd/system/sa02m-wifi5.",
             "/opt/sa02m-radio/", "/opt/sa02m-radio-", "/etc/systemd/system/sa02m-radio.",
             "/etc/systemd/system/sa02m-radio@", "/etc/systemd/system/sa02m-radio-",
@@ -177,7 +179,7 @@ def _check_application_scope(manifest: dict) -> None:
     units = set(services["health"]["units_active"])
     for action in ("enable", "stop_before_apply", "restart", "restart_if_active", "restart_if_changed"):
         units.update(services.get(action) or ())
-    if any(name in ("sa02m-radio", "sa02m-wifi5") or name.startswith(("sa02m-wifi5.", "sa02m-radio.", "sa02m-radio@", "sa02m-radio-"))
+    if any(name in ("sa02m-radio", "sa02m-wifi5", "sa02m-usb-ssh") or name.startswith(("sa02m-usb-ssh.", "sa02m-wifi5.", "sa02m-radio.", "sa02m-radio@", "sa02m-radio-"))
            for name in units):
         raise PackageError("E_COMPAT", "radio unit policy belongs to the ARM installer")
 

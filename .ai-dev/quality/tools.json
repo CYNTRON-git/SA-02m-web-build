@@ -34,6 +34,15 @@
       "init": "Linux CPython 3.12, dbus-daemon and the dedicated radio and ZBOSS dependencies prepared by web-quality.yml."
     },
     {
+      "id": "usb-recovery",
+      "checks": "Verify USB framing, SSH policy, explicit port selection and root-only panel recovery on synthetic terminals.",
+      "config": null,
+      "run": "python3 -IB -m unittest discover -s tests/usb -q",
+      "beat": "build",
+      "covers": ["opt/sa02m-usb/", "tests/usb/", "usr/local/sbin/sa02m-recovery", "etc/sa02m-commit-web-env.sh", "scripts/18-usb-ssh.sh", "etc/systemd/system/sa02m-usb-ssh.service", "etc/udev/rules.d/80-sa02m-usb-ssh.rules"],
+      "init": "Linux Python 3.12, Bash and OpenSSL. Physical USB acceptance is separate."
+    },
+    {
       "id": "wifi5-unit",
       "checks": "Check Wi-Fi identity, recovery, simulated USB dropouts, kernel packaging and firmware ownership guards.",
       "config": null,
@@ -98,7 +107,7 @@
       "id": "wifi5-browser",
       "checks": "Exercise the Wi-Fi panel and connection controls in Chromium with only simulated adapters.",
       "config": null,
-      "run": "node scripts/dev/test-wifi5-browser.mjs && node scripts/dev/test-wifi5-modes.mjs",
+      "run": "node scripts/dev/test-wifi5-browser.mjs && node scripts/dev/test-wifi5-modes.mjs && node scripts/dev/test-wifi5-bridge.mjs",
       "beat": "review",
       "covers": [
         "www/network_config/",
@@ -110,6 +119,10 @@
         "etc/udev/rules.d/79-sa02m-wifi5.rules",
         "scripts/dev/test-wifi5-browser.mjs",
         "scripts/dev/test-wifi5-modes.mjs",
+        "scripts/dev/test-wifi5-bridge.mjs",
+        "www/network_config/cgi-bin/ethernet_bridge.cgi",
+        "www/network_config/static/js/ethernet-bridge.js",
+        "www/network_config/static/css/ethernet-bridge.css",
         ".github/workflows/web-quality.yml",
         ".ai-dev/quality/checks/wireless.py"
       ],

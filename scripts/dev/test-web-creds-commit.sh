@@ -106,7 +106,7 @@ bad() { printf '  FAIL  %s\n' "$1"; fails=$((fails + 1)); }
 
 SB="$(mktemp -d "${TMPDIR:-/tmp}/web-creds-commit.XXXXXX")" || { echo "web-creds-commit: FAIL — mktemp"; exit 1; }
 trap 'chmod -R u+w "$SB" 2>/dev/null; rm -rf -- "$SB"' EXIT
-mkdir -p "$SB/shim" "$SB/etc" "$SB/tmp" "$SB/lib" "$SB/cgi" "$SB/in"
+mkdir -p "$SB/sessions" "$SB/shim" "$SB/etc" "$SB/tmp" "$SB/lib" "$SB/cgi" "$SB/in"
 TARGET="$SB/etc/sa02m_web.env"
 PLANT="$SB/tmp/sa02m_web.env.new"
 H="$SB/sa02m-commit-web-env"
@@ -131,6 +131,7 @@ retarget() {
 echo "A. setup"
 ALLOW='' retarget "$HELPER_SRC" "$H" \
   -e 's#/etc/sa02m_web\.env#@SB@/etc/sa02m_web.env#g' \
+  -e 's#/run/sa02m-web-sessions#@SB@/sessions#g' \
   -e 's#/usr/local/lib/#@SB@/lib/#g' \
   -e 's#/tmp/#@SB@/tmp/#g'
 rc=$?
@@ -218,8 +219,8 @@ SA02M_WEB_PASS='newpass1'"
 if [ "$RC" -eq 0 ] && [ "$(cat "$TARGET")" = "$want" ]; then ok "H1 valid messy stdin → installed normalised"
 else bad "H1 valid stdin → want rc=0 + normalised file; rc=$RC, target: $(tr '\n' ';' < "$TARGET") err: $(head -c 300 "$SB/helper.err")"; fi
 calls=$(cat "$SB/install.calls" 2>/dev/null || true)
-if [[ "$calls" == "-m 640 -o root -g www-data "*" $TARGET" ]] && [ "$(grep -c . <<<"$calls")" -eq 1 ]; then
-  ok "H1 install called once: -m 640 -o root -g www-data … <target>"
+if [[ "$calls" == "-m 640 -o root -g www-data "*" $TARGET".?????? ]] && [ ! -e "${calls##* }" ] && [ "$(grep -c . <<<"$calls")" -eq 1 ]; then
+  ok "H1 install called once: -m 640 -o root -g www-data … <same-directory atomic stage>"
 else bad "H1 install argv → got: ${calls:-<never called>}"; fi
 if work_left; then bad "H1 the helper left work files in /tmp: $(ls -A "$SB/tmp" | tr '\n' ' ')"
 else ok "H1 no work file left behind (trap cleanup)"; fi

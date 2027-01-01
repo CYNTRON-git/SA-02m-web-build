@@ -145,11 +145,14 @@ install() {
         self.assertFalse(set(UNIT_PATHS) & set(selected))
 
     def test_application_update_leaves_radio_installation_to_its_bundle(self):
-        panel = ('www/network_config/cgi-bin/wifi5.cgi', 'www/network_config/static/js/wifi5.js',
+        panel = ('www/network_config/cgi-bin/wifi5.cgi', 'www/network_config/cgi-bin/ethernet_bridge.cgi',
+                 'www/network_config/static/js/ethernet-bridge.js','www/network_config/static/css/ethernet-bridge.css', 'www/network_config/static/js/wifi5.js',
                  'www/network_config/static/css/wifi5.css','www/network_config/cgi-bin/zigbee.cgi', 'www/network_config/static/js/radios.js',
                  'www/network_config/static/js/zigbee.js', 'www/network_config/static/css/zigbee.css',
                  'opt/sa02m-alice/sa02m_alice/config/zigbee.py')
-        bundle = ('opt/sa02m-wifi5/service.py', 'opt/sa02m-wifi5/lease.py',
+        bundle = ('usr/local/sbin/sa02m-recovery','opt/sa02m-usb/sa02m_usb.py','etc/systemd/system/sa02m-usb-ssh.service',
+                  'etc/udev/rules.d/80-sa02m-usb-ssh.rules','opt/sa02m-wifi5/etherlink.py',
+                  'opt/sa02m-wifi5/service.py', 'opt/sa02m-wifi5/lease.py',
                   'etc/systemd/system/sa02m-wifi5.path','etc/systemd/system/sa02m-wifi5.service',
                   'etc/systemd/system/sa02m-wifi5.socket','etc/udev/rules.d/79-sa02m-wifi5.rules',
                   'opt/sa02m-radio/service.py', 'opt/sa02m-radio/wheels-armhf.lock',

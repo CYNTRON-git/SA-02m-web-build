@@ -156,19 +156,32 @@ class TestApplicationFit(unittest.TestCase):
         # Even a previously signed input built by an older packer must not be
         # wrapped as an application release if it edits a radio installation.
         services = _sample_manifest()["services"]
-        for path in ("/opt/sa02m-wifi5/lease.py", "/etc/systemd/system/sa02m-wifi5.path",
-                     "/etc/udev/rules.d/79-sa02m-wifi5.rules", "/opt/sa02m-radio/service.py", "/opt/sa02m-radio/vendor/zigpy/__init__.py",
+        for path in ("/opt/sa02m-usb/sa02m_usb.py", "/etc/systemd/system/sa02m-usb-ssh.service",
+                     "/etc/udev/rules.d/80-sa02m-usb-ssh.rules", "/usr/local/sbin/sa02m-recovery",
+                     "/opt/sa02m-wifi5/lease.py", "/etc/systemd/system/sa02m-wifi5.path",
+                     "/etc/udev/rules.d/79-sa02m-wifi5.rules", "/etc/udev/rules.d/78-sa02m-radio.rules",
+                     "/opt/sa02m-radio/service.py", "/opt/sa02m-radio/vendor/zigpy/__init__.py",
                      "/etc/systemd/system/sa02m-radio.service", "/etc/systemd/system/sa02m-radio-manager.path",
                      "/etc/systemd/system/sa02m-radio.socket.d/override.conf"):
             with self.subTest(path=path):
                 self.image = self.base / (Path(path).name + ".fit")
                 self.make(deploy=[dict(src="www/network_config/index.html", dst=path,
                                        owner="root:root", mode="0644")])
-                with self.assertRaisesRegex(PackageError, "radio"):
-                    self.build()
+                # udev files are refused earlier by manifest validation.
+                # Exercise the independent FIT scope guard for those paths too.
+                if path.startswith("/etc/udev/"):
+                    with self.assertRaisesRegex(PackageError, "^E_COMPAT: radio installation"):
+                        fit._check_application_scope(dict(deploy=[{"dst": path}], delete=[]))
+                    with self.assertRaises(PackageError) as result:
+                        self.build()
+                    self.assertEqual(str(result.exception), f"E_MANIFEST: deploy[0].dst not in allowlist: {path}")
+                else:
+                    with self.assertRaisesRegex(PackageError, "^E_COMPAT: radio installation"):
+                        self.build()
                 self.assertFalse(self.image.exists())
         mutations = (
             dict(delete=["/opt/sa02m-radio/service.py"]),
+            dict(services=dict(services, enable=["sa02m-usb-ssh.service"])),
             dict(services=dict(services, restart=["sa02m-radio"])),
             dict(services=dict(services, enable=["sa02m-radio.socket"])),
             dict(services=dict(services, restart_if_active=["sa02m-radio-manager"])),

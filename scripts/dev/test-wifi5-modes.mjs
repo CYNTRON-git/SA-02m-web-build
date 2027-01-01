@@ -12,6 +12,7 @@ const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH ||
 const origin='https://wifi-modes.test';
 const adapter={id:'9'.repeat(16),name:'USB 5 GHz',iface:'wlan0',driver:'mt76x2u',issue:''};
 const lane={iface:'eth1',ip:'192.168.50.1',cidr:'192.168.50.0/24'};
+const upstream={iface:'eth0',ip:'192.168.60.1',cidr:'192.168.60.0/24'};
 const fixture='QA-'+Math.random().toString(36).slice(2,12);
 async function run(width,lang,theme){
   const page=await browser.newPage({viewport:{width,height:1050}});
@@ -21,15 +22,11 @@ async function run(width,lang,theme){
   const id=k=>page.locator('#w5-'+k);
   const choose=kind=>page.locator('#w5-mode input[value="'+kind+'"]').check();
   const errors=[],writes=[];
-  let reads=0,consent=false,dialogs=0;
+  let reads=0,dialogs=0,assigned=[lane];
   page.on('pageerror',e=>errors.push(e.message));
   page.on('console',e=>{if(e.text().includes(fixture))errors.push('credential in log');});
-  page.on('dialog',async d=>{
-    assert.equal(d.type(),'confirm');
-    assert.ok(d.message().includes('eth1') && d.message().includes(lane.cidr));
-    dialogs++;
-    await (consent?d.accept():d.dismiss());
-  });
+  page.on('dialog',async d=>{dialogs++;await d.dismiss();});
+
   await page.context().addCookies(['session_token','sa02m_csrf'].map(name=>({name,value:'c'.repeat(64),url:origin})));
   await page.addInitScript(({lang,theme})=>{
     localStorage.setItem('sa02m-lang',lang);localStorage.setItem('sa02m-theme',theme);
@@ -50,10 +47,17 @@ async function run(width,lang,theme){
       assert.equal(body.probe_ip,'1.1.1.1');
       assert.equal(body.probe_port,443);
       if(body.mode==='local'){
-        for(const key of ['lan','lan_cidr','confirm_gateway'])assert.ok(!(key in body));
+        for(const key of ['lan','lan_cidr','lans','confirm_gateway'])assert.ok(!(key in body));
       }else{
-        assert.equal(body.mode,'gateway');assert.equal(body.lan,'eth1');
-        assert.equal(body.lan_cidr,lane.cidr);assert.equal(body.confirm_gateway,true);assert.ok(consent);
+        assert.equal(body.mode,'gateway');
+        if(assigned.length===1){
+          assert.equal(body.lan,assigned[0].iface);
+          assert.equal(body.lan_cidr,assigned[0].cidr);assert.ok(!('lans' in body));
+        }else{
+          assert.ok(!('lan' in body)&&!('lan_cidr' in body));
+          assert.deepEqual(body.lans,assigned.map(({iface,cidr})=>({iface,cidr})));
+        }
+        assert.equal(body.confirm_gateway,true);
       }
       writes.push(body.mode);
       const {passphrase,action,confirm_gateway,...profile}=body;
@@ -99,7 +103,7 @@ async function run(width,lang,theme){
     await id('ip').fill('10.0.0.1');
     await choose('local');
     assert.ok(await id('ip').isHidden());assert.ok(await id('lan').isHidden());
-    assert.ok(await id('wan-hint').isVisible());assert.match(await id('wan-hint').textContent(),/DNS/);
+    assert.equal(await page.locator('#w5-use,#w5-wan-hint,#w5-hint-tcp,.w5-warning').count(),0);
     assert.equal(await id('probe-port').inputValue(),'443');
     await id('ssid').fill('Lab WAN');
     await id('probe-ip').fill('1.1.1.1');
@@ -131,15 +135,44 @@ async function run(width,lang,theme){
     assert.equal(await id('lan').inputValue(),'');assert.ok(await id('connect').isDisabled());
     state.lans=[lane];await refresh();
     await id('lan').selectOption('eth1');await id('pass').fill(fixture);
-    await id('connect').click();assert.equal(dialogs,1);assert.deepEqual(writes,['local']);
-    consent=true;await id('connect').click();assert.equal(dialogs,2);
+    await id('connect').click();assert.equal(dialogs,0);
     await page.waitForFunction(()=>document.getElementById('w5-profile-meta').textContent.includes('eth1'));
     assert.deepEqual(writes,['local','gateway']);assert.equal(await id('pass').inputValue(),'');
     assert.match(await id('link-kind').textContent(),/Шлюз активен|Gateway active/);
     state.active.shared=false;await refresh();
     assert.match(await id('link-kind').textContent(),/Только для СА|Controller only/);
+    state.lans=[upstream,lane];
+    await refresh();
+    const check=iface=>page.locator('#w5-lans input[value="'+iface+'"]');
+    assert.ok(await check('eth1').isChecked());
+    assert.ok(!await check('eth0').isChecked());
+    await check('eth1').uncheck();
+    assert.ok(await id('connect').isDisabled());
+    await check('eth0').check();
+    assigned=[upstream];
+    await id('pass').fill(fixture);await id('connect').click();
+    await page.waitForFunction(()=>document.getElementById('w5-profile-meta').textContent.includes('eth0'));
+    assert.ok(!await check('eth1').isChecked());
+    await check('eth1').check();assigned=[upstream,lane];
+    await verify('two-ports');
+    await id('pass').fill(fixture);await id('connect').click();
+    await page.waitForFunction(()=>document.getElementById('w5-profile-meta').textContent.includes('eth1'));
+    assert.deepEqual(writes,['local','gateway','gateway','gateway']);
+    state.active.shared_lans=['eth0','eth1'];await refresh();
+    assert.match(await id('link-kind').textContent(),/eth0 \+ eth1/);
+    state.active.shared_lans=['eth1'];state.lans=[lane];await refresh();
+    assert.doesNotMatch(await id('link-kind').textContent(),/eth0/);
+    assert.match(await id('link-kind').textContent(),/eth1/);
+    assert.equal(await id('lan').inputValue(),'eth1');
+    state.lans=[{...upstream,cidr:'192.168.50.0/25',ip:'192.168.50.3'},lane];await refresh();
+    assert.ok(!await check('eth0').isChecked());
+    await check('eth0').check();
+    assert.ok(await id('connect').isDisabled());
+    assert.match(await id('lan-help').textContent(),/пересекаются|overlap/);
+    state.lans=[lane,{...lane}];await refresh();
+    assert.ok(await id('connect').isDisabled());
     assert.ok(!await page.evaluate(password=>[document.body.innerText,JSON.stringify(localStorage),JSON.stringify(sessionStorage)].some(x=>x.includes(password)),fixture));
-    assert.deepEqual(errors,[]);
+    assert.equal(dialogs,0);assert.deepEqual(errors,[]);
   }finally{await page.close();}
 }
 try{

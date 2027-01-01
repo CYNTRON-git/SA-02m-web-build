@@ -12,6 +12,7 @@
 
 #define MUST(x) do { if (!(x)) { perror(#x); exit(1); } } while (0)
 #define WAN "192.0.2.44"
+#define LAN0 "192.168.56.2"
 #define LAN "192.168.57.2"
 #define UPLINK "10.91.2.2"
 #define AP "10.91.2.4"
@@ -68,6 +69,50 @@ static void serve(int fd,struct sockaddr_in dst){
     }
 }
 
+static void echo_server(struct sockaddr_in dst){
+    int listener=opened(0);
+    MUST(!bind(listener,(struct sockaddr *)&dst,sizeof(dst)));
+    MUST(!listen(listener,4));
+    puts("ECHO_READY");fflush(stdout);
+    for(int i=0;i<2;i++){
+        struct sockaddr_in from;
+        socklen_t n=sizeof(from);
+        int fd=accept(listener,(struct sockaddr *)&from,&n);
+        if(fd<0&&(errno==EINTR||errno==EAGAIN)){i--;continue;}
+        MUST(fd>=0);
+        MUST(from.sin_addr.s_addr==inet_addr(UPLINK));
+        struct timeval limit={.tv_sec=25};
+        MUST(!setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&limit,sizeof(limit)));
+        for(unsigned char expected=1;expected<=2;expected++){
+            unsigned char data;
+            MUST(recv(fd,&data,1,MSG_WAITALL)==1 && data==expected);
+            MUST(send(fd,&data,1,MSG_NOSIGNAL)==1);
+        }
+        close(fd);
+    }
+    close(listener);
+}
+
+static void keep_session(const char *iface,struct sockaddr_in dst){
+    int fd=opened(0);
+    MUST(!connect(fd,(struct sockaddr *)&dst,sizeof(dst)));
+    char path[96];
+    for(unsigned char sent=1;sent<=2;sent++){
+        unsigned char data;
+        MUST(send(fd,&sent,1,MSG_NOSIGNAL)==1);
+        MUST(recv(fd,&data,1,MSG_WAITALL)==1 && data==sent);
+        if(sent==1){
+            snprintf(path,sizeof(path),"/tmp/%s-open",iface);
+            FILE *flag=fopen(path,"wx");
+            MUST(flag && !fclose(flag));
+            snprintf(path,sizeof(path),"/tmp/%s-continue",iface);
+            for(int i=0;access(path,F_OK)&&i<20;i++)sleep(1);
+            MUST(!access(path,F_OK));
+        }
+    }
+    close(fd);
+}
+
 static unsigned long ms(void){
     struct timespec ts;
     MUST(!clock_gettime(CLOCK_MONOTONIC,&ts));
@@ -87,9 +132,16 @@ int main(int argc,char **argv){
     MUST(argc==3);
     int server=!strcmp(argv[1],"serve");
     int burst=!strcmp(argv[1],"burst");
-    MUST(server||burst||!strcmp(argv[1],"client"));
     const char *target=argv[2];
-    MUST(!strcmp(target,WAN)||!strcmp(target,LAN)||!strcmp(target,UPLINK)||!strcmp(target,AP));
+    if(!strcmp(argv[1],"echo-server")){
+        MUST(!strcmp(target,WAN));echo_server(address(target,8182));return 0;
+    }
+    if(!strcmp(argv[1],"keep-eth0")||!strcmp(argv[1],"keep-eth1")){
+        MUST(!strcmp(target,WAN));keep_session(argv[1]+5,address(target,8182));return 0;
+    }
+    int verify=!strcmp(argv[1],"listener-check");
+    MUST(server||burst||verify||!strcmp(argv[1],"client"));
+    MUST(!strcmp(target,WAN)||!strcmp(target,LAN0)||!strcmp(target,LAN)||!strcmp(target,UPLINK)||!strcmp(target,AP));
     struct sockaddr_in addr=address(target,8181);
     if(server)serve(opened(0),addr);
     unsigned long start=ms();
@@ -103,10 +155,11 @@ int main(int argc,char **argv){
         }
         unsigned char response[BLOCK];
         MUST(recv(fd,response,sizeof(response),MSG_WAITALL)==BLOCK);
-        for(unsigned j=0;j<BLOCK;j++)MUST(response[j]==(unsigned char)(j*11));
+        if(verify)MUST(response[0]==1);
+        for(unsigned j=verify?1:0;j<BLOCK;j++)MUST(response[j]==(unsigned char)(j*11));
         close(fd);
     }
     if(burst)printf("TCP_BURST_OK count=%d bytes=%u guest_ms=%lu\n",count,BLOCK*count,ms()-start);
-    else puts("TCP_OK");
+    else puts(verify?"LISTENER_CONFIRMED":"TCP_OK");
     return 0;
 }

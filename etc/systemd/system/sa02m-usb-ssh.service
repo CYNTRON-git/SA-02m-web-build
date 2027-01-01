@@ -1,0 +1,22 @@
+[Unit]
+Description=SA-02m authenticated USB-C maintenance (OpenSSH over CDC ACM)
+BindsTo=dev-ttyGS0.device
+After=dev-ttyGS0.device ssh.service ssh-keygen.target
+ConditionPathIsCharacterDevice=/dev/ttyGS0
+Conflicts=serial-getty@ttyGS0.service getty@ttyGS0.service
+StartLimitIntervalSec=60
+StartLimitBurst=4
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/install -d -o root -g root -m0755 /run/sshd
+ExecStart=/usr/bin/python3.12 -IB /opt/sa02m-usb/sa02m_usb.py --serve
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=8
+LimitCORE=0
+UMask=0077
+
+[Install]
+WantedBy=dev-ttyGS0.device

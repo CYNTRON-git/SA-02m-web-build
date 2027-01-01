@@ -9,7 +9,7 @@ import socket
 import subprocess
 import time
 
-from model import lan_network, public_ip, RUN, IFACE, MAC, Refusal, check, channels, ip, profile, scan, networks
+from model import selected_lans, lan_network, public_ip, RUN, IFACE, MAC, Refusal, check, channels, ip, profile, scan, networks
 
 IP='/usr/sbin/ip'
 IW='/usr/sbin/iw'
@@ -87,24 +87,30 @@ def fence(d, target, port):
             f'chain rx {{\n{permit_in}drop\n}}\nchain tx {{\n{permit_out}drop\n}}\n}}\n').encode()
 
 
-def internet_fence(d,lan='',cidr=''):
+def internet_fence(d,lan='',cidr='',*,selected=None):
     """Own table only. Policy for unrelated interfaces is deliberately unchanged."""
     name=table(d)
     wifi=d['iface']
     check(bool(lan)==bool(cidr))
-    forward=''
+    check(selected is None or not lan)
+    rows=selected if selected is not None else ([dict(iface=lan,cidr=cidr)] if lan else [])
+    check(type(rows) is list)
+    forward=('iifname "eth0" oifname "eth1" drop\n'
+             'iifname "eth1" oifname "eth0" drop\n')
     nat=''
-    if lan:
-        network=lan_network(lan,cidr)
-        # Never route a downstream station to private, link-local, multicast
-        # or special-use upstream destinations. The LAN uses public resolvers.
+    if rows:
+        if any(isinstance(row,dict) and row.get('iface')=='br-sa' for row in rows):
+            forward+='iifname "br-sa" oifname "br-sa" accept\n'
+        nat='chain outbound_nat { type nat hook postrouting priority srcnat; policy accept;\n'
         reserved='{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 }'
-        forward=(f'iifname "{lan}" oifname "{wifi}" ip daddr {reserved} drop\n'
-                 f'iifname "{lan}" oifname "{wifi}" ip saddr {network} ct state new,established,related accept\n'
-                 f'iifname "{wifi}" oifname "{lan}" ip daddr {network} ct state established,related accept\n'
-                 f'iifname "{lan}" drop\n')
-        nat=(f'chain outbound_nat {{ type nat hook postrouting priority srcnat; policy accept; '
-             f'iifname "{lan}" oifname "{wifi}" ip saddr {network} counter masquerade; }}\n')
+        for row in selected_lans(dict(mode='gateway',lans=rows)):
+            lan,network=row['iface'],row['cidr']
+            forward+=(f'iifname "{lan}" oifname "{wifi}" ip daddr {reserved} drop\n'
+                      f'iifname "{lan}" oifname "{wifi}" ip saddr {network} ct state new,established,related accept\n'
+                      f'iifname "{wifi}" oifname "{lan}" ip daddr {network} ct state established,related accept\n'
+                      f'iifname "{lan}" drop\noifname "{lan}" drop\n')
+            nat+=f'iifname "{lan}" oifname "{wifi}" ip saddr {network} counter masquerade\n'
+        nat+='}\n'
     return (f'table inet {name} {{\n'
             f'chain incoming {{ type filter hook input priority -25; policy accept;\n'
             f'iifname "{wifi}" udp sport 67 udp dport 68 accept\n'
@@ -164,7 +170,7 @@ def ports(addrs):
     result=[]
     for dev in addrs:
         iface=dev.get('ifname')
-        if iface not in ('eth0','eth1') or dev.get('master') or 'UP' not in dev.get('flags',[]):
+        if iface not in ('eth0','eth1','br-sa') or dev.get('master') or 'UP' not in dev.get('flags',[]):
             continue
         ipv4=[r for r in dev['addr_info'] if r.get('family')=='inet' and r.get('scope')=='global']
         if len(ipv4)!=1:
@@ -182,17 +188,28 @@ def ports(addrs):
 
 def lans():
     try:
-        return ports(addresses())
+        from etherlink import current_lans
+        return current_lans(ports(addresses()))
     except (Refusal,ValueError,KeyError,OSError):
         return []
 
 
 def gateway_check(p,iface,addrs):
-    lan=p['lan']
-    check(any(row['iface']==lan and row['cidr']==p['lan_cidr'] for row in ports(addrs)),'conflict')
-    for name in (lan,iface):
-        check((Path('/proc/sys/net/ipv4/conf')/name/'forwarding').read_text().strip()=='1',
-              'dependencies')
+    current=ports(addrs)
+    check((Path('/proc/sys/net/ipv4/conf')/iface/'forwarding').read_text().strip()=='1',
+          'dependencies')
+    allowed=[]
+    for selected in selected_lans(p):
+        lan=selected['iface']
+        if not any(row['iface']==lan and row['cidr']==selected['cidr'] for row in current):
+            continue
+        try:
+            if (Path('/proc/sys/net/ipv4/conf')/lan/'forwarding').read_text().strip()=='1':
+                allowed.append(selected)
+        except OSError:
+            continue
+    check(allowed,'conflict')
+    return allowed
 
 
 def internet_lease(doc,iface,p,routes,addrs):
@@ -217,27 +234,30 @@ def lan_guard(profile, device=None):
     or successful switch of profile releases this dedicated Ethernet segment.
     """
     lock=RUN/'lan-owner.json'
-    lan=profile.get('lan') if profile and profile.get('mode')=='gateway' else None
-    if not lan and not lock.exists():
+    segments=selected_lans(profile or {})
+    if not segments and not lock.exists():
         return
     key='sa02m_w5_lan'
     exists='table inet '+key in run(NFT,'list','tables').splitlines()
     if exists:
         check(lock.is_file(),'conflict')
     rules=f'delete table inet {key}\n' if exists else ''
-    if lan:
-        lan_network(lan,profile['lan_cidr'])
-        allow=''
-        if device is not None:
-            check(IFACE.fullmatch(device['iface']) and type(device['index']) is int and device['index']>0,'identity')
-            allow=(f'iifname "{lan}" oif {device["index"]} oifname "{device["iface"]}" accept\n'
-                   f'oifname "{lan}" iif {device["index"]} iifname "{device["iface"]}" accept\n')
-        rules+=(f'table inet {key} {{\nchain isolation {{ type filter hook forward priority -35; policy accept;\n'
-                f'{allow}iifname "{lan}" drop\noifname "{lan}" drop\n}}\n}}\n')
-        private_write(lock,json.dumps(dict(lan=lan)))
+    if segments:
+        ports=[item['iface'] for item in segments]
+        rules+=f'table inet {key} {{\nchain isolation {{ type filter hook forward priority -35; policy accept;\n'
+        for lan in ports:
+            if lan=='br-sa':
+                rules+='iifname "br-sa" oifname "br-sa" accept\n'
+            if device is not None:
+                check(IFACE.fullmatch(device['iface']) and type(device['index']) is int and device['index']>0,'identity')
+                rules+=(f'iifname "{lan}" oif {device["index"]} oifname "{device["iface"]}" accept\n'
+                        f'oifname "{lan}" iif {device["index"]} iifname "{device["iface"]}" accept\n')
+            rules+=f'iifname "{lan}" drop\noifname "{lan}" drop\n'
+        rules+='}\n}\n'
+        private_write(lock,json.dumps(dict(lans=ports)))
     if rules:
         run(NFT,'-f','-',data=rules.encode(),code='conflict')
-    if not lan:
+    if not segments:
         lock.unlink(missing_ok=True)
 
 
@@ -290,20 +310,34 @@ class Station:
         self.expires=0
         self.router=None
         self.shared=False
+        self.shared_lans=[]
         self.claim=False
 
     def share(self,enable):
         self.valid()
         p=self.profile
         check(p.get('mode')=='gateway')
-        if enable:
-            gateway_check(p,self.iface,addresses())
-        if self.shared==enable:
+        chosen=gateway_check(p,self.iface,addresses()) if enable else []
+        if self.shared_lans==chosen:
             return
-        spec=internet_fence(self.d,p['lan'] if enable else '',p['lan_cidr'] if enable else '')
+        spec=internet_fence(self.d,selected=chosen)
         # Delete and create in one atomic netlink batch. Never flush unrelated tables.
         run(NFT,'-f','-',data=('delete table inet '+table(self.d)+'\n').encode()+spec,code='conflict')
+        self.shared_lans=chosen
         self.shared=enable
+
+    def reconfigure(self,p):
+        # Same uplink, existing sockets, new per-LAN admission only.
+        self.valid()
+        check(self.router and self.profile.get('mode') in ('local','gateway'),'unsupported')
+        chosen=selected_lans(p)
+        if chosen:
+            check(gateway_check(p,self.iface,addresses())==chosen,'conflict')
+        rules=internet_fence(self.d,selected=chosen)
+        run(NFT,'-f','-',data=('delete table inet '+table(self.d)+'\n').encode()+rules,code='conflict')
+        self.profile=p
+        self.shared_lans=chosen
+        self.shared=bool(chosen)
 
     def valid(self):
         check(is_current(self.d),'identity')
@@ -447,7 +481,8 @@ class Station:
         return dict(adapter=self.d['id'],iface=self.iface,ssid=self.profile['ssid'],
                     bssid=bssid,freq=freq,ip=self.addr,signal=value(r'signal: (-?\d+) dBm'),
                     bitrate=value(r'tx bitrate: ([0-9.]+) MBit/s'),latency_ms=self.probe(),
-                    route_metric=WAN_METRIC if self.router else None,shared=self.shared)
+                    route_metric=WAN_METRIC if self.router else None,shared=self.shared,
+                    shared_lans=[r['iface'] for r in self.shared_lans])
 
     def close(self):
         for proc in reversed(self.children):

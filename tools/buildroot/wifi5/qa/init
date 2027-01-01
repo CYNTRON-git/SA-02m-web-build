@@ -138,7 +138,7 @@ echo CLOSED_AFTER_LOSS
 allow
 ns eth1 /netprobe client 192.0.2.44
 echo EXPLICIT_REENABLE_OK
-close_uplink
+. /bridge
 ipcmd route add default via 192.168.58.2 dev other0 metric 50
 ipcmd route del default via 10.91.2.4 dev wlan0 metric 600
 ipcmd route get 203.0.113.4 |grep 'dev other0'

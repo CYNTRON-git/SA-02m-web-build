@@ -1,0 +1,42 @@
+#!/bin/sh
+# QEMU initramfs only. Synthetic interfaces and gateway have no external route.
+set -eu
+test "$$" = 1
+export PATH=/usr/sbin:/bin:/usr/bin:/sbin
+export LC_ALL=C
+/bin/busybox --install -s /bin
+ok=0
+finish() {
+ if [ "$ok" != 1 ]; then echo SWITCH_GUEST_FAILED; fi
+ reboot -f
+}
+trap finish EXIT
+mount -t proc proc /proc
+grep -aq 'sa_wifi_lab=1' /proc/cmdline
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+mount -t tmpfs tmpfs /run
+echo "KERNEL $(uname -r)"
+/usr/sbin/ip link set lo up
+for n in 0 1;do
+ port=eth$n
+ if /usr/sbin/ip link show "$port" >/dev/null 2>&1;then
+  /usr/sbin/ip link set "$port" down
+  /usr/sbin/ip link set "$port" name "unused$n"
+ fi
+ addr=192.168.$((56+n))
+ /usr/sbin/ip netns add "lan$n"
+ /usr/sbin/ip link add "$port" type veth peer name peer
+ /usr/sbin/ip link set peer netns "lan$n"
+ /usr/sbin/ip addr add "$addr.1/24" dev "$port"
+ /usr/sbin/ip link set "$port" up
+ /usr/sbin/ip netns exec "lan$n" ip addr add "$addr.2/24" dev peer
+ /usr/sbin/ip netns exec "lan$n" ip link set peer up
+ echo "iface $port inet static" >"/etc/network/interfaces.d/$port.conf"
+done
+/usr/sbin/ip route add default via 192.168.56.2 dev eth0 metric 50
+for phase in apply restart rollback; do
+ /usr/bin/python3.12 -IBu /root/switch.py "$phase"
+done
+ok=1
+echo SWITCH_GUEST_OK

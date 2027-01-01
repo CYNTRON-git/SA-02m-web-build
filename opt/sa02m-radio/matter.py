@@ -11,7 +11,8 @@ from network import Refusal
 LIGHTS = {0x0100, 0x0101, 0x010C, 0x010D}
 DIMMERS = LIGHTS - {0x0100}
 SENSORS = {"1026/0": "temperature", "1029/0": "humidity", "1027/0": "pressure",
-           "1024/0": "illuminance", "1030/0": "occupancy", "47/12": "battery"}
+           "1024/0": "illuminance", "1030/0": "occupancy", "47/12": "battery",
+           "144/4": "voltage", "144/8": "electrical_power", "145/1": "energy"}
 WRITES = {"6/0": "power", "8/0": "brightness"}
 FRESH_FOR = 240
 
@@ -26,8 +27,19 @@ def engineering(tag, value):
     if tag == "contact" and type(value) is bool:
         # Matter Contact Sensor BooleanState TRUE denotes contact closed.
         return int(not value)
+    if tag == "leak" and type(value) is bool:
+        return int(value)
+    if tag == "energy":
+        # OHF schemas 14/15 expose TLV field IDs, not JS property names.
+        # Only EnergyMeasurement.energy from CumulativeEnergyImported is kWh.
+        raw = value.get("0") if type(value) is dict else None
+        return raw / 1_000_000 if type(raw) is int and 0 <= raw <= 2**62 else None
     if type(value) is not int:
         return None
+    if tag == "smoke" and value in (0, 1, 2):
+        return int(value != 0)
+    if tag in ("voltage", "electrical_power") and -(2**62) <= value <= 2**62:
+        return value / 1000
     if tag == "brightness" and 0 <= value <= 254:
         return round(value * 100 / 254)
     if tag == "battery" and 0 <= value <= 200:
@@ -66,6 +78,11 @@ class Point:
         templates = dict(SENSORS)
         if self.kind == 0x0015:
             templates["69/0"] = "contact"
+        elif self.kind == 0x0043:
+            templates["69/0"] = "leak"
+        elif self.kind == 0x0076:
+            # SmokeState only. COState and ExpressedState are different alarms.
+            templates["92/1"] = "smoke"
         if write and self.kind in LIGHTS and f"{ep}/6/0" in attrs:
             templates["6/0"] = "power"
             if self.kind in DIMMERS:
@@ -74,6 +91,7 @@ class Point:
         self.available = False
         self.writing = False
         self.next_read = 0.0
+        self.retry = 5
         self.values = {}
         self.observed = {}
         self.ticks = {}
@@ -92,7 +110,12 @@ class Point:
         tag = self.paths[path]
         value = engineering(tag, raw)
         if tag == "brightness":
-            self._measure(tag, 0 if self.values.get("power") == 0 else value)
+            power = self.values.get("power")
+            if power is None or time.monotonic()-self.ticks["power"] >= FRESH_FOR:
+                self._measure(tag, None)
+                self.next_read = 0
+            else:
+                self._measure(tag, 0 if power == 0 else value)
         else:
             previous = self.values.get(tag)
             self._measure(tag, value)
@@ -113,6 +136,7 @@ class Point:
         now = time.monotonic()
         fresh = [tag for tag, stamp in self.ticks.items() if now - stamp < FRESH_FOR]
         return dict(id=self.id, model=self.model, manufacturer=self.vendor, node=str(self.node),
+                    device_type=self.kind,
                     endpoint=self.ep, name=self.name or self.model or f"Matter · {self.ep}",
                     online=self.available and bool(fresh),
                     controls=list(self.paths.values()), values={k:self.values[k] for k in fresh},
@@ -179,7 +203,8 @@ class Driver:
             if not p.paths:
                 continue
             previous = self.points.get(p.id)
-            if previous and previous.kind == p.kind and previous.paths == p.paths:
+            # Never let the reply of a pre-disconnect read revive this endpoint.
+            if previous and previous.available and previous.kind == p.kind and previous.paths == p.paths:
                 previous.model, previous.vendor, previous.name = p.model, p.vendor, p.name
                 p = previous
             p.available = data.get("available") is True
@@ -231,6 +256,7 @@ class Driver:
         require(p.available and self.points.get(p.id) is p, "offline")
         result = await self.link.call("read", {"node_id":p.node, "attribute_paths":paths,
                                               "fabric_filtered":True}, timeout=4)
+        self._valid()
         require(p.available and self.points.get(p.id) is p, "offline")
         require(isinstance(result, dict) and isinstance(result.get("attributes"),dict), "failed")
         return result["attributes"]
@@ -241,17 +267,23 @@ class Driver:
             for path in p.paths:
                 p.observe(path, attrs.get(path))
             require(p.values, "failed")
+            p.retry = 5
+            p.next_read = time.monotonic() + 90
         except BaseException:
             p.expire()
+            p.next_read = time.monotonic() + p.retry
+            p.retry = min(90, p.retry * 2)
             raise
         finally:
-            p.next_read = time.monotonic() + 90
             self.changed()
 
     async def _write(self, p, tag, value):
         require(tag in ("power", "brightness") and tag in p.paths.values(), "denied")
         require(type(value) is int and 0 <= value <= (1 if tag == "power" else 100), "invalid")
-        require(p.row()["online"], "offline")
+        row = p.row()
+        # OnOff must be fresh. CurrentLevel is nullable on first power-up:
+        # an absolute target is admissible, but only its readback confirms it.
+        require(row["online"] and "power" in row["values"], "offline")
         # A remove/recommission event can be delayed. Check the controller's
         # commissioning identity separately from a fresh device descriptor.
         meta = await self.link.call("get_node", {"node_id": p.node}, timeout=2)
@@ -327,6 +359,7 @@ class Driver:
         now = time.monotonic()
         found = self.discovered if now - self.discovered_at < 60 else []
         return dict(info=f"Matter · API {self.link.schema} · {len(self.points)}",
+                    configured_endpoints=len(self.rules), active_endpoints=len(self.points),
                     seconds=max(0,math.ceil(self.deadline-now)), mode="scan" if self.deadline else "",
                     devices=[p.row() for p in self.points.values()], discovered=found, result=self.result)
 

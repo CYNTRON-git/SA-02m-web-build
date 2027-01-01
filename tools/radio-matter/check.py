@@ -38,9 +38,10 @@ async def main():
         data, = await link.call("get_nodes")
         assert added["node_id"] == data["node_id"] and data["available"]
         print("PASS on-network commissioning")
-        rule = dict(node=str(data["node_id"]), endpoint=1, commissioned=data["date_commissioned"], write=True)
+        rules = [dict(node=str(data["node_id"]), endpoint=ep, commissioned=data["date_commissioned"],
+                      write=ep == 1) for ep in (1, 2, 3, 4)]
         with Path("/etc/sa02m-matter.json").open("x") as config:
-            json.dump(dict(compressed_fabric_id=str(link.fabric), endpoints=[rule]), config)
+            json.dump(dict(compressed_fabric_id=str(link.fabric), endpoints=rules), config)
     finally:
         await link.close()
     hub = Hub(Path("/lab"), Path("/lab"), discover=lambda: [])
@@ -55,21 +56,35 @@ async def main():
         await hub.maintain()
         assert hub.slots["matter"].online
 
-        def current():
-            row, = hub.status()["protocols"]["matter"]["devices"]
+        def current(ep=1):
+            rows = hub.status()["protocols"]["matter"]["devices"]
+            row, = [r for r in rows if r["endpoint"] == ep]
             return row
 
-        async with asyncio.timeout(12):
-            while not current()["online"]:
+        view = hub.status()["protocols"]["matter"]
+        assert view["active_endpoints"] == view["configured_endpoints"] == 4
+        async with asyncio.timeout(24):
+            while not all(current(ep)["online"] for ep in range(1, 5)):
                 await asyncio.sleep(.05)
         assert current()["values"]["power"] == 0
+        expected = {2: {"leak": 1}, 3: {"smoke": 1},
+                    4: {"voltage": 230.4, "electrical_power": 84.5, "energy": 2.56}}
+        for ep, readings in expected.items():
+            row = current(ep)
+            assert row["values"] == readings, ep
+            result = await hub.mqtt_dispatch(dict(action="set", id=row["id"], control="power", value=1))
+            assert not result["ok"]
+            print(f"PASS endpoint {ep} {readings}, switch command rejected")
         for name, value in (("power", 1), ("brightness", 50), ("brightness", 0),
                             ("brightness", 80), ("power", 0)):
             result = await hub.mqtt_dispatch(dict(action="set", id=current()["id"], control=name, value=value))
             assert result["ok"], result["error"]
             assert current()["values"][name] == value
-            saved, = json.loads(hub.home.read_bytes())["devices"]
-            assert saved["values"][name] == value
+            saved = {row["id"]:row for row in json.loads(hub.home.read_bytes())["devices"]}
+            assert saved[current()["id"]]["values"][name] == value
+            assert len(saved) == 4
+            for ep, readings in expected.items():
+                assert saved[current(ep)["id"]]["values"] == readings
             print(f"PASS Hub mqtt_dispatch → {name} = {value} confirmed by new read in Home")
     finally:
         await hub.shutdown()

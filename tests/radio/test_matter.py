@@ -153,6 +153,16 @@ class DriverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.node["attributes"]["1/8/0"], 127)
         self.assertEqual(self.driver.status()["devices"][0]["values"]["brightness"], 0)
 
+    async def test_first_dimming_target_after_nullable_level(self):
+        self.node["attributes"]["1/8/0"] = None
+        self.node["attributes"]["1/6/0"] = True
+        row, = await self.open()
+        await self.wait(lambda: self.driver.status()["devices"][0]["online"])
+        self.assertNotIn("brightness", self.driver.status()["devices"][0]["values"])
+        await self.driver.command(dict(action="set", id=row["id"], control="brightness", value=65))
+        self.assertEqual(self.driver.status()["devices"][0]["values"]["brightness"], 65)
+        self.assertEqual([r["command"] for r in self.sent].count("device_command"), 1)
+
     async def test_dynamic_bridge_rejected(self):
         self.node["is_bridge"] = True
         self.assertEqual(await self.open(), [])

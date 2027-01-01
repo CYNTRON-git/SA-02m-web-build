@@ -317,6 +317,11 @@ if [ "${SA02M_WIFI5:-0}" = 1 ]; then
     sa02m_run_module 17-wifi5.sh || exit 1
 fi
 
+# Built-in USB device port. Preserve opt-outs on upgrade.
+if [ "${SA02M_USB_SSH:-1}" = 1 ] && [ -f "$SCRIPT_DIR/scripts/18-usb-ssh.sh" ]; then
+    sa02m_run_module 18-usb-ssh.sh || exit 1
+fi
+
 # Devices tab (DTV / CE-02m-3 widgets + history) — after MQTT so cache path exists
 if [ "${SA02M_SKIP_DEVICES:-0}" != "1" ] && [ -f "$SCRIPT_DIR/scripts/11-devices.sh" ]; then
     log INFO "──── Устройства ДТВ/СЭ: API + logger ────"

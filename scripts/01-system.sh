@@ -135,14 +135,9 @@ fi
 # любом ttyS ломает протокол — на serial-порту одновременно нельзя иметь
 # login-prompt и Modbus-мастер.
 #
-# ttyGS0 (USB gadget serial через Type-C) — планируется как единственный
-# отладочный serial, но требует CONFIG_USB_GADGET / CONFIG_USB_G_SERIAL /
-# CONFIG_USB_CONFIGFS_ACM в ядре. Текущее WB 5.10.35-sa02m+ собрано без них
-# (`# CONFIG_USB_GADGET is not set`) → /dev/ttyGS0 физически не создаётся.
-# Пока (Фаза 1) — оставляем getty@ttyGS0/serial-getty@ttyGS0 masked; после
-# пересборки ядра (Фаза 2) — enable serial-getty@ttyGS0.
-#
-# Единственный поддерживаемый способ отладки: SSH через Ethernet.
+# USB0 in peripheral mode exposes g_serial on the radio2 kernels. Keep both
+# getty units masked so only the authenticated USB transport can take ttyGS0.
+# SSH over Ethernet remains independently available.
 
 # Mask ВСЕХ serial-getty@ttyS* (S0..S7) — не должно быть login-prompt на COM.
 for n in 0 1 2 3 4 5 6 7; do
@@ -161,16 +156,10 @@ rm -f /etc/systemd/system/getty.target.wants/getty@ttyS*.service \
 # docs/contracts/uboot-boot-script.md. So the generator raises no serial-getty
 # on ttyS0; the mask stays as insurance against a bootargs rollback.
 
-# ttyGS0: пока kernel без USB_GADGET — mask, чтобы systemd не пытался запускать
-# getty на несуществующем устройстве. При пересборке ядра — раскомментировать
-# два systemctl unmask/enable ниже.
 systemctl disable "serial-getty@ttyGS0" 2>/dev/null || true
 systemctl mask    "serial-getty@ttyGS0" 2>/dev/null || true
 systemctl disable "getty@ttyGS0"        2>/dev/null || true
 systemctl mask    "getty@ttyGS0"        2>/dev/null || true
-# TODO(Phase 2, после kernel rebuild с CONFIG_USB_GADGET):
-#   systemctl unmask serial-getty@ttyGS0.service
-#   systemctl enable serial-getty@ttyGS0.service
 rm -f /etc/systemd/system/getty.target.wants/getty@ttyGS0.service \
       /etc/systemd/system/serial-getty.target.wants/serial-getty@ttyGS0.service 2>/dev/null || true
 

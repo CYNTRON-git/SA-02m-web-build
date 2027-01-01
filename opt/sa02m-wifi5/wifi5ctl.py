@@ -21,24 +21,30 @@ def main():
     connect.add_argument('ssid')
     connect.add_argument('target_ip',help='Private master IPv4 or public TCP probe IPv4 in WAN modes')
     connect.add_argument('--mode',choices=('master','local','gateway'),default='master')
-    connect.add_argument('--lan',choices=('eth0','eth1'))
-    connect.add_argument('--lan-cidr')
+    sharing=sub.add_parser('sharing')
+    sharing.add_argument('mode',choices=('local','gateway'))
+    for cmd in (connect,sharing):
+        cmd.add_argument('--lan',action='append',choices=('eth0','eth1','br-sa'),default=[])
+        cmd.add_argument('--lan-cidr',action='append',default=[])
+    sub.add_parser('ethernet').add_argument('bridge',choices=('status','apply','separate'))
     connect.add_argument('--target-port',type=int)
     connect.add_argument('--bssid',default='')
     connect.add_argument('--security',choices=('wpa2','sae'),default='wpa2')
     data=vars(parser.parse_args())
-    if data['action']=='connect':
+    if data['action']=='ethernet':
+        del data['action']
+    if data.get('action') in ('connect','sharing'):
+        ports,cidrs=data.pop('lan'),data.pop('lan_cidr')
+        if data['mode']=='gateway':
+            if not ports or len(ports)!=len(cidrs) or len(set(ports))!=len(ports) or ('br-sa' in ports and len(ports)>1):
+                parser.error('Gateway requires one --lan and --lan-cidr per port or one bridge')
+            data['lans']=[dict(iface=port,cidr=cidr) for port,cidr in zip(ports,cidrs)]
+            data['confirm_gateway']=True
+        elif ports or cidrs:
+            parser.error('LAN is only supported for gateway')
+    if data.get('action')=='connect':
         if not sys.stdin.isatty():
             raise SystemExit('An interactive terminal is required.')
-        if data['mode']=='gateway':
-            if not data['lan'] or not data['lan_cidr']:
-                parser.error('Gateway requires a dedicated --lan and --lan-cidr')
-            if input(f"Share IPv4 only with {data['lan']} {data['lan_cidr']}? Type YES: ")!='YES':
-                return 1
-            data['confirm_gateway']=True
-        else:
-            if data.pop('lan') or data.pop('lan_cidr'):
-                parser.error('LAN is only supported for gateway')
         if data['mode']!='master':
             data['probe_ip']=data.pop('target_ip')
             data['probe_port']=data.pop('target_port') or 443

@@ -35,6 +35,16 @@ case "${REQUEST_METHOD:-GET}" in
         # This branch emits its own headers only AFTER the mutation below, so
         # headers are NOT yet on the wire here — web_csrf_require prints its own.
         web_csrf_require
+        if [ -e /run/sa02m-etherlink/change.lock ]; then
+            if ! { exec 8</run/sa02m-etherlink/change.lock; } || ! flock -n -x 8; then
+                printf 'Content-Type: application/json\r\n\r\n{"ok":false,"error":"network_busy"}\n'
+                exit 0
+            fi
+        fi
+        if [ -e /run/sa02m-etherlink/active ] || [ -e /run/sa02m-etherlink/shared ]; then
+            printf 'Content-Type: application/json\r\n\r\n{"ok":false,"error":"network_busy"}\n'
+            exit 0
+        fi
         read -r -n "${CONTENT_LENGTH:-0}" POST_DATA
         VARIANT=$(printf '%s' "$POST_DATA" \
             | sed 's/.*variant=\([^&]*\).*/\1/' \

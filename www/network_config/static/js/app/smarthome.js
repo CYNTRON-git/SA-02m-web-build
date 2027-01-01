@@ -2559,7 +2559,16 @@ async function shOpenRadio(id) {
     row._shTouched = true;
   });
   const bright = bindings.some(([, m]) => m.zigbee === 'wb_brightness');
-  shRadioTitle(dev.name || id, bright ? 'devices.types.light' : SH_KINDS[bindings[0][1].zigbee].type);
+  let type = bright ? 'devices.types.light' : SH_KINDS[bindings[0][1].zigbee].type;
+  if (dev.type === 'matter') {
+    // A single Matter endpoint may report several measurements. Pick its main
+    // function even when the first channel happens to be a battery or voltage.
+    const kinds = new Set(bindings.map(([, m]) => m.zigbee));
+    const principal = ['smoke', 'water_leak', 'electricity_meter'].find(key => kinds.has(key));
+    if (bright || kinds.has('switch')) type = 'devices.types.light';
+    else if (principal) type = SH_KINDS[principal].type;
+  }
+  shRadioTitle(dev.name || id, type);
   shSyncButtonExport();
   $('sh-dev-name').focus();
 }

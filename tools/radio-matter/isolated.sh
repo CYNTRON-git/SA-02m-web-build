@@ -12,7 +12,7 @@ export COPYFILE_DISABLE=1
 tar "${flags[@]}" --exclude='*.map' --exclude='*/dist/cjs*' --exclude='*.ts' \
     -C "$deps" node_modules linux \
     -C "$here" fixture.mjs check.py \
-    -C "$root/opt/sa02m-radio" matter.py matter_link.py network.py zcl.py discovery.py hub.py service.py extension.py bridge.py zboss_worker.py \
+    -C "$root/opt/sa02m-radio" matter.py matter_link.py network.py zcl.py discovery.py demand.py hub.py service.py extension.py bridge.py zboss_worker.py \
   | docker run --rm --platform linux/amd64 --network none --tmpfs /lab:rw,nosuid,nodev,size=430m,exec \
     --env HOME=/lab --user 0 --cap-add NET_ADMIN -i cyntron-build:cloud-node22 \
     bash -c '

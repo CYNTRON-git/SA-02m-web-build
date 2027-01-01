@@ -94,6 +94,52 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
     if (key !== 'zigbee') paint();
     else el('results').hidden = true;
   }
+  const meterTags = ['voltage', 'electrical_power', 'energy'];
+  const alarmTags = ['leak', 'smoke'];
+  const any = (device, keys) => keys.some(tag => device.controls?.includes(tag));
+  function matterLamp(device) {
+    // A missing type is the original admitted snapshot. An explicit unknown
+    // type cannot turn a meter, lock or outlet into a controllable light.
+    return device.controls?.includes('power') && (!own(device,'device_type') ||
+      [0x0100,0x0101,0x010c,0x010d].includes(device.device_type));
+  }
+  function matterAction(device,tag) {
+    return !!device && matterLamp(device) && device.controls.includes(tag) &&
+      (tag === 'power' || (tag === 'brightness' && device.device_type !== 0x0100));
+  }
+  function matterType(d) {
+    if (matterLamp(d)) return matterAction(d,'brightness') ? 'Свет с регулировкой яркости' : 'Освещение';
+    if (d.controls?.includes('smoke')) return 'Датчик дыма';
+    if (d.controls?.includes('leak')) return 'Датчик протечки воды';
+    if (d.controls?.includes('energy')) return 'Счётчик электроэнергии';
+    if (any(d,meterTags)) return 'Электрические измерения';
+    if (d.controls?.includes('contact')) return 'Датчик открытия';
+    if (d.controls?.includes('occupancy')) return 'Датчик движения';
+    if (any(d,['temperature','humidity','pressure'])) return 'Климат-датчик';
+    return 'Только чтение';
+  }
+  function showMatter(online) {
+    const section=el('matter'), stats=el('matter-metrics');
+    section.hidden=current !== 'matter';
+    stats.hidden=section.hidden || !online || bad;
+    if (stats.hidden) {stats.replaceChildren();return;}
+    const devices=protocol.devices;
+    const metrics=[
+      ['Узлы',new Set(devices.filter(d=>d.node != null).map(d=>String(d.node))).size],
+      ['На связи',devices.filter(d=>d.online).length+' / '+devices.length],
+      ['Управление светом',devices.filter(matterLamp).length],
+      ['Назначено в профиле',Number.isSafeInteger(protocol.configured_endpoints)?protocol.configured_endpoints:'—']
+    ];
+    const signature=JSON.stringify([language,metrics]);
+    if (stats.children.length && stats.dataset.signature === signature) return;
+    stats.dataset.signature=signature;
+    stats.replaceChildren();
+    for(const [name,value] of metrics){
+      const pair=node('div');
+      pair.append(node('dt',null,uiT(name)),node('dd',null,value));
+      stats.append(pair);
+    }
+  }
   function filter() {
     const query = el('query').value.toLowerCase().trim();
     const type = el('filter').value;
@@ -102,6 +148,7 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
       const d = item.device;
       const keep = ({
         all:true, saved:d.saved, new:!d.saved, signal:d.online, offline:!d.online,
+        light:matterLamp(d), meter:any(d,meterTags), alarm:any(d,alarmTags), sensor:!matterLamp(d),
         network:d.id.startsWith('th_p_'), neighbor:d.id.startsWith('th_n_'),
         low:d.battery_low || (Number.isFinite(d.values?.battery) && d.values.battery <= 20)
       })[type];
@@ -112,6 +159,7 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
       (count === cache.size ? String(count) : count + ' / ' + cache.size));
     el('empty').hidden = count > 0;
     put(el('empty'),uiT(cache.size ? 'Совпадений нет.' : protocol.mode ? 'Поиск…' :
+      current === 'matter' ? 'Нет доступных конечных точек. Проверьте назначения на сервере и обновите сеть.' :
       current === 'zwave' ? 'Нет узлов. Добавьте первое устройство.' : 'Здесь появятся результаты поиска.'));
   }
   el('query').oninput = filter;
@@ -130,7 +178,9 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
       : device.saved ? 'Сохранено' : 'В сети';
     badge(status, state, off ? 'unk' : 'ok');
     head.append(title,status);
-    const data = [device.manufacturer, device.model, device.node && 'Node '+device.node, device.endpoint && 'EP '+device.endpoint,
+    const matter=current === 'matter';
+    const writable=!matter || matterLamp(device);
+    const data = [matter && uiT(matterType(device)),device.manufacturer, device.model, device.node && 'Node '+device.node, device.endpoint && 'EP '+device.endpoint,
       device.security, device.address,
       device.details,device.uuid, device.channel && uiT('Канал')+' '+device.channel,
       Number.isFinite(device.rssi) ? device.rssi+' dBm' : null].filter(Boolean).join(' · ');
@@ -139,9 +189,12 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
     host.append(head,meta);
     const stats = node('dl','zb-values');
     for (const tag of device.controls || []) {
-      if (!own(fields,tag)) continue;
+      if (!own(fields,tag) || (matter && ['power','brightness'].includes(tag) && !matterAction(device,tag))) continue;
       const field = node('div');
-      field.append(node('dt',null,uiT(fields[tag][0])),node('dd',null,format(tag,device.values[tag])));
+      const value = matter && off ? undefined : device.values?.[tag];
+      const alarm = matter && alarmTags.includes(tag) && value === 1;
+      field.append(node('dt',null,uiT(fields[tag][0])),
+        node('dd',alarm ? 'badge badge-warn' : null,format(tag,value)));
       stats.appendChild(field);
     }
     if (stats.children.length) host.appendChild(stats);
@@ -151,6 +204,12 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
       String(device.kind || '').startsWith('mesh-') ? 'Обнаружена служба Mesh. Требуется отдельная настройка сети.' :
       current === 'ble' && !device.saved && !device.can_save ? 'Только обнаружение' : '';
     if (note) host.appendChild(node('p','zb-note',uiT(note)));
+    if (matter && !writable) {
+      const warning = any(device,alarmTags) ? 'Только наблюдение. Не заменяет штатную систему сигнализации.' :
+        any(device,meterTags) ? 'Измерения доступны только для чтения. Переключение нагрузки отключено.' :
+        'Только чтение';
+      host.appendChild(node('p','zb-note',uiT(warning)));
+    }
     if (device.last_seen) host.appendChild(node('p','zb-note',uiT('Последняя связь')+' · '+
       new Date(device.last_seen*1000).toLocaleString(document.documentElement.lang)));
     const tools = node('div','zb-row zb-left rf-actions');
@@ -159,11 +218,11 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
       btn.disabled = !!blocked || !enabled;
     };
     if (current === 'ble' && !device.saved && device.can_save) button('save',true);
-    if (managed && !device.secure && device.controls.includes('power')) {
-      button(device.values.power ? 'off' : 'on',true,off || protocol.mode);
+    if (managed && writable && !device.secure && device.controls.includes('power')) {
+      button(device.values?.power ? 'off' : 'on',true,off || protocol.mode || (matter && ![0,1].includes(device.values?.power)));
     }
-    if (managed && !device.secure && device.controls.includes('brightness')) {
-      button('brightness',false,off || protocol.mode);
+    if (managed && !device.secure && device.controls.includes('brightness') && (!matter || matterAction(device,'brightness'))) {
+      button('brightness',false,off || protocol.mode || (matter && !Number.isFinite(device.values?.brightness)));
     }
     if ((managed && !device.secure) || device.can_read) button('read',false,
       managed && !!protocol.mode);
@@ -177,6 +236,8 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
   function showInventory() {
     const choices = {all:'Все устройства',signal:'В сети',offline:'Нет связи',low:'Низкий заряд'};
     if (current === 'ble') Object.assign(choices,{saved:'Сохранённые',new:'Найденные'});
+    if (current === 'matter') Object.assign(choices,{light:'Освещение',meter:'Электрические измерения',
+      alarm:'Дым и протечки',sensor:'Только чтение'});
     const filters = current === 'thread' ? {all:'Все',network:'Сети',neighbor:'Соседи'} : choices;
     selectOptions(el('filter'),Object.entries(filters).map(([k,v])=>[k,uiT(v)]));
     const ids = new Set();
@@ -220,6 +281,7 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
     badge(el('state'), bad ? 'Нет данных' : states[protocol.state] || 'Нет данных',
       bad ? 'unk' : online ? 'ok' : protocol.error ? 'warn' : 'unk');
     const issue = adapter?.issue || protocol.error;
+    showMatter(online);
     const s2 = adapter?.backend === 'zwave-js' || protocol.backend === 'zwave-js';
     const hint = protocol.result && own(results,protocol.result) ? results[protocol.result] : hints[s2?'s2':current];
     put(el('info'), protocol.info || (s2 ? 'Z-Wave JS · S2' : ''));
@@ -236,7 +298,10 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
       }
       resultList.dataset.signature = fingerprint;
     }
-    const alternative = current === 'matter' && ['connection','dependencies','offline'].includes(issue)
+    const alternative = current === 'matter' && ['identity','mismatch','denied'].includes(issue)
+      ? 'Проверьте идентификатор сети Matter, список разрешённых узлов и права доступа к серверу.'
+      : current === 'matter' && issue === 'unsupported' ? 'Проверьте совместимость версии Matter Server.'
+      : current === 'matter' && ['connection','dependencies','offline'].includes(issue)
       ? 'Проверьте Matter Server и доступность локального сокета.'
       : s2 && ['connection','dependencies','offline'].includes(issue)
         ? 'Проверьте Z-Wave JS и профиль контроллера. Прямое управление портом отключено.'
@@ -271,7 +336,8 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
     clearInterval(tick);
     el('progress').hidden = bad || !protocol.mode;
     if (!el('progress').hidden) {
-      el('progress').max = protocol.mode === 'scan' && current === 'zwave' ? 120 : current === 'thread'?10:60;
+      el('progress').max = current === 'matter' ? 30 :
+        protocol.mode === 'scan' && current === 'zwave' ? 120 : current === 'thread'?10:60;
       end = Date.now()+1000*protocol.seconds;
       countdown();
       tick = setInterval(countdown,1000);
@@ -306,6 +372,12 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
     if (pending && (!enabled || ![...radio,...data.adapters].some(a => a.id === pending.adapter &&
         a.generation === pending.generation && a.backend === pending.backend && (!a.issue || pending.action === 'stop')) ||
         (pending.id && !data.protocols?.[current]?.devices.some(d => d.id === pending.id)))) dialog.close();
+    if(pending?.protocol==='matter' && pending.action==='brightness'){
+      const owner=data.protocols?.matter;
+      const item=owner?.devices?.find(d=>d.id===pending.id);
+      if(owner?.state!=='online'||owner.mode||!item?.online||!matterAction(item,'brightness')||
+         !Number.isFinite(item.values?.brightness)) dialog.close();
+    }
     switchTo(present.has(current) ? current : keys[0] || 'zigbee');
   }
   function confirm(actionName, target, d) {
