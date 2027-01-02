@@ -29,28 +29,35 @@ class CameraBoundary(unittest.TestCase):
         self.assertNotIn("/sa02m-cameras/catalog", self.site)
         self.assertNotRegex(self.site + self.routes + self.gate, r"\bsatisfy\s+any\s*;")
         locations = re.findall(r"^location (.+?) \{\n(.*?)^\}", self.routes, re.M | re.S)
+        endpoint, check = locations.pop()
+        self.assertEqual(endpoint, "= /_camera_session")
+        self.assertIn("internal;", check.splitlines())
+        self.assertIn("proxy_pass http://unix:/run/sa02m-camera-settings/session.sock:/_camera_session;", check.splitlines())
+        for line in ("proxy_set_header Cookie $http_cookie;", "proxy_method GET;", "proxy_pass_request_body off;",
+                     'proxy_set_header Content-Length "";', "proxy_pass_request_headers off;"):
+            self.assertIn(line, check.splitlines())
         self.assertEqual([name for name, _ in locations],
-                         ["= /api/cameras/v1/catalog.json", "^~ /api/cameras/v1/", "= /api/cameras/v1/settings"])
+                         ["= /api/cameras/v1/catalog.json", "^~ /api/cameras/v1/", "= /api/cameras/v1/settings",
+                          "= /api/cameras/v1/discover"])
         for _, body in locations:
             self.assertIn("include /etc/sa02m-cameras/gate.inc;", body.splitlines())
             self.assertNotRegex(body + self.gate, r"\bauth_request\s+off|\breturn\s+[23]|\brewrite\s")
         self.assertIn("alias /etc/sa02m-cameras/catalog.json;", locations[0][1].splitlines())
         for _, body in locations[:2]:
             self.assertIn("if (-f /etc/sa02m-cameras/.camera-transaction) { return 503; }", body.splitlines())
-        editor = locations[2][1].splitlines()
-        self.assertIn("proxy_pass http://unix:/run/sa02m-camera-settings/api.sock;", editor)
-        self.assertIn("proxy_pass_request_headers off;", editor)
-        self.assertIn("proxy_set_header Cookie $http_cookie;", editor)
-        self.assertIn("proxy_set_header X-SA02M-CSRF $http_x_sa02m_csrf;", editor)
-        self.assertNotIn("include /etc/sa02m-cameras/nginx.inc;", editor)
+        for _, upstream in locations[2:]:
+            editor = upstream.splitlines()
+            self.assertIn("proxy_pass http://unix:/run/sa02m-camera-settings/api.sock;", editor)
+            self.assertIn("proxy_pass_request_headers off;", editor)
+            self.assertIn("proxy_set_header Cookie $http_cookie;", editor)
+            self.assertIn("proxy_set_header X-SA02M-CSRF $http_x_sa02m_csrf;", editor)
+            self.assertNotIn("include /etc/sa02m-cameras/nginx.inc;", editor)
+        self.assertIn("client_max_body_size 1k;", locations[3][1].splitlines())
+        self.assertIn("proxy_read_timeout 15s;", locations[3][1].splitlines())
         self.assertIn("limit_conn sa02m_camera_sess 6;", self.gate.splitlines())
         self.assertEqual(re.findall(r"^(?:allow|deny|auth_request) .*?;", self.gate, re.M),
                          ["allow 10.0.0.0/8;", "allow 172.16.0.0/12;", "allow 192.168.0.0/16;",
-                          "deny all;", "auth_request /_auth_check;"])
-        check = re.search(r"^location = /_auth_check \{\n(.*?)^\}", self.site, re.M | re.S)[1]
-        self.assertIn("internal;", check.splitlines())
-        self.assertRegex(check, r"fastcgi_param\s+SCRIPT_FILENAME\s+\$document_root/cgi-bin/auth_check[.]cgi;")
-        self.assertRegex(check, r"fastcgi_param\s+HTTP_COOKIE\s+\$http_cookie;")
+                          "deny all;", "auth_request /_camera_session;"])
         self.assertNotRegex(check, r"\breturn\s+2")
 
     def test_boundary_headers_and_methods(self):
@@ -63,8 +70,8 @@ class CameraBoundary(unittest.TestCase):
         for value in ("0", "cross-site", "same-site", "CROSS-SITE", "same-origin,cross-site", "other"):
             self.assertFalse(re.search(site, value, re.I | re.ASCII))
         methods = re.findall(r'if \(\$request_method !~ (\S+)\) \{ return 405; \}', self.routes)
-        self.assertEqual(len(methods), 3)
-        for method, allowed in zip(methods, (("GET", "HEAD"), ("GET", "HEAD"), ("GET", "PUT"))):
+        self.assertEqual(len(methods), 4)
+        for method, allowed in zip(methods, (("GET", "HEAD"), ("GET", "HEAD"), ("GET", "PUT"), ("POST",))):
             for value in ("GET", "HEAD", "POST", "PUT", "OPTIONS", "DELETE", "TARGET", "HEADX"):
                 self.assertEqual(bool(re.search(method, value)), value in allowed)
         for clause in ('add_header Cache-Control "private, no-store" always;',

@@ -112,7 +112,7 @@ def stage(cameras: list[dict], directory: Path) -> None:
     ):
         with (directory / filename).open("x", encoding="utf-8") as stream:
             os.fchmod(stream.fileno(), 0o600)
-            stream.write(data + "\n")
+            stream.write(data + "\n" if data else "")
             if filename == "catalog.json":
                 os.fchown(stream.fileno(), -1, group)
                 os.fchmod(stream.fileno(), 0o640)
@@ -122,14 +122,19 @@ def stage(cameras: list[dict], directory: Path) -> None:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("input", type=Path)
+    parser.add_argument("--empty", action="store_true", help="initialize without pre-approved sources")
+    parser.add_argument("input", type=Path, nargs="?")
     parser.add_argument("output_directory", type=Path)
     args = parser.parse_args()
-    try:
-        with args.input.open("rb") as stream:
-            cameras = validate(stream.read(MAX_BYTES + 1))
-    except (OSError, ValueError, RecursionError):
-        parser.error("invalid or unreadable camera registry")
+    if args.empty == (args.input is not None):
+        parser.error("choose one registry file or --empty")
+    cameras = []
+    if args.input is not None:
+        try:
+            with args.input.open("rb") as stream:
+                cameras = validate(stream.read(MAX_BYTES + 1))
+        except (OSError, ValueError, RecursionError):
+            parser.error("invalid or unreadable camera registry")
     try:
         stage(cameras, args.output_directory)
     except (OSError, KeyError):

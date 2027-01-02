@@ -114,3 +114,34 @@
 @media (max-height: 470px) {
   #camera-settings-dialog .mqtt-modal-head, #camera-settings-dialog .mqtt-modal-foot { padding: 4px 12px; }
 }
+
+/* Discovery hints stay next to the selected profile even while the form scrolls. */
+#camera-fields .camera-fields-grid { margin: 16px 0 0; }
+#camera-fields #camera-hint, #camera-profile-info { overflow-wrap: anywhere; margin-top: 6px; }
+#camera-profile-info { color: var(--text); }
+.camera-stream-heading { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+#camera-fields .camera-stream-heading label { margin: 0; }
+#camera-recommended {
+  border-radius: var(--radius-pill);
+  padding: 2px 9px;
+  font-size: .82rem;
+  font-weight: 600;
+  background: var(--chip-cyan-bg);
+  color: var(--chip-cyan-fg);
+}
+#camera-fields[aria-busy="true"] #camera-hint { color: var(--text); }
+#camera-choose { margin-bottom: 14px; border-bottom: 1px solid var(--border); }
+#camera-fields .camera-chooser:has(#camera-add[hidden]) { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 380px) {
+  #camera-dialog .mqtt-modal-head, #camera-settings-dialog .mqtt-modal-head { padding-inline: 10px; }
+  #camera-settings, #camera-back, #camera-discover { padding-inline: 8px; }
+}
+#camera-fields #camera-hint.camera-warning {
+  padding: 10px;
+  color: var(--text);
+  background: var(--badge-warn-bg);
+  border: 1px solid var(--badge-warn-border);
+  border-left: 4px solid var(--yellow);
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+}

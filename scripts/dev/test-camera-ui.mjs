@@ -27,6 +27,14 @@ try {
     {...example.cameras[1], host:'192.168.23.2', path:'/live/1'}
   ]};
   const writes = [];
+  const checks = [];
+  const profiles = [
+    {path:'/live/0', codec:'H264', width:1920, height:1080, fps:30, audio:null, supported:true},
+    {path:'/live/1', codec:'H264', width:704, height:576, fps:25, audio:'PCMA', supported:true},
+    {path:'/live/2', codec:'H265', width:1280, height:720, fps:null, audio:null, supported:false}
+  ];
+  let releaseLate, omitPrior = false;
+  const late = new Promise(resolve => { releaseLate = resolve; });
   let rejected = null;
   await context.addCookies([{name:'sa02m_csrf', value:csrf, url:origin}]);
   await context.route('**/*', async route => {
@@ -37,6 +45,30 @@ try {
     }
     if (url.pathname.startsWith(api) || url.pathname.includes('/vendor/')) requests.push(url.pathname);
     if (url.pathname === api + 'catalog.json') return route.fulfill({status, json:catalog});
+    if (url.pathname === api + 'discover') {
+      const req = route.request();
+      assert.equal(req.method(), 'POST');
+      assert.equal(req.headers()['x-sa02m-csrf'], csrf);
+      const body = req.postDataJSON();
+      assert.deepEqual(Object.keys(body), ['host']);
+      const {host} = body;
+      checks.push(host);
+      const result = {host, name:'Luckfox Ultra W', profiles, recommended:'/live/1', error:null};
+      if (host === '10.2.3.10') return route.fulfill({json:{...result, name:'', profiles:[profiles[0]], recommended:''}});
+      if (host === '10.2.3.9' && omitPrior) return route.fulfill({json:{...result, profiles:[profiles[1]]}});
+      if (host === '10.2.3.4') {
+        await late;
+        return route.fulfill({json:{...result, name:'late camera'}}).catch(() => {});
+      }
+      if (host === '10.2.3.5') return route.fulfill({json:{...result, profiles:[], error:'auth_required'}});
+      if (host === '10.2.3.6') return route.fulfill({json:{...result, profiles:[profiles[2]], error:'unsupported_codec'}});
+      if (host === '10.2.3.7') return route.fulfill({status:429,json:{error:'rate_limited'}});
+      if (host === '10.1.2.3') return route.fulfill({json:{...result, profiles:[profiles[1]]}});
+      if (host === '10.2.3.8') return route.fulfill({json:{...result, profiles:[
+        '/live/1?token=bad', '//evil', '/a/../b', 'rtsp://address', '/$MTX_QUERY'
+      ].map(path => ({...profiles[1], path}))}});
+      return route.fulfill({json:result});
+    }
     if (url.pathname === api + 'settings') {
       const request = route.request();
       if (request.method() === 'GET') return route.fulfill({json:settings});
@@ -192,7 +224,10 @@ try {
   assert.equal(await page.inputValue('#camera-edit-select'), 'hall_2');
   assert.equal(await save.isDisabled(), true);
   assert.equal(await page.evaluate(() => document.querySelector('#camera-id').readOnly), true);
-  assert.deepEqual(await page.locator('#camera-host option').allTextContents(), settings.allowed_hosts);
+  assert.deepEqual(await page.locator('#camera-hosts option').allTextContents(), settings.allowed_hosts);
+  assert.deepEqual(checks, []);
+  assert.equal(await page.inputValue('#camera-path'), '/live/1');
+  assert.equal(await page.isDisabled('#camera-path'), true);
   for (const [width, height] of [[320,568], [812,375], [1280,720]]) {
     await page.setViewportSize({width, height});
     const geometry = await page.evaluate(() => {
@@ -206,20 +241,104 @@ try {
     });
     assert(geometry, 'settings geometry ' + width);
   }
+  await page.evaluate(() => document.querySelector('#sh-dev-room').append(new Option('Test Lab', 'office')));
   await page.click('#camera-add');
-  await page.fill('#camera-id', 'garage');
+  const ip = page.locator('#camera-host');
+  const stream = page.locator('#camera-path');
+  const probe = page.locator('#camera-discover');
+  const hint = text => page.waitForFunction(expected => document.querySelector('#camera-hint').textContent.includes(expected), text);
+  const chooseHost = async host => {
+    await ip.fill('');
+    await ip.pressSequentially(host);
+    await ip.press('Enter');
+  };
+  assert.equal(await page.locator('#camera-id').isVisible(), false);
+  assert.equal(await ip.inputValue(), '');
+  assert.equal(await page.inputValue('#camera-room'), 'Home');
+  assert((await page.locator('#camera-rooms option').allTextContents()).includes('Test Lab'));
+  for (const address of ['127.0.0.1', '203.0.113.5', '10.0.0.255', '10.0.0.0', '10.0.0.01', '10.0.1', '10.2.3.4:554']) {
+    await chooseHost(address);
+    await hint('Enter the local camera IP address');
+    assert.equal(await save.isDisabled(), true);
+  }
+  assert.deepEqual(checks, []);
+  // The first response comes back after the second. A late check must not
+  // replace the active IP's profiles or the operator's handwritten text.
+  await ip.fill('');
+  await ip.pressSequentially('10.2.3.1');
+  await page.waitForTimeout(1000); // An intermediate valid IP must not start discovery.
+  await ip.pressSequentially('0');
+  await page.waitForTimeout(1000);
+  assert.deepEqual(checks, []);
+  await ip.fill('');
+  await ip.pressSequentially('10.2.3.4');
+  const first = page.waitForRequest(r => r.url().endsWith('discover'));
+  await ip.press('Tab');
+  await first;
+  await ip.fill('10.2.3.9');
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await stream.isDisabled(), true);
+  await page.waitForSelector('#camera-save:enabled');
+  releaseLate();
+  assert.deepEqual(checks, ['10.2.3.4','10.2.3.9']);
+  assert.equal(await stream.inputValue(), '/live/1');
+  assert.equal(await name.inputValue(), 'Luckfox Ultra W');
+  const generatedId = await page.inputValue('#camera-id');
+  assert.match(generatedId, /^cam-[a-f0-9]{16}$/);
+  assert.equal(await page.locator('#camera-recommended').isVisible(), true);
+  assert.match(await page.textContent('#camera-profile-info'), /704×576.*H264.*25 fps.*PCMA.*Video only/);
+  assert.equal(await page.locator('#camera-path option').count(), 3);
+  assert.equal(await page.locator('#camera-path option').last().isDisabled(), true);
+  for (const [width, height] of [[320,568], [375,812], [812,375], [1280,720]]) {
+    await page.setViewportSize({width, height});
+    const fits = await page.evaluate(() => {
+      const form = document.querySelector('#camera-edit-form');
+      const controls = ['host', 'path', 'name', 'room', 'discover', 'save', 'back', 'recommended', 'profile-info'];
+      return form.scrollWidth <= form.clientWidth + 1 && controls.every(id => {
+        const node = document.getElementById('camera-' + id);
+        node.scrollIntoView({block:'nearest'});
+        const r = node.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+      });
+    });
+    assert(fits, 'discovered stream geometry ' + width);
+  }
+  await stream.selectOption('/live/0');
+  assert.equal(await page.locator('#camera-recommended').isVisible(), false);
+  await stream.evaluate(el => {el.value = '/live/2'; el.dispatchEvent(new Event('change'));});
+  assert.equal(await save.isDisabled(), true);
   await name.fill('Garage');
   await page.fill('#camera-room', 'Parking');
-  for (const path of ['/live/1?token=bad', '//evil', '/a/../b', 'rtsp://address', '/$MTX_QUERY']) {
-    await page.fill('#camera-path', path);
-    await save.click();
-    await editCheck('Enter the stream path, for example /live/1');
+  for (const [address, message] of [
+    ['10.2.3.5','requires a password'],
+    ['10.2.3.6','No compatible stream'],
+    ['10.2.3.7','Too many checks'],
+    ['10.2.3.8','No streams found'],
+    ['10.1.2.3','This stream is already listed']
+  ]) {
+    await chooseHost(address);
+    await hint(message);
+    assert.equal(await save.isDisabled(), true);
+    assert.equal(await stream.isDisabled(), true);
+    assert.equal(await name.inputValue(), 'Garage');
   }
-  await page.fill('#camera-path', '/live/1');
-  await save.click();
-  await editCheck('This stream is already listed');
   assert.equal(writes.length, 0);
-  await page.fill('#camera-path', '/video/2');
+  await ip.fill('');
+  await ip.pressSequentially('10.2.3.9');
+  await probe.click();
+  await page.waitForSelector('#camera-save:enabled');
+  assert.equal(await name.inputValue(), 'Garage');
+  assert.equal(await page.inputValue('#camera-room'), 'Parking');
+  await stream.selectOption('/live/0');
+  await hint('may affect recording');
+  assert(await page.isVisible('#camera-hint.camera-warning'));
+  let confirmation = '';
+  page.once('dialog', d => { confirmation = d.message(); return d.dismiss(); });
+  await save.click();
+  assert.match(confirmation, /main stream.*network load.*recorder/);
+  assert.equal(writes.length, 0);
+  page.once('dialog', d => d.accept());
+  console.log('camera discovery, host changes, errors and profile selection OK');
   await page.evaluate(() => {
     const button = document.querySelector('#camera-save');
     button.click();
@@ -228,7 +347,22 @@ try {
   await editCheck('Saved');
   assert.equal(writes.length, 1);
   assert.equal(settings.cameras.length, 3);
-  assert.equal(await page.inputValue('#camera-edit-select'), 'garage');
+  assert.equal(await page.inputValue('#camera-edit-select'), generatedId);
+  assert.deepEqual(writes[0].cameras[2], {id:generatedId, name:'Garage', room:'Parking', host:'10.2.3.9', path:'/live/0'});
+  // A disappearing /live/0 must not be silently replaced with /live/1.
+  omitPrior = true;
+  await probe.click();
+  await page.waitForSelector('#camera-path:enabled');
+  await hint('previous stream is unavailable');
+  assert.equal(await stream.inputValue(), '');
+  assert.equal(await save.isDisabled(), true);
+  omitPrior = false;
+  await probe.click();
+  await hint('Select a stream manually');
+  assert.equal(await stream.inputValue(), '');
+  await stream.selectOption('/live/0');
+  assert.equal(await name.inputValue(), 'Garage');
+  assert.equal(await save.isDisabled(), true);
   await name.fill('Driveway');
   page.once('dialog', d => d.dismiss());
   await page.click('#camera-back');
@@ -257,11 +391,11 @@ try {
   await editCheck('Saved');
   assert.equal(writes.at(-1).revision, 'v-new');
   await page.click('#camera-back');
-  assert.equal(await page.locator('[data-camera-id=garage] strong').textContent(), 'Driveway');
+  assert.equal(await page.locator('[data-camera-id=' + generatedId + '] strong').textContent(), 'Driveway');
   assert.equal(await page.evaluate(() => runs.length), beforeSettings);
   await toggle.click();
   await check('Live');
-  assert.equal(await page.evaluate(() => runs[runs.length-1].url), 'api/cameras/v1/garage/index.m3u8');
+  assert.equal(await page.evaluate(() => runs[runs.length-1].url), 'api/cameras/v1/' + generatedId + '/index.m3u8');
   await page.click('#camera-settings');
   await page.waitForSelector('#camera-edit-select:enabled');
   assert.equal(await page.evaluate(() => runs.every(run => run.destroyed)), true);
@@ -276,8 +410,56 @@ try {
   }
   await page.click('#camera-back');
   await check('No cameras have been added');
-  await page.click('#camera-close');
+  assert.equal(await page.textContent('#camera-settings'), 'Add camera');
+  await page.setViewportSize({width:320,height:568});
+  await page.evaluate(() => window.sa02mI18n.setLang('ru'));
+  await check('Камеры ещё не добавлены');
+  assert.equal(await page.textContent('#camera-settings'), 'Добавить камеру');
+  assert(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+  await page.click('#camera-settings');
+  await page.waitForSelector('#camera-host:enabled');
+  assert.equal(await ip.inputValue(), '');
+  assert.equal(await page.locator('#camera-choose').isVisible(), false);
+  assert.equal(await save.isDisabled(), true);
   assert.equal(await page.locator('#camera-widgets').isVisible(), false);
+  // End-to-end default path on an empty panel: type only an IP and save.
+  await ip.fill('10.2.3.9');
+  await page.waitForSelector('#camera-save:enabled');
+  assert.match(await page.textContent('#camera-profile-info'), /704×576.*H264.*25 кадр/);
+  await save.click();
+  await editCheck('Сохранено');
+  assert.equal(settings.cameras.length, 1);
+  assert.equal(settings.cameras[0].name, 'Luckfox Ultra W');
+  assert.equal(settings.cameras[0].host, '10.2.3.9');
+  assert.equal(settings.cameras[0].path, '/live/1');
+  assert(settings.cameras[0].room);
+  await page.click('#camera-add');
+  await ip.fill('10.2.3.9');
+  await hint('Рекомендуемый поток уже добавлен');
+  assert.equal(await stream.inputValue(), '');
+  assert.equal(await save.isDisabled(), true);
+  const otherId = await page.inputValue('#camera-id');
+  assert.match(otherId, /^cam-[a-f0-9]{16}$/);
+  assert.notEqual(otherId, settings.cameras[0].id);
+  await stream.selectOption('/live/0');
+  await hint('может повлиять на запись');
+  assert.equal(await save.isDisabled(), false);
+  await chooseHost('10.2.3.10');
+  await hint('Выберите поток вручную');
+  assert.equal(await name.inputValue(), 'Камера 1');
+  assert.equal(await page.inputValue('#camera-id'), otherId);
+  assert(!JSON.stringify([otherId, await name.inputValue()]).includes('10.2.3.10'));
+  console.log('no intermediate IP checks, opaque IDs, neutral camera name OK');
+  assert.equal(await stream.inputValue(), '');
+  assert.equal(await save.isDisabled(), true);
+  await stream.selectOption('/live/0');
+  await hint('может повлиять на запись');
+  assert.equal(await save.isDisabled(), false);
+  console.log('no automatic main stream, duplicate, missing path, manual selection and confirmation OK');
+  page.once('dialog', d => d.accept());
+  await page.click('#camera-back');
+  await page.click('#camera-close');
+  await page.evaluate(() => window.sa02mI18n.setLang('en'));
   await page.evaluate(() => switchTab('dashboard'));
   console.log('camera settings, conflict, playback recovery and widget selection OK');
   catalog = {cameras:[{name:'malformed', id:'../bad'}]};

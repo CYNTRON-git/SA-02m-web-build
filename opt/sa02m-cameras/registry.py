@@ -14,6 +14,7 @@ import subprocess
 import time
 
 import configure
+import discover
 
 DIRECTORY = Path("/etc/sa02m-cameras")
 LOCK = Path("/var/lib/sa02m-update/update.lock")
@@ -88,7 +89,7 @@ def _locked(path):
 
 def _hosts(directory):
     lines = _read(directory / "allowed-hosts").splitlines()
-    if not 1 <= len(lines) <= 64 or len(set(lines)) != len(lines):
+    if len(lines) > 64 or len(set(lines)) != len(lines):
         raise ValueError("invalid host list")
     return [configure.private_host(host) for host in lines]
 
@@ -110,29 +111,38 @@ def _unpack(files, hosts):
     public = []
     for camera in cameras:
         host = configure.SOURCE.fullmatch(camera["source"])[1]
-        if host not in hosts:
-            raise ValueError("source outside local policy")
         path = camera["source"].split(":554", 1)[1]
         public.append(dict(id=camera["id"], name=camera["name"], room=camera["room"], host=host, path=path))
-    view = {"cameras": public, "allowed_hosts": hosts}
+    # The union is a display hint. An installed, auto-detected camera
+    # authorizes only its own stream, never another path on the same host.
+    known_hosts = set(hosts).union(c["host"] for c in public)
+    view = {"cameras": public, "allowed_hosts": sorted(known_hosts)}
     view["revision"] = hashlib.sha256(_encode(view)).hexdigest()
     return view, password
 
 
-def _submitted(body, view):
+def _submitted(body, view, verified):
     if (not isinstance(body, dict) or set(body) != {"revision", "cameras"}
-            or not isinstance(body["revision"], str) or not isinstance(body["cameras"], list)):
+            or not isinstance(body["revision"], str) or not isinstance(body["cameras"], list)
+            or len(body["cameras"]) > configure.MAX_CAMERAS):
         raise Rejected(400, "invalid_settings")
     if body["revision"] != view["revision"]:
         raise Rejected(409, "stale_revision")
+    existing = {(cam["host"], cam["path"]) for cam in view["cameras"]}
     cameras = []
     for item in body["cameras"]:
         if (not isinstance(item, dict) or set(item) != {"id", "name", "room", "host", "path"}
                 or not all(isinstance(v, str) for v in item.values())):
             raise Rejected(400, "invalid_settings")
-        if item["host"] not in view["allowed_hosts"]:
-            raise Rejected(403, "host_not_allowed")
+        pair = (item["host"], item["path"])
         source = "rtsp://" + item["host"] + ":554" + item["path"]
+        if pair not in existing:
+            if not discover.validate_host(item["host"]):
+                raise Rejected(403, "host_not_allowed")
+            if len(source) > 256 or not configure.SOURCE.fullmatch(source):
+                raise Rejected(400, "invalid_settings")
+            if pair not in verified:
+                raise Rejected(403, "host_not_allowed")
         cameras.append(dict(id=item["id"], name=item["name"], room=item["room"], source=source))
     try:
         return configure.check_sources(cameras, allow_empty=True)
@@ -224,7 +234,7 @@ class Registry:
                 _trusted_directory(self.directory)
                 self._recover(_hosts(self.directory))
 
-    def request(self, *, update=False, body=None):
+    def request(self, *, update=False, body=None, discoveries=None, session=None):
         with _locked(self.lock):
             _trusted_directory(self.directory)
             hosts = _hosts(self.directory)
@@ -233,9 +243,14 @@ class Registry:
             view, password = _unpack(previous, hosts)
             if not update:
                 return view
-            cameras = _submitted(body, view)
+            verified = discoveries.verified(session) if discoveries is not None else frozenset()
+            cameras = _submitted(body, view, verified)
             if body["cameras"] == view["cameras"]:
                 return view
+            # Invalidate even if the final directory sync is inconclusive.
+            if discoveries is not None:
+                old = {(c["host"], c["path"]) for c in view["cameras"]}
+                discoveries.forget_removed(old - {(c["host"], c["path"]) for c in body["cameras"]})
             config = configure.relay(cameras, password)
             labels = configure.public_catalog(cameras)
             if config == json.loads(previous[RELAY]):

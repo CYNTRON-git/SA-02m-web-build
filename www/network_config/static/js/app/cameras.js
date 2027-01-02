@@ -196,6 +196,7 @@
     });
     widgets.textContent = select.textContent = '';
     widgets.hidden = select.disabled = !choices.length;
+    label(settings, choices.length ? 'Настройки' : 'Добавить камеру');
     toggle.disabled = false;
     select.append(...choices);
     if (preferred && choices.some(option => option.value === preferred)) select.value = preferred;
@@ -229,6 +230,7 @@
   async function loadCatalog() {
     if (catalog) return;
     clearCatalog();
+    label(settings, 'Настройки');
     settings.disabled = !editor || location.pathname.startsWith('/devcfg/');
     label(toggle, 'Смотреть');
     if (location.pathname.startsWith('/devcfg/')) {
