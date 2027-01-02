@@ -37,7 +37,8 @@ class CameraConfig(unittest.TestCase):
     def test_only_labels_public_and_only_one_local_reader_principal(self):
         cameras = [CAMERA, dict(CAMERA, id="rear-2", source="rtsp://172.31.42.125:554/h264")]
         self.run_cli({"cameras": cameras})
-        expected = {"mediamtx.yml": 0o600, "nginx.inc": 0o600, "catalog.json": 0o640}
+        expected = {"mediamtx.yml": 0o600, "nginx.inc": 0o600, "catalog.json": 0o640, "allowed-hosts": 0o600}
+        self.assertEqual((self.dest / "allowed-hosts").read_text().splitlines(), ["172.31.42.125", "192.168.50.20"])
         self.assertEqual({p.name for p in self.dest.iterdir()}, set(expected))
         self.assertEqual(stat.S_IMODE(self.dest.stat().st_mode), 0o750)
         for name, mode in expected.items():
@@ -72,7 +73,7 @@ class CameraConfig(unittest.TestCase):
         self.assertEqual(cfg["hlsDirectory"], "")
         self.assertEqual(cfg["hlsVariant"], "fmp4")
         self.assertEqual(cfg["hlsMuxerCloseAfter"], "12s")
-        self.assertIn(cfg["hlsSegmentCount"], range(3, 6))
+        self.assertEqual(cfg["hlsSegmentCount"], 6)
         self.assertEqual(cfg["hlsSegmentMaxSize"], "2M")
         self.assertEqual(cfg["pathDefaults"]["rtspTransport"], "tcp")
         self.assertEqual(cfg["pathDefaults"]["sourceOnDemandCloseAfter"], "3s")

@@ -19,6 +19,10 @@ let _boardVariant = 'sa02m-1eth';
 (function () {
   const hasCookie = document.cookie.split(';').some(c => c.trim().startsWith('session_token='));
   if (!hasCookie && !window.location.pathname.includes('login')) {
+    // Keep only the fixed destination, never an arbitrary redirect or camera data.
+    if (window.location.hash === '#cameras') {
+      try { sessionStorage.setItem('sa02m-open-cameras', '1'); } catch (e) { /* private mode */ }
+    }
     window.location.replace('login.html');
   }
 })();
@@ -445,6 +449,7 @@ function systemLoadSub(key) {
     return;
   }
   if (key === 'home') {
+    if (window.cameraTabInit) window.cameraTabInit();
     if (window.aliceTabInit) window.aliceTabInit();
     setTimeout(function () {
       if (gen !== _systemLoadGen) return;
@@ -538,6 +543,17 @@ function applyDeepLinkTab() {
   if (!tab) {
     var m = (location.search || '').match(/[?&]tab=([^&]+)/);
     if (m) { try { tab = decodeURIComponent(m[1]); } catch (e) { tab = m[1]; } }
+  }
+  if (document.cookie.split(';').some(c => c.trim().startsWith('session_token='))) {
+    try {
+      if (!tab && sessionStorage.getItem('sa02m-open-cameras') === '1') tab = 'cameras';
+      sessionStorage.removeItem('sa02m-open-cameras');
+    } catch (e) { /* private mode */ }
+    if (tab === 'cameras' && window.openCameras) {
+      systemSelectSub('home');
+      window.openCameras();
+      return;
+    }
   }
   if (tab === 'cloud') {
     systemSelectSub('cloud');

@@ -26,14 +26,24 @@ def unique_object(pairs):
     return obj
 
 
+def private_host(value: str) -> str:
+    address = ipaddress.IPv4Address(value)
+    if str(address) != value or not any(address in subnet for subnet in LAN):
+        raise ValueError("invalid source address")
+    return value
+
+
 def validate(raw: bytes) -> list[dict]:
     if len(raw) > MAX_BYTES:
         raise ValueError("input too large")
     obj = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
     if not isinstance(obj, dict) or set(obj) != {"cameras"}:
         raise ValueError("expected cameras")
-    cameras = obj["cameras"]
-    if not isinstance(cameras, list) or not 1 <= len(cameras) <= MAX_CAMERAS:
+    return check_sources(obj["cameras"], allow_empty=False)
+
+
+def check_sources(cameras, *, allow_empty: bool) -> list[dict]:
+    if not isinstance(cameras, list) or len(cameras) > MAX_CAMERAS or (not cameras and not allow_empty):
         raise ValueError("invalid camera count")
     ids, sources = set(), set()
     for item in cameras:
@@ -53,9 +63,7 @@ def validate(raw: bytes) -> list[dict]:
         match = SOURCE.fullmatch(source)
         if not match or len(source) > 256 or source in sources:
             raise ValueError("invalid source")
-        address = ipaddress.IPv4Address(match[1])
-        if str(address) != match[1] or not any(address in subnet for subnet in LAN):
-            raise ValueError("invalid source address")
+        private_host(match[1])
         sources.add(source)
     return cameras
 
@@ -73,7 +81,7 @@ def relay(cameras: list[dict], password: str) -> dict:
         "srt": False, "moq": False,
         "hls": True, "hlsAddress": "127.0.0.1:986", "hlsAllowOrigins": [],
         "hlsAlwaysRemux": False, "hlsVariant": "fmp4",
-        "hlsSegmentCount": 4, "hlsSegmentDuration": "1s",
+        "hlsSegmentCount": 6, "hlsSegmentDuration": "1s",
         "hlsSegmentMaxSize": "2M", "hlsDirectory": "", "hlsMuxerCloseAfter": "12s",
         "pathDefaults": {
             "record": False, "rtspTransport": "tcp",
@@ -84,17 +92,22 @@ def relay(cameras: list[dict], password: str) -> dict:
     }
 
 
+def public_catalog(cameras: list[dict]) -> dict:
+    return {"cameras": [{k: c[k] for k in ("id", "name", "room")} for c in cameras]}
+
+
 def stage(cameras: list[dict], directory: Path) -> None:
     # The parent is root-controlled. Never overwrite or follow an existing destination.
     group = grp.getgrnam("www-data").gr_gid if os.geteuid() == 0 else os.getegid()
     password = secrets.token_hex(32)
     token = base64.b64encode(("panel:" + password).encode("ascii")).decode("ascii")
-    catalog = {"cameras": [{k: c[k] for k in ("id", "name", "room")} for c in cameras]}
+    hosts = sorted({SOURCE.fullmatch(c["source"])[1] for c in cameras})
     directory.mkdir(mode=0o700)
     for filename, data in (
         ("mediamtx.yml", json.dumps(relay(cameras, password), indent=2)),
         ("nginx.inc", f'proxy_set_header Authorization "Basic {token}";'),
-        ("catalog.json", json.dumps(catalog, ensure_ascii=False)),
+        ("allowed-hosts", "\n".join(hosts)),
+        ("catalog.json", json.dumps(public_catalog(cameras), ensure_ascii=False)),
     ):
         with (directory / filename).open("x", encoding="utf-8") as stream:
             os.fchmod(stream.fileno(), 0o600)

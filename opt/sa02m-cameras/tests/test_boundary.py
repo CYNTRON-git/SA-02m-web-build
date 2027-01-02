@@ -30,11 +30,20 @@ class CameraBoundary(unittest.TestCase):
         self.assertNotRegex(self.site + self.routes + self.gate, r"\bsatisfy\s+any\s*;")
         locations = re.findall(r"^location (.+?) \{\n(.*?)^\}", self.routes, re.M | re.S)
         self.assertEqual([name for name, _ in locations],
-                         ["= /api/cameras/v1/catalog.json", "^~ /api/cameras/v1/"])
+                         ["= /api/cameras/v1/catalog.json", "^~ /api/cameras/v1/", "= /api/cameras/v1/settings"])
         for _, body in locations:
             self.assertIn("include /etc/sa02m-cameras/gate.inc;", body.splitlines())
             self.assertNotRegex(body + self.gate, r"\bauth_request\s+off|\breturn\s+[23]|\brewrite\s")
         self.assertIn("alias /etc/sa02m-cameras/catalog.json;", locations[0][1].splitlines())
+        for _, body in locations[:2]:
+            self.assertIn("if (-f /etc/sa02m-cameras/.camera-transaction) { return 503; }", body.splitlines())
+        editor = locations[2][1].splitlines()
+        self.assertIn("proxy_pass http://unix:/run/sa02m-camera-settings/api.sock;", editor)
+        self.assertIn("proxy_pass_request_headers off;", editor)
+        self.assertIn("proxy_set_header Cookie $http_cookie;", editor)
+        self.assertIn("proxy_set_header X-SA02M-CSRF $http_x_sa02m_csrf;", editor)
+        self.assertNotIn("include /etc/sa02m-cameras/nginx.inc;", editor)
+        self.assertIn("limit_conn sa02m_camera_sess 6;", self.gate.splitlines())
         self.assertEqual(re.findall(r"^(?:allow|deny|auth_request) .*?;", self.gate, re.M),
                          ["allow 10.0.0.0/8;", "allow 172.16.0.0/12;", "allow 192.168.0.0/16;",
                           "deny all;", "auth_request /_auth_check;"])
@@ -53,9 +62,11 @@ class CameraBoundary(unittest.TestCase):
             self.assertTrue(re.search(site, value, re.I | re.ASCII))
         for value in ("0", "cross-site", "same-site", "CROSS-SITE", "same-origin,cross-site", "other"):
             self.assertFalse(re.search(site, value, re.I | re.ASCII))
-        method = re.search(r'if \(\$request_method !~ (\S+)\) \{ return 405; \}', self.gate)[1]
-        for value in ("GET", "HEAD", "POST", "PUT", "OPTIONS", "DELETE", "TARGET", "HEADX"):
-            self.assertEqual(bool(re.search(method, value)), value in ("GET", "HEAD"))
+        methods = re.findall(r'if \(\$request_method !~ (\S+)\) \{ return 405; \}', self.routes)
+        self.assertEqual(len(methods), 3)
+        for method, allowed in zip(methods, (("GET", "HEAD"), ("GET", "HEAD"), ("GET", "PUT"))):
+            for value in ("GET", "HEAD", "POST", "PUT", "OPTIONS", "DELETE", "TARGET", "HEADX"):
+                self.assertEqual(bool(re.search(method, value)), value in allowed)
         for clause in ('add_header Cache-Control "private, no-store" always;',
                        'add_header Cross-Origin-Resource-Policy "same-origin" always;', 'access_log off;'):
             self.assertIn(clause, self.gate.splitlines())
@@ -90,7 +101,7 @@ class CameraBoundary(unittest.TestCase):
                           'proxy_set_header Content-Length "";', "include /etc/sa02m-cameras/nginx.inc;",
                           "proxy_ignore_headers X-Accel-Redirect;"):
             self.assertIn(directive, self.routes.splitlines())
-        self.assertNotRegex(self.routes, r"proxy_set_header\s+(?:Authorization|Cookie|Origin|X-Forwarded-)")
+        self.assertNotRegex(self.routes.split("location = /api/cameras/v1/settings")[0], r"proxy_set_header\s+(?:Authorization|Cookie|Origin|X-Forwarded-)")
         for header in ("Set-Cookie", "Access-Control-Allow-Origin", "WWW-Authenticate", "Location"):
             self.assertIn(f"proxy_hide_header {header};", self.routes.splitlines())
 
@@ -132,8 +143,8 @@ systemctl() {
     stop) : > "stopped-$2" ;;
     is-active)
       if [ -f "stopped-$2" ]; then
-        if [ "$2" = sa02m-cameras.service ]; then echo "$AFTER"; else echo inactive; fi
-      elif [ "$2" = sa02m-cameras.service ]; then echo "$BEFORE"
+        if [ "$2" = "$TARGET" ]; then echo "$AFTER"; else echo inactive; fi
+      elif [ "$2" = "$TARGET" ]; then echo "$BEFORE"
       elif [ "$2" = homekit ]; then echo active
       else echo inactive; fi ;;
     start) return 0 ;;
@@ -150,9 +161,11 @@ fr_safe() {
   if [ -L "$2/$3" ] || [ -f "$2/$3" ]; then /bin/unlink "$2/$3"; fi
 }
 """
-    FILES = ("routes.v1.conf", "catalog.json", "mediamtx.yml", "nginx.inc", "gate.inc")
+    FILES = ("routes.v1.conf", "catalog.json", "mediamtx.yml", "nginx.inc", "gate.inc",
+             "allowed-hosts", ".camera-next", ".camera-transaction")
 
-    def execute(self, *, before="active", after="inactive", refuse="", invalid="", success=True, race=False):
+    def execute(self, *, before="active", after="inactive", refuse="", invalid="", success=True,
+                race=False, target="sa02m-cameras.service"):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             registry = root / "registry"
@@ -186,7 +199,7 @@ fr_safe() {
             run = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-c", code], timeout=5,
                                  capture_output=True, cwd=root, env={"PATH": "/nonexistent",
                                  "DEST": str(registry), "BEFORE": before, "AFTER": after,
-                                 "REFUSE": refuse, "RACE": str(int(race))})
+                                 "REFUSE": refuse, "RACE": str(int(race)), "TARGET": target})
             self.assertEqual(run.returncode, 0 if success else 1, run.stderr)
             self.assertEqual(sentinel.read_bytes(), b"keep")
             for owner in owners:
@@ -207,6 +220,7 @@ fr_safe() {
             with self.subTest(invalid=invalid):
                 trace = self.execute(invalid=invalid, success=invalid == "absent")
                 self.assertNotIn("sa02m-cameras.service", " ".join(trace))
+                self.assertNotIn("sa02m-camera-settings.service", " ".join(trace))
                 self.assertNotIn("remove", " ".join(trace))
 
     def test_camera_refusal_keeps_all_owner_files_and_rolls_back_only_active_units(self):
@@ -221,8 +235,18 @@ fr_safe() {
                         expected.append("start sa02m-cameras.service")
                     self.assertEqual([x for x in trace if x.startswith("start ")], expected)
 
+    def test_settings_refusal_preserves_camera_configuration_and_owner_state(self):
+        trace = self.execute(target="sa02m-camera-settings.service", after="active", success=False)
+        self.assertIn("stop sa02m-camera-settings.service", trace)
+        self.assertNotIn("stop sa02m-cameras.service", trace)
+        self.assertIn("start sa02m-camera-settings.service", trace)
+        self.assertNotIn("remove", " ".join(trace))
+
     def test_camera_not_resumed_after_success_and_only_registered_files_erased(self):
         trace = self.execute()
+        self.assertEqual([x for x in trace if "sa02m-camera-settings" in x], [
+            "is-active sa02m-camera-settings.service", "stop sa02m-camera-settings.service",
+            "is-active sa02m-camera-settings.service", "is-active sa02m-camera-settings.service"])
         self.assertEqual([x for x in trace if "sa02m-cameras" in x or x.startswith("remove ")], [
             "is-active sa02m-cameras.service", "stop sa02m-cameras.service",
             "is-active sa02m-cameras.service", *["remove " + name for name in self.FILES],

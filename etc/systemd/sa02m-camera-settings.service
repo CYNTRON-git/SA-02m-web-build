@@ -1,0 +1,38 @@
+[Unit]
+Description=SA-02m local camera settings
+After=local-fs.target
+ConditionPathExists=/etc/sa02m-cameras/allowed-hosts
+ConditionFileIsExecutable=/opt/sa02m-cameras/mediamtx
+
+[Service]
+Type=exec
+User=root
+Group=www-data
+RuntimeDirectory=sa02m-camera-settings
+RuntimeDirectoryMode=0750
+UMask=0077
+ExecStart=/usr/bin/python3 -IB /opt/sa02m-cameras/settings.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+PrivateTmp=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/etc/sa02m-cameras /var/lib/sa02m-update
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+MemoryMax=48M
+MemorySwapMax=0
+CPUQuota=50%
+TasksMax=24
+LimitCORE=0
+Environment=GOMAXPROCS=1 GOMEMLIMIT=16MiB
+
+[Install]
+WantedBy=multi-user.target

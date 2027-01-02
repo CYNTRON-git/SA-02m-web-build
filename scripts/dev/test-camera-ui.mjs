@@ -21,6 +21,14 @@ try {
   const context = await browser.newContext({viewport: {width: 1280, height: 720}});
   await context.addCookies([{name:'session_token', value:'test', url:origin}]);
   let catalog = example, status = 200;
+  const csrf = 'a'.repeat(64);
+  let settings = {revision:'v1', allowed_hosts:['10.1.2.3', '192.168.23.2'], cameras:[
+    {...example.cameras[0], host:'10.1.2.3', path:'/live/1'},
+    {...example.cameras[1], host:'192.168.23.2', path:'/live/1'}
+  ]};
+  const writes = [];
+  let rejected = null;
+  await context.addCookies([{name:'sa02m_csrf', value:csrf, url:origin}]);
   await context.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) {
@@ -29,6 +37,21 @@ try {
     }
     if (url.pathname.startsWith(api) || url.pathname.includes('/vendor/')) requests.push(url.pathname);
     if (url.pathname === api + 'catalog.json') return route.fulfill({status, json:catalog});
+    if (url.pathname === api + 'settings') {
+      const request = route.request();
+      if (request.method() === 'GET') return route.fulfill({json:settings});
+      assert.equal(request.method(), 'PUT');
+      assert.equal(request.headers()['x-sa02m-csrf'], csrf);
+      const body = request.postDataJSON();
+      assert.deepEqual(Object.keys(body).sort(), ['cameras', 'revision']);
+      writes.push(body);
+      if (rejected) return route.fulfill(rejected);
+      assert.equal(body.revision, settings.revision);
+      settings = {...settings, cameras:body.cameras, revision:'revision-' + writes.length};
+      catalog = {cameras:settings.cameras.map(({id, name, room}) => ({id, name, room}))};
+      return route.fulfill({json:settings});
+    }
+    if (url.pathname === '/login.html') return route.fulfill({path:path.join(web, 'login.html')});
     if (url.pathname.startsWith(api)) return route.fulfill({status:403, body:''});
     if (url.pathname === '/') return route.fulfill({path:path.join(web, 'index.html')});
     if (url.pathname.startsWith('/static/')) return route.fulfill({path:path.join(web, url.pathname)});
@@ -47,8 +70,10 @@ try {
     await page.waitForSelector('#camera-toggle:enabled');
   }
   await page.goto(origin);
-  await page.evaluate(() => systemSelectSub('home'));
   assert.deepEqual(requests, []);
+  await page.evaluate(() => systemSelectSub('home'));
+  await page.waitForSelector('#camera-widgets [data-camera-id=office]');
+  assert.deepEqual(requests, [api + 'catalog.json']);
   await open();
   assert.deepEqual(requests, [api + 'catalog.json']);
   assert.deepEqual(await select.locator('option').allTextContents(), ['Luckfox · Офис', '<b>Hall</b> · Камеры']);
@@ -131,7 +156,132 @@ try {
   await dialog.waitFor({state:'hidden'});
   assert.equal(await page.evaluate(() => runs.length === 5 && runs.every(r => r.destroyed)), true);
   await page.evaluate(() => systemSelectSub('home'));
+  await page.click('#camera-widgets [data-camera-id=hall_2]');
+  await check('Live');
+  assert.equal(await select.inputValue(), 'hall_2');
+  assert.equal(await page.locator('[data-camera-id=hall_2] .camera-widget-state').textContent(), 'Live');
+  assert(!requests.includes(api + 'settings'));
+  const fakeError = payload => page.evaluate(data => runs[runs.length - 1].handlers.error('', data), payload);
+  for (const error of [
+    {fatal:false, details:'fragLoadError', response:{code:404}},
+    {fatal:true, response:{code:429}},
+    {fatal:true, type:'mediaError'}
+  ]) {
+    const before = await page.evaluate(() => runs.length);
+    await fakeError(error);
+    await check('Reconnecting to live video…');
+    await check('Live');
+    assert.equal(await page.evaluate(() => runs.length), before + 1);
+    assert.equal(await page.evaluate(() => runs[runs.length - 2].destroyed), true);
+    await fakeError(error);
+    await check('Could not receive video from the camera');
+    await toggle.click();
+    await check('Live');
+  }
+  await fakeError({fatal:true, response:{code:429}});
+  await check('Reconnecting to live video…');
+  await toggle.click();
+  await check('Playback stopped');
+  const beforeSettings = await page.evaluate(() => runs.length);
+  await page.click('#camera-settings');
+  await page.waitForSelector('#camera-name:enabled');
+  const editCheck = text => page.waitForFunction(expected =>
+    document.querySelector('#camera-edit-status').textContent === expected, text);
+  const save = page.locator('#camera-save');
+  const name = page.locator('#camera-name');
+  assert.equal(await page.inputValue('#camera-edit-select'), 'hall_2');
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await page.evaluate(() => document.querySelector('#camera-id').readOnly), true);
+  assert.deepEqual(await page.locator('#camera-host option').allTextContents(), settings.allowed_hosts);
+  for (const [width, height] of [[320,568], [812,375], [1280,720]]) {
+    await page.setViewportSize({width, height});
+    const geometry = await page.evaluate(() => {
+      const modal = document.querySelector('#camera-settings-dialog');
+      const form = document.querySelector('#camera-edit-form');
+      const buttons = [modal, ...modal.querySelectorAll('.mqtt-modal-foot button:not([hidden]), #camera-back')];
+      return form.scrollWidth <= form.clientWidth + 1 && buttons.every(node => {
+        const r = node.getBoundingClientRect();
+        return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+      });
+    });
+    assert(geometry, 'settings geometry ' + width);
+  }
+  await page.click('#camera-add');
+  await page.fill('#camera-id', 'garage');
+  await name.fill('Garage');
+  await page.fill('#camera-room', 'Parking');
+  for (const path of ['/live/1?token=bad', '//evil', '/a/../b', 'rtsp://address', '/$MTX_QUERY']) {
+    await page.fill('#camera-path', path);
+    await save.click();
+    await editCheck('Enter the stream path, for example /live/1');
+  }
+  await page.fill('#camera-path', '/live/1');
+  await save.click();
+  await editCheck('This stream is already listed');
+  assert.equal(writes.length, 0);
+  await page.fill('#camera-path', '/video/2');
+  await page.evaluate(() => {
+    const button = document.querySelector('#camera-save');
+    button.click();
+    button.click();
+  });
+  await editCheck('Saved');
+  assert.equal(writes.length, 1);
+  assert.equal(settings.cameras.length, 3);
+  assert.equal(await page.inputValue('#camera-edit-select'), 'garage');
+  await name.fill('Driveway');
+  page.once('dialog', d => d.dismiss());
+  await page.click('#camera-back');
+  assert.equal(await name.inputValue(), 'Driveway');
+  rejected = {status:409, json:{error:'busy'}};
+  await save.click();
+  await editCheck('Settings are busy. Try again later.');
+  assert.equal(await name.inputValue(), 'Driveway');
+  rejected = {status:503, json:{error:'apply_failed'}};
+  await save.click();
+  await editCheck('Could not apply camera settings');
+  assert.equal(await name.inputValue(), 'Driveway');
+  settings = {...settings, revision:'v-new'};
+  rejected = {status:409, json:{error:'stale_revision'}};
+  page.once('dialog', d => d.dismiss());
+  await save.click();
+  await editCheck('The list has changed. Reload it before saving.');
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await name.inputValue(), 'Driveway');
+  rejected = null;
+  page.once('dialog', d => d.accept());
+  await page.click('#camera-reload');
+  await page.waitForFunction(() => document.querySelector('#camera-name').value === 'Garage');
+  await name.fill('Driveway');
+  await save.click();
+  await editCheck('Saved');
+  assert.equal(writes.at(-1).revision, 'v-new');
+  await page.click('#camera-back');
+  assert.equal(await page.locator('[data-camera-id=garage] strong').textContent(), 'Driveway');
+  assert.equal(await page.evaluate(() => runs.length), beforeSettings);
+  await toggle.click();
+  await check('Live');
+  assert.equal(await page.evaluate(() => runs[runs.length-1].url), 'api/cameras/v1/garage/index.m3u8');
+  await page.click('#camera-settings');
+  await page.waitForSelector('#camera-edit-select:enabled');
+  assert.equal(await page.evaluate(() => runs.every(run => run.destroyed)), true);
+  page.once('dialog', d => d.dismiss());
+  await page.click('#camera-delete');
+  assert.equal(settings.cameras.length, 3);
+  for (let count = 2; count >= 0; count--) {
+    page.once('dialog', d => d.accept());
+    await page.click('#camera-delete');
+    await editCheck('Saved');
+    assert.equal(settings.cameras.length, count);
+  }
+  await page.click('#camera-back');
+  await check('No cameras have been added');
+  await page.click('#camera-close');
+  assert.equal(await page.locator('#camera-widgets').isVisible(), false);
+  await page.evaluate(() => switchTab('dashboard'));
+  console.log('camera settings, conflict, playback recovery and widget selection OK');
   catalog = {cameras:[{name:'malformed', id:'../bad'}]};
+  await page.evaluate(() => systemSelectSub('home'));
   await open();
   await check('Could not load cameras');
   assert.equal(await select.locator('option').count(), 0);
@@ -152,6 +302,24 @@ try {
   await check('Cameras are only available on the local network');
   assert.equal(await toggle.isDisabled(), true);
   assert.equal(requests.length, beforeProxy);
+  await page.click('#camera-close');
+  status = 200;
+  catalog = example;
+  await page.goto(origin + '/#cameras');
+  await dialog.waitFor();
+  await page.waitForSelector('#camera-toggle:enabled');
+  await page.click('#camera-close');
+  await context.clearCookies();
+  await page.goto(origin + '/#cameras', {waitUntil:'commit'});
+  await page.reload({waitUntil:'commit'});
+  await page.waitForURL('**/login.html');
+  await context.addCookies([{name:'session_token', value:'new-session', url:origin}]);
+  await page.goto(origin);
+  await dialog.waitFor();
+  await page.waitForSelector('#camera-toggle:enabled');
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('sa02m-open-cameras')), null);
+  assert.equal(await page.evaluate(() => document.querySelector('#camera-video').hasAttribute('src')), false);
+  console.log('camera deep link with and without prior login OK');
   assert.deepEqual(errors, []);
   console.log('camera UI lifecycle OK');
 } finally {

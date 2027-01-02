@@ -7,7 +7,7 @@
 
 ### Unreleased — optional local camera pilot
 
-- **Home.** View a configured H.264 camera over authenticated LAN-only HLS. The optional relay shares one on-demand RTSP reader per profile. See [setup, limits and rollback](docs/contracts/home-cameras.md). The pilot does not change the firmware version.
+- **Home.** Manage allowed cameras and open H.264 room tiles over authenticated LAN-only HLS. The optional relay shares one on-demand RTSP reader per profile. See [setup, limits and rollback](docs/contracts/home-cameras.md). The pilot does not change the firmware version.
 
 ## 1.0.8.15 - USB radios, Wiren Board devices and Home controls (December 2026)
 

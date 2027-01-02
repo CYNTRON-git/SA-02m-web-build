@@ -62,7 +62,8 @@ AU_TOKEN_NAME=upload.token
 # Remove the optional nginx route before the files it includes.
 CAMERA_DIR=/etc/sa02m-cameras
 CAMERA_UNIT=sa02m-cameras.service
-CAMERA_FILES=(routes.v1.conf catalog.json mediamtx.yml nginx.inc gate.inc)
+CAMERA_SETTINGS_UNIT=sa02m-camera-settings.service
+CAMERA_FILES=(routes.v1.conf catalog.json mediamtx.yml nginx.inc gate.inc allowed-hosts .camera-next .camera-transaction)
 # Units phase 1 of erase_owner_state found ACTIVE before it stopped them — the
 # ones a rollback starts again (restart_stopped_units).
 RESTART_UNITS=()
@@ -1427,10 +1428,18 @@ quiesce_cameras() {
   for file in "${CAMERA_FILES[@]}"; do
     erasable_name "$CAMERA_DIR/$file" || fail E_APPLY "Invalid camera file — nothing was erased"
   done
-  remember_if_active "$CAMERA_UNIT"
-  QUIESCED_UNITS+=("$CAMERA_UNIT")
-  reset_control 20 systemctl stop "$CAMERA_UNIT" >/dev/null 2>&1 || true
-  unit_stopped "$CAMERA_UNIT" || fail E_APPLY "Camera relay did not stop — nothing was erased"
+  # The settings service and reset share the update lock. Stop it first
+  # so it cannot accept a request after release of that lock.
+  local unit
+  for unit in "$CAMERA_SETTINGS_UNIT" "$CAMERA_UNIT"; do
+    if [ "$unit" = "$CAMERA_SETTINGS_UNIT" ] && [ ! -e "$CAMERA_DIR/allowed-hosts" ] && [ ! -L "$CAMERA_DIR/allowed-hosts" ]; then
+      continue
+    fi
+    remember_if_active "$unit"
+    QUIESCED_UNITS+=("$unit")
+    reset_control 20 systemctl stop "$unit" >/dev/null 2>&1 || true
+    unit_stopped "$unit" || fail E_APPLY "$unit did not stop — nothing was erased"
+  done
 }
 
 erase_camera_registry() {
@@ -1548,7 +1557,7 @@ resume_quiesced_units() {
     case "$u" in
       "$RULES_UNIT") erase_rules_history ;;
       "$AU_UNIT") erase_audio_upload ;;
-      "$CAMERA_UNIT") erase_camera_registry ;;
+      "$CAMERA_SETTINGS_UNIT"|"$CAMERA_UNIT") erase_camera_registry ;;
     esac
   done
   for u in "${RESUME_UNITS[@]}"; do

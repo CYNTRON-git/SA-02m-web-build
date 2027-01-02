@@ -4,7 +4,7 @@ After=network.target
 ConditionPathExists=/etc/sa02m-cameras/mediamtx.yml
 ConditionFileIsExecutable=/opt/sa02m-cameras/mediamtx
 StartLimitIntervalSec=60
-StartLimitBurst=3
+StartLimitBurst=12
 
 [Service]
 Type=exec

@@ -11,10 +11,10 @@
   <link rel="stylesheet" href="static/css/main.css?v=1.0.8.15&r=radio15">
   <link rel="stylesheet" href="static/css/ethernet-bridge.css?v=1.0.8.15&r=net3">
   <link rel="stylesheet" href="static/css/wifi5.css?v=1.0.8.15&r=net3">
-  <link rel="stylesheet" href="static/css/radio-setup.css?v=1.0.8.15&r=cam1-mg2">
+  <link rel="stylesheet" href="static/css/radio-setup.css?v=1.0.8.15&r=cam2-mg2">
   <link rel="stylesheet" href="static/css/zigbee.css?v=1.0.8.15&r=radio2">
   <link rel="stylesheet" href="static/css/wb-widgets.css?v=1.0.8.15&r=gears3">
-  <link rel="stylesheet" href="static/css/cameras.css?v=1.0.8.15&r=cam1">
+  <link rel="stylesheet" href="static/css/cameras.css?v=1.0.8.15&r=cam2">
   <script>try{var _lt=localStorage.getItem('sa02m-theme')==='light';if(_lt)document.documentElement.setAttribute('data-theme','light');var _m=document.getElementById('theme-color-meta');if(_m)_m.setAttribute('content',_lt?'#ececf3':'#161618');}catch(e){}</script>
 </head>
 <body>
@@ -1015,6 +1015,7 @@
         </div>
 
         <div id="sys-pane-home" class="sys-sub-pane" data-system-pane="home" hidden>
+        <div id="camera-widgets" role="group" aria-label="Камеры" hidden></div>
         <div class="dash-grid system-manage-grid">
             <div class="ctrl-card system-manage-tile system-manage-alice-card" id="sh-card">
               <div class="ctrl-card-main">
@@ -2065,10 +2066,69 @@
   <symbol id="i-siren" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 19v-6a5 5 0 0 1 10 0v6M4 19h16M12 4v2M5.5 7.5l1.4 1.4M18.5 7.5l-1.4 1.4"/></symbol>
   <symbol id="i-generic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12h8M12 8v8"/></symbol>
 </svg>
+<template id="camera-widget-template">
+  <button type="button" class="camera-widget" aria-haspopup="dialog" aria-controls="camera-dialog">
+    <svg aria-hidden="true" viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+      <rect x="2" y="5" width="13" height="14" rx="3"/><path d="M15 10l7-4v12l-7-4z"/>
+    </svg>
+    <span class="camera-widget-label">
+      <strong translate="no"></strong>
+      <span class="camera-widget-room" translate="no"></span>
+      <span class="camera-widget-state" data-i18n="По запросу">По запросу</span>
+    </span>
+    <span class="camera-widget-watch" data-i18n="Смотреть">Смотреть</span>
+  </button>
+</template>
+
+<dialog id="camera-settings-dialog" class="mqtt-modal-dialog" aria-labelledby="camera-settings-title">
+  <div class="mqtt-modal-head">
+    <h3 id="camera-settings-title" data-i18n="Настройки камер">Настройки камер</h3>
+    <button type="button" class="btn btn-sm" id="camera-back" data-i18n="К просмотру">К просмотру</button>
+  </div>
+  <form id="camera-edit-form" class="mqtt-modal-body" autocomplete="off" novalidate>
+    <fieldset disabled id="camera-fields" class="field">
+      <label for="camera-edit-select" data-i18n="Видеокамера">Видеокамера</label>
+      <div class="camera-chooser">
+        <select id="camera-edit-select"></select>
+        <button type="button" class="btn btn-sm" id="camera-add" data-i18n="Добавить">Добавить</button>
+      </div>
+      <div class="camera-fields-grid">
+        <div>
+          <label for="camera-name" data-i18n="Название камеры">Название камеры</label>
+          <input id="camera-name" type="text" required maxlength="64">
+        </div>
+        <div>
+          <label for="camera-room" data-i18n="Комната">Комната</label>
+          <input id="camera-room" type="text" required maxlength="64">
+        </div>
+        <div>
+          <label for="camera-host" data-i18n="IP-адрес">IP-адрес</label>
+          <select id="camera-host" required></select>
+        </div>
+        <div>
+          <label for="camera-path" data-i18n="Путь потока RTSP">Путь потока RTSP</label>
+          <input id="camera-path" type="text" required maxlength="256" autocapitalize="none" spellcheck="false" placeholder="/live/1">
+        </div>
+      </div>
+      <label for="camera-id" data-i18n="Идентификатор камеры">Идентификатор камеры</label>
+      <input id="camera-id" type="text" required maxlength="32" autocapitalize="none" spellcheck="false" aria-describedby="camera-id-hint">
+      <p class="field-hint" id="camera-id-hint" data-i18n="Начните со строчной латинской буквы. Далее допустимы строчные буквы, цифры, дефис и подчёркивание.">Начните со строчной латинской буквы. Далее допустимы строчные буквы, цифры, дефис и подчёркивание.</p>
+    </fieldset>
+    <p class="field-hint" data-i18n="До четырёх камер. Выберите разрешённый адрес и укажите только путь дополнительного потока без пароля.">До четырёх камер. Выберите разрешённый адрес и укажите только путь дополнительного потока без пароля.</p>
+  </form>
+  <div class="mqtt-modal-foot">
+    <p id="camera-edit-status" role="status" aria-live="polite"></p>
+    <button type="button" class="btn btn-sm" id="camera-reload" hidden data-i18n="Обновить список">Обновить список</button>
+    <button type="button" class="btn btn-sm btn-danger" id="camera-delete" disabled data-i18n="Удалить">Удалить</button>
+    <button type="submit" form="camera-edit-form" class="btn btn-sm btn-primary" id="camera-save" disabled data-i18n="Сохранить">Сохранить</button>
+  </div>
+</dialog>
+
 <!-- Outside the polling-owned Home catalogue. No media URL before Play. -->
 <dialog id="camera-dialog" class="mqtt-modal-dialog" aria-labelledby="camera-title">
   <div class="mqtt-modal-head">
     <h3 id="camera-title" data-i18n="Камеры">Камеры</h3>
+    <button type="button" class="btn btn-sm" id="camera-settings" data-i18n="Настройки" aria-haspopup="dialog" aria-controls="camera-settings-dialog">Настройки</button>
     <button type="button" class="btn btn-sm modal-close-x" id="camera-close" aria-label="Закрыть" title="Закрыть">✕</button>
   </div>
   <div class="mqtt-modal-body">
@@ -2275,8 +2335,8 @@
   </div>
 </div>
 
-<script src="static/js/i18n.js?v=1.0.8.15&r=cam1-mg2"></script>
-<script src="static/js/app.js?v=1.0.8.15&r=cam1"></script>
+<script src="static/js/i18n.js?v=1.0.8.15&r=cam2-mg2"></script>
+<script src="static/js/app.js?v=1.0.8.15&r=cam2"></script>
 <script src="static/js/app/status.js?v=1.0.8.15&r=mplcdeploy1"></script>
 <script src="static/js/app/hw.js?v=1.0.8.15&r=usbclock2"></script>
 <script src="static/js/app/rs485.js?v=1.0.8.15&r=presence83"></script>
@@ -2299,8 +2359,9 @@
 <script src="static/js/cloud.js?v=1.0.8.15&r=audit39a"></script>
 <script src="static/js/app/alice.js?v=1.0.8.15&r=alicepoll2"></script>
 <script src="static/js/app/smarthome.js?v=1.0.8.15&r=net3"></script>
-<script src="static/js/app/cameras.js?v=1.0.8.15&r=cam1"></script>
-<script src="static/js/radio-setup.js?v=1.0.8.15&r=cam1-mg2"></script>
+<script src="static/js/app/camera-settings.js?v=1.0.8.15&r=cam2"></script>
+<script src="static/js/app/cameras.js?v=1.0.8.15&r=cam2"></script>
+<script src="static/js/radio-setup.js?v=1.0.8.15&r=cam2-mg2"></script>
 <script src="static/js/radios.js?v=1.0.8.15&r=mg1"></script>
 <script src="static/js/zigbee.js?v=1.0.8.15&r=mg1"></script>
 <script src="static/js/app/homekit.js?v=1.0.8.15&r=syssub1"></script>

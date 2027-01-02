@@ -55,3 +55,62 @@
   #camera-dialog .field label { margin-bottom: 0; }
   .camera-frame { height: max(100px, calc(100dvh - 210px)); }
 }
+
+#camera-settings { margin-left: auto; margin-right: 8px; }
+#camera-widgets:not([hidden]) {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 276px), 1fr));
+  margin-bottom: 14px;
+}
+.camera-widget {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 14px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.camera-widget:hover { border-color: var(--cyan-btn); }
+.camera-widget:focus-visible { outline: 2px solid var(--cyan-btn); outline-offset: 2px; }
+.camera-widget svg { background: var(--chip-cyan-bg); color: var(--chip-cyan-fg); padding: 7px; border-radius: var(--radius-sm); }
+.camera-widget-label { display: flex; flex-direction: column; min-width: 0; }
+.camera-widget-label > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.camera-widget-room, .camera-widget-state { font-size: .875rem; color: var(--text-sec); }
+.camera-widget-watch { color: var(--chip-cyan-fg); background: var(--chip-cyan-bg); font-weight: 600; padding: 8px; border-radius: var(--radius-sm); }
+@media (max-width: 380px) {
+  .camera-widget { grid-template-columns: auto minmax(0, 1fr); }
+  .camera-widget-watch { grid-column: 1 / -1; text-align: center; }
+}
+#camera-settings-dialog {
+  width: min(600px, 94vw);
+  padding: 0;
+  margin: auto;
+  color: var(--text);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+#camera-settings-dialog:not([open]), #camera-settings-dialog [hidden] { display: none; }
+#camera-settings-dialog::backdrop { background: var(--bg); opacity: .9; }
+#camera-settings-dialog .btn, #camera-fields input, #camera-fields select { min-height: var(--tap); min-width: 0; }
+#camera-settings-dialog .mqtt-modal-foot { flex-wrap: wrap; align-items: center; }
+#camera-edit-status { flex: 1 1 190px; overflow-wrap: anywhere; }
+#camera-fields { min-width: 0; border: 0; }
+#camera-edit-form .field-hint { font-size: .87rem; line-height: 1.45; }
+.camera-chooser, .camera-fields-grid { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 10px; margin-bottom: 14px; }
+.camera-fields-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+@media (max-width: 535px) {
+  .camera-fields-grid { grid-template-columns: minmax(0,1fr); }
+  #camera-edit-status { flex-basis: 100%; }
+}
+@media (max-height: 470px) {
+  #camera-settings-dialog .mqtt-modal-head, #camera-settings-dialog .mqtt-modal-foot { padding: 4px 12px; }
+}
