@@ -221,8 +221,7 @@ window.bindCameraSettings = function (options) {
       sync();
       return;
     }
-    const headers = withCsrfHeaders({'Content-Type':'application/json'});
-    if (!headers['X-SA02M-CSRF']) {
+    if (!getSa02mCsrfToken()) {
       label(hint, codes.csrf);
       return;
     }
@@ -236,7 +235,8 @@ window.bindCameraSettings = function (options) {
     sync();
     try {
       const response = await fetchWithTimeout(base + 'discover', {
-        method:'POST', headers, body:JSON.stringify({host:address}), signal:check.signal,
+        method:'POST', headers:withCsrfHeaders({'Content-Type':'application/json'}),
+        body:JSON.stringify({host:address}), signal:check.signal,
         credentials:'same-origin', cache:'no-store', redirect:'error'
       }, 15000);
       const data = await response.json().catch(() => null);
