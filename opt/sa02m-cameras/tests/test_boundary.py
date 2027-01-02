@@ -86,9 +86,9 @@ class CameraBoundary(unittest.TestCase):
             self.assertFalse(re.search(pattern, prefix + tail), tail)
         self.assertFalse(re.search(pattern, "/other" + prefix + "a/index.m3u8"))
 
-    def test_http_master_uses_query_sessions_without_redirecting_off_panel(self):
+    def test_shared_origin_discards_queries_without_redirecting_off_panel(self):
         checks = [line for line in self.routes.splitlines() if 'set $args' in line]
-        self.assertEqual(checks, ['if ($uri ~ "/index[.]m3u8$") { set $args "cookieCheck=1"; }'])
+        self.assertEqual(checks, ['set $args "";'])
         self.assertIn("proxy_hide_header Location;", self.routes.splitlines())
         self.assertIn("proxy_hide_header Set-Cookie;", self.routes.splitlines())
 

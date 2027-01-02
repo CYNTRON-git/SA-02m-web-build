@@ -69,7 +69,7 @@ class CameraSettings(unittest.TestCase):
             result = answer.read()
             self.assertEqual(answer.status, status, result)
             self.assertIn("no-store", answer.headers["Cache-Control"])
-            for secret in (TOKEN.encode(), CSRF.encode(), b"rtsp://", b"Basic ", b"authInternalUsers"):
+            for secret in (TOKEN.encode(), CSRF.encode(), b"rtsp://", b"Basic ", b"Bearer ", b"hlsCDNSecret", b"authInternalUsers"):
                 self.assertNotIn(secret, result)
             return json.loads(result)
         finally:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import grp
 import ipaddress
 import json
@@ -74,8 +73,11 @@ def relay(cameras: list[dict], password: str) -> dict:
         "authMethod": "internal",
         "authInternalUsers": [{
             "user": "panel", "pass": password, "ips": ["127.0.0.1"],
-            "permissions": [{"action": "read", "path": c["id"]} for c in cameras],
+            "permissions": [],
         }],
+        # A shared local HLS origin avoids per-player session URLs and
+        # releases the source with the muxer. Only nginx has the bearer.
+        "hlsCDNSecret": password,
         "ui": False, "api": False, "metrics": False, "pprof": False,
         "playback": False, "rtsp": False, "rtmp": False, "webrtc": False,
         "srt": False, "moq": False,
@@ -100,12 +102,11 @@ def stage(cameras: list[dict], directory: Path) -> None:
     # The parent is root-controlled. Never overwrite or follow an existing destination.
     group = grp.getgrnam("www-data").gr_gid if os.geteuid() == 0 else os.getegid()
     password = secrets.token_hex(32)
-    token = base64.b64encode(("panel:" + password).encode("ascii")).decode("ascii")
     hosts = sorted({SOURCE.fullmatch(c["source"])[1] for c in cameras})
     directory.mkdir(mode=0o700)
     for filename, data in (
         ("mediamtx.yml", json.dumps(relay(cameras, password), indent=2)),
-        ("nginx.inc", f'proxy_set_header Authorization "Basic {token}";'),
+        ("nginx.inc", f'proxy_set_header Authorization "Bearer {password}";'),
         ("allowed-hosts", "\n".join(hosts)),
         ("catalog.json", json.dumps(public_catalog(cameras), ensure_ascii=False)),
     ):

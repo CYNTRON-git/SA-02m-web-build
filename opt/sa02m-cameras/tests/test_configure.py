@@ -1,5 +1,4 @@
 """Offline checks for the credential boundary and the exact relay policy."""
-import base64
 import configparser
 import json
 from pathlib import Path
@@ -51,13 +50,13 @@ class CameraConfig(unittest.TestCase):
         self.assertEqual(len(relay["authInternalUsers"]), 1)
         user = relay["authInternalUsers"][0]
         self.assertEqual(user["ips"], ["127.0.0.1"])
-        self.assertEqual(user["permissions"], [{"action": "read", "path": item["id"]}
-                                                for item in cameras])
+        self.assertEqual(user["permissions"], [])
+        self.assertEqual(relay["hlsCDNSecret"], user["pass"])
         self.assertEqual(user["user"], "panel")
         self.assertRegex(user["pass"], r"^[0-9a-f]{64}$")
-        expected_auth = base64.b64encode(("panel:" + user["pass"]).encode()).decode()
+        expected_auth = relay["hlsCDNSecret"]
         self.assertEqual((self.dest / "nginx.inc").read_text(),
-                         f'proxy_set_header Authorization "Basic {expected_auth}";\n')
+                         f'proxy_set_header Authorization "Bearer {expected_auth}";\n')
         self.assertEqual(relay["paths"], {item["id"]: {"source": item["source"], "sourceOnDemand": True}
                                           for item in cameras})
 

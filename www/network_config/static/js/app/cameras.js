@@ -165,7 +165,7 @@
       if (!Hls.isSupported()) return fail('Браузер не поддерживает этот формат видео');
       const hls = new Hls({
         maxBufferLength: 12, backBufferLength: 4, lowLatencyMode: false,
-        liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 3
+        liveSyncDurationCount: 3, liveMaxLatencyDurationCount: 5
       });
       run.hls = hls;
       hls.on(Hls.Events.ERROR, (_, data) => {
