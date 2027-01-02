@@ -212,29 +212,57 @@ sa02m_pca9536_boot_indication() {
 # boot (1.136: every PCA9536 read failed for hours). Tested by
 # scripts/dev/test-i2c2-recovery.sh with a simulated slave.
 sa02m_i2c2_gpio_recover() {
-  local i sda
-  sda=$(gpioget 0 "$I2C2_SDA_LINE" 2>/dev/null || echo "1")
-  [ "$sda" = "0" ] || return 0
-  logp "i2c-2: SDA stuck low — GPIO bus clear (up to 9 SCL pulses + STOP)"
-  for i in 1 2 3 4 5 6 7 8 9; do
-    gpioset 0 "${I2C2_SCL_LINE}=0" 2>/dev/null || true
-    gpioget 0 "$I2C2_SCL_LINE" >/dev/null 2>&1 || true         # release: rises
-    sda=$(gpioget 0 "$I2C2_SDA_LINE" 2>/dev/null || echo "0")
-    [ "$sda" = "1" ] && break
-  done
-  # STOP: SDA low while SCL is low, SCL released, then SDA released (rising
-  # SDA with SCL high). Both lines end released — never left driven low.
-  gpioset 0 "${I2C2_SCL_LINE}=0" 2>/dev/null || true
-  gpioset 0 "${I2C2_SDA_LINE}=0" 2>/dev/null || true
-  gpioget 0 "$I2C2_SCL_LINE" >/dev/null 2>&1 || true
-  gpioget 0 "$I2C2_SDA_LINE" >/dev/null 2>&1 || true
-  sda=$(gpioget 0 "$I2C2_SDA_LINE" 2>/dev/null || echo "0")
-  if [ "$sda" = "1" ]; then
-    logp "i2c-2: SDA released after ${i} SCL pulse(s) + STOP"
-  else
-    logp "i2c-2: SDA still low after 9 SCL pulses + STOP — the bus stays down until power is cut"
-    return 1
-  fi
+  # Scope helpers and failure exits to this recovery attempt.
+  (
+    local clocks=0 started=0 sample
+    fail_clear() {
+      if (( started )); then
+        # A failed command may still have changed the pin direction.
+        gpioget 0 "$I2C2_SDA_LINE" >/dev/null 2>&1 || true
+        gpioget 0 "$I2C2_SCL_LINE" >/dev/null 2>&1 || true
+      fi
+      logp "i2c-2: $1 (confirmed clocks=$clocks)"
+      exit 1
+    }
+    read_line() {
+      if ! sample=$(gpioget 0 "$2" 2>/dev/null) || [[ "$sample" != [01] ]]; then
+        fail_clear "$1 read failed"
+      fi
+    }
+    require_scl_high() {
+      read_line SCL "$I2C2_SCL_LINE"
+      [ "$sample" = 1 ] || fail_clear "SCL held low"
+    }
+    pull_scl_low() {
+      gpioset 0 "${I2C2_SCL_LINE}=0" 2>/dev/null || fail_clear "SCL drive low failed"
+    }
+
+    read_line SDA "$I2C2_SDA_LINE"
+    if [ "$sample" = 1 ]; then
+      require_scl_high
+      exit 0
+    fi
+    logp "i2c-2: SDA stuck low — GPIO bus clear"
+    started=1
+    while (( clocks < 9 )); do
+      pull_scl_low
+      require_scl_high
+      clocks=$((clocks + 1))
+      read_line SDA "$I2C2_SDA_LINE"
+      [ "$sample" = 1 ] && break
+    done
+    [ "$sample" = 1 ] || fail_clear "SDA still low"
+
+    # Bracket SDA release with SCL samples. gpioset may not hold a line
+    # after exit, so these checks cannot prove the physical STOP waveform.
+    pull_scl_low
+    gpioset 0 "${I2C2_SDA_LINE}=0" 2>/dev/null || fail_clear "SDA drive low failed"
+    require_scl_high
+    read_line SDA "$I2C2_SDA_LINE"
+    [ "$sample" = 1 ] || fail_clear "SDA still low on release"
+    require_scl_high
+    logp "i2c-2: SDA released after $clocks SCL pulse(s) — STOP requested, both lines sampled high"
+  )
 }
 
 sa02m_i2c2_recover_and_init() {

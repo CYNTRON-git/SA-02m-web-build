@@ -107,6 +107,7 @@ ratios into the plan/review. Floors: `web-code-rigor.md ## CSS / UI floors`.
 | Builder green check | `node .ai-dev/quality/run.mjs build` (`--touched` for the diff subset) | the runner prints the rows it ran — read that, not a list in prose |
 | Reviewer beat | `node .ai-dev/quality/run.mjs review` | same |
 | Which rows exist / what "green" means | `.ai-dev/quality/tools.json` | THE one home (dozens of rows, growing every release); add a tool = add a row, never edit the runner |
+| Simulate I2C2 boot recovery | `bash scripts/dev/test-i2c2-recovery.sh` and `scripts/dev/i2c2/` | [Host tools and pinned SSH simulator](../I2C2-BOOT-NEGATIVE-QA.ru.md#дополнительные-модели). Physical acceptance requires the bench procedure in the same guide. |
 
 ## Version / release helpers
 
