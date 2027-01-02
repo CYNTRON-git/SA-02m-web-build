@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="static/css/main.css?v=1.0.8.15&r=radio15">
   <link rel="stylesheet" href="static/css/ethernet-bridge.css?v=1.0.8.15&r=net3">
   <link rel="stylesheet" href="static/css/wifi5.css?v=1.0.8.15&r=net3">
+  <link rel="stylesheet" href="static/css/radio-setup.css?v=1.0.8.15&r=mg1">
   <link rel="stylesheet" href="static/css/zigbee.css?v=1.0.8.15&r=radio2">
   <link rel="stylesheet" href="static/css/wb-widgets.css?v=1.0.8.15&r=gears3">
   <script>try{var _lt=localStorage.getItem('sa02m-theme')==='light';if(_lt)document.documentElement.setAttribute('data-theme','light');var _m=document.getElementById('theme-color-meta');if(_m)_m.setAttribute('content',_lt?'#ececf3':'#161618');}catch(e){}</script>
@@ -1143,6 +1144,36 @@
               </div>
             </div>
         </div>
+        <section id="ex-card" class="widget rc-box" aria-labelledby="ex-label" hidden>
+          <div class="rc-row rc-head">
+            <h3 id="ex-label">Matter Bridge</h3><span id="ex-state" class="badge" role="status"></span>
+            <button type="button" class="btn" id="ex-refresh">Обновить</button>
+          </div>
+          <div class="rc-row rc-head">
+            <span id="ex-summary"></span><button type="button" class="btn" id="ex-switch">Включить</button>
+          </div>
+          <details id="ex-setup">
+            <summary>Устройства и сеть</summary>
+            <div class="rc-row"><label for="ex-lan">Интерфейс</label><select id="ex-lan"></select><button class="btn" type="button" id="ex-ipv6">Включить IPv6</button></div>
+            <p id="ex-net" role="status"></p>
+            <input type="search" id="ex-search" maxlength="64" autocomplete="off" placeholder="Поиск устройств" aria-label="Поиск устройств">
+            <div id="ex-devices" class="rc-list" role="group" aria-label="Устройства Matter"></div>
+            <div class="rc-row"><span id="ex-total"></span>
+              <button type="button" class="btn btn-primary" id="ex-save">Сохранить</button>
+              <button type="button" class="btn" id="ex-undo">Отменить</button>
+            </div>
+          </details>
+          <div class="rc-row">
+            <button type="button" class="btn btn-primary" id="ex-link" hidden>Подключить приложение</button>
+            <button type="button" class="btn" id="ex-close" hidden>Закрыть доступ</button>
+            <button type="button" class="btn btn-danger" id="ex-reset" hidden>Сбросить сопряжения</button>
+          </div>
+          <div class="rc-pair" id="ex-pair" hidden>
+            <svg id="ex-qr" role="img" aria-label="QR-код Matter" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges"></svg>
+            <output id="ex-code" translate="no"></output>
+          </div>
+          <p id="ex-msg" role="status" aria-live="polite"></p>
+        </section>
         </div>
 
         <div id="sys-pane-services" class="sys-sub-pane" data-system-pane="services" hidden>
@@ -1458,6 +1489,20 @@
             <p id="rf-info" class="zb-note"></p>
             <p id="rf-tip" role="status"></p>
             <div id="rf-controls" class="zb-row zb-left"></div>
+            <details id="th-profile" class="rc-box" hidden>
+              <summary>Настройки радиомодуля</summary>
+              <div class="rc-grid">
+                <label>Прошивка<select id="th-mode"><option value="otrcp">OpenThread RCP</option><option value="multipan">MultiPAN RCP</option></select></label>
+                <label>Скорость UART<select id="th-baud"><option>115200</option><option>230400</option><option selected>460800</option><option>921600</option></select></label>
+                <label>Интерфейс<select id="th-lan"></select></label>
+                <label class="rc-check" id="th-flow-field"><input type="checkbox" id="th-flow">RTS/CTS</label>
+              </div>
+              <div class="rc-row">
+                <button type="button" class="btn" id="th-apply">Сохранить</button>
+                <button type="button" class="btn" id="th-remove" hidden>Удалить профиль</button>
+              </div>
+              <p id="th-msg" role="status"></p>
+            </details>
             <div id="rf-matter" hidden>
               <dl id="rf-matter-metrics" class="zb-values" hidden></dl>
               <details id="rf-matter-guide" class="zb-manage">
@@ -1539,6 +1584,25 @@
             <button id="zb-show-new" type="button" class="btn" hidden>Показать новые</button>
           </div>
         </section>
+        <details id="pmg-box" class="widget rc-box" hidden>
+          <summary><span>Прошивка MG24</span><span id="pmg-info" translate="no"></span></summary>
+          <div class="rc-row">
+            <button type="button" class="btn" id="pmg-probe">Определить</button>
+            <button type="button" class="btn" id="pmg-backup" disabled>Создать копию</button>
+            <button type="button" class="btn" id="pmg-restore" hidden>Восстановить</button>
+          </div>
+          <p id="pmg-saved"></p>
+          <div class="rc-row">
+            <label class="rc-file btn"><span>Выбрать файл GBL</span><input type="file" id="pmg-file" accept=".gbl" disabled></label>
+            <button type="button" class="btn btn-primary" id="pmg-flash" disabled>Прошить</button>
+          </div>
+          <p id="pmg-target" translate="no"></p>
+          <p id="pmg-msg" role="status" aria-live="polite"></p>
+          <details id="pmg-library">
+            <summary>Каталог прошивок</summary>
+            <div class="rc-row"><select id="pmg-list" aria-label="Выбор прошивки"></select><a id="pmg-url" target="_blank" rel="noopener noreferrer">Файл SONOFF</a></div>
+          </details>
+        </details>
         <section id="zb-devices" aria-labelledby="zb-dev-title" hidden>
           <div class="zb-row zb-toolbar">
             <div class="zb-row zb-left">
@@ -2177,7 +2241,7 @@
   </div>
 </div>
 
-<script src="static/js/i18n.js?v=1.0.8.15&r=net3"></script>
+<script src="static/js/i18n.js?v=1.0.8.15&r=mg1"></script>
 <script src="static/js/app.js?v=1.0.8.15&r=multi1"></script>
 <script src="static/js/app/status.js?v=1.0.8.15&r=mplcdeploy1"></script>
 <script src="static/js/app/hw.js?v=1.0.8.15&r=usbclock2"></script>
@@ -2201,8 +2265,9 @@
 <script src="static/js/cloud.js?v=1.0.8.15&r=audit39a"></script>
 <script src="static/js/app/alice.js?v=1.0.8.15&r=alicepoll2"></script>
 <script src="static/js/app/smarthome.js?v=1.0.8.15&r=net3"></script>
-<script src="static/js/radios.js?v=1.0.8.15&r=net3"></script>
-<script src="static/js/zigbee.js?v=1.0.8.15&r=multi1"></script>
+<script src="static/js/radio-setup.js?v=1.0.8.15&r=mg1"></script>
+<script src="static/js/radios.js?v=1.0.8.15&r=mg1"></script>
+<script src="static/js/zigbee.js?v=1.0.8.15&r=mg1"></script>
 <script src="static/js/app/homekit.js?v=1.0.8.15&r=syssub1"></script>
 <script src="static/js/app/homeconnect.js?v=1.0.8.15&r=syssub1"></script>
 <script src="static/js/app/agentapi.js?v=1.0.8.15&r=lean1"></script>

@@ -156,7 +156,9 @@ class TestApplicationFit(unittest.TestCase):
         # Even a previously signed input built by an older packer must not be
         # wrapped as an application release if it edits a radio installation.
         services = _sample_manifest()["services"]
-        for path in ("/opt/sa02m-usb/sa02m_usb.py", "/etc/systemd/system/sa02m-usb-ssh.service",
+        for path in ("/opt/sa02m-export/control.py", "/opt/sa02m-matter-bridge/bridge.mjs",
+                     "/etc/systemd/system/sa02m-export.service", "/etc/systemd/system/sa02m-matter-lan.service",
+                     "/opt/sa02m-usb/sa02m_usb.py", "/etc/systemd/system/sa02m-usb-ssh.service",
                      "/etc/udev/rules.d/80-sa02m-usb-ssh.rules", "/usr/local/sbin/sa02m-recovery",
                      "/opt/sa02m-wifi5/lease.py", "/etc/systemd/system/sa02m-wifi5.path",
                      "/etc/udev/rules.d/79-sa02m-wifi5.rules", "/etc/udev/rules.d/78-sa02m-radio.rules",
@@ -182,6 +184,8 @@ class TestApplicationFit(unittest.TestCase):
         mutations = (
             dict(delete=["/opt/sa02m-radio/service.py"]),
             dict(services=dict(services, enable=["sa02m-usb-ssh.service"])),
+            dict(services=dict(services, enable=["sa02m-export.socket"])),
+            dict(services=dict(services, restart=["sa02m-matter-lan.service"])),
             dict(services=dict(services, restart=["sa02m-radio"])),
             dict(services=dict(services, enable=["sa02m-radio.socket"])),
             dict(services=dict(services, restart_if_active=["sa02m-radio-manager"])),

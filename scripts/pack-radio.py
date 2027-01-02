@@ -5,6 +5,7 @@ import concurrent.futures
 import hashlib
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import re
@@ -78,7 +79,26 @@ def build(output, cache=None):
             archive.extractall(output, filter="data")
     target = output / "opt/sa02m-radio"
     count = prepare(target, cache)
-    for name in ("install.sh", "scripts/16-radio.sh", "scripts/17-wifi5.sh", "scripts/18-usb-ssh.sh",
+    extra = [sys.executable, "-IB", str(output/"tools/radio-pmg24/pack.py"), str(target)]
+    if cache:
+        extra.extend(["--cache", str(cache)])
+    subprocess.run(extra, check=True)
+    qr = output / "opt/sa02m-export"
+    (qr / "vendor").mkdir()
+    install(((qr / "qr.lock").read_text().strip(), qr / "vendor"), cache)
+    for name in ("opt/sa02m-export/control.py", "scripts/19-radio-tools.sh", "opt/sa02m-export/pair.py",
+                 "opt/sa02m-export/vendor/segno/__init__.py", "opt/sa02m-alice/sa02m_alice/home/matter_export.py",
+                 "opt/sa02m-radio/setup_rpc.py", "opt/sa02m-radio/matter_lan.py", "opt/sa02m-radio/multipan.py",
+                 "opt/sa02m-radio/multipan_host.py", "opt/sa02m-radio/multipan_bundle.py",
+                 "opt/sa02m-radio/pmg24_worker.py", "opt/sa02m-radio/pmg24.py", "opt/sa02m-radio/pmg24.lock",
+                 "opt/sa02m-radio/pmg24-vendor/pmg24-ready", "opt/sa02m-radio/maintenance.py",
+                 "etc/tmpfiles.d/sa02m-pmg24.conf", "etc/systemd/system/sa02m-export.service",
+                 "etc/systemd/system/sa02m-export.socket", "etc/systemd/system/sa02m-matter-lan.service",
+                 "etc/systemd/system/sa02m-radio-setup.socket", "etc/systemd/system/sa02m-radio-setup@.service",
+                 "tools/buildroot/radio-lts/thread/host.py", "tools/buildroot/radio-lts/thread/sa02m-thread.service",
+                 "www/network_config/static/js/radio-setup.js", "www/network_config/static/css/radio-setup.css",
+                 "www/network_config/cgi-bin/radio_setup.cgi", "opt/sa02m-radio/multipanctl.py",
+                 "install.sh", "scripts/16-radio.sh", "scripts/17-wifi5.sh", "scripts/18-usb-ssh.sh",
                  "opt/sa02m-wifi5/etherlink.py", "opt/sa02m-usb/sa02m_usb.py",
                  "etc/systemd/system/sa02m-usb-ssh.service", "usr/local/sbin/sa02m-recovery",
                  "www/network_config/cgi-bin/ethernet_bridge.cgi", "www/network_config/cgi-bin/zigbee.cgi",

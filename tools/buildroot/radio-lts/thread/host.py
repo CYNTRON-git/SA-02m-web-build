@@ -47,7 +47,7 @@ def panel():
 def arguments(profile, items, status, lookup):
     require(type(profile) is dict and profile.keys() == {"id", "serial", "baud", "flow", "lan"})
     uid, lan = profile["id"], profile["lan"]
-    require(re.fullmatch("[0-9a-f]{16}", uid) and re.fullmatch("eth[01]", lan))
+    require(re.fullmatch("[0-9a-f]{16}", uid) and lan in ("eth0","eth1","br-sa"))
     require(type(profile["baud"]) is int and profile["baud"] in (115200, 230400, 460800, 921600)
             and type(profile["flow"]) is bool)
     candidates = [r for r in items if r["id"] == uid]
@@ -83,19 +83,27 @@ def start():
     from discovery import scan
     from network import stable_port
     require(os.geteuid() == 0)
-    cfg = read_profile(PROFILE)
-    args = arguments(cfg, scan(), panel(), stable_port)
-    socket.if_nametoindex(cfg["lan"])
-    os.umask(0o077)
-    state = Path(args[-2])
-    state.mkdir(mode=0o700, exist_ok=True)
-    st = state.lstat()
-    require(stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and stat.S_IMODE(st.st_mode) == 0o700)
-    # Keep the claim beyond a panel disconnect. RuntimeDirectory disappears
-    # when systemd stops this daemon. The RCP driver also owns an exclusive fd.
-    publish_claim(cfg["id"])
-    os.umask(0o117)
-    os.execve(DAEMON, args, {"LANG": "C", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
+    from multipan import guard, physical, validate, validate_lan
+    from multipan_host import supervise
+    with guard():
+        cfg = validate(read_profile(PROFILE))
+        items = scan()
+        args = arguments({k:v for k,v in cfg.items() if k != "mode"}, items, panel(), stable_port)
+        radio = next(r for r in items if r["id"] == cfg["id"])
+        if cfg.get("mode") == "multipan":
+            physical(items, cfg["id"])
+        if radio["variant"] == "sonoff":
+            require(cfg["flow"] is False)
+        validate_lan(cfg["lan"])
+        socket.if_nametoindex(cfg["lan"])
+        os.umask(0o077)
+        state = Path(args[-2])
+        state.mkdir(mode=0o700, exist_ok=True)
+        st = state.lstat()
+        require(stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and stat.S_IMODE(st.st_mode) == 0o700)
+        # Keep the claim until systemd has reaped the entire process group.
+        publish_claim(cfg["id"])
+    supervise(cfg, radio, args, scan)
 
 
 if __name__ == "__main__":

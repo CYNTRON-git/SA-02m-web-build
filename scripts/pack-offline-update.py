@@ -246,12 +246,14 @@ def radio_installer_path(path: str) -> bool:
     # A radio release is a single installer transaction. Its separately
     # pinned wheelset, USB permissions and first-install policy travel together.
     rel = Path(path).as_posix().lstrip("/")
-    return (rel.startswith(("opt/sa02m-radio/", "opt/sa02m-radio-", "opt/sa02m-wifi5/", "opt/sa02m-usb/"))
-            or rel in ("opt/sa02m-radio", "opt/sa02m-wifi5", "opt/sa02m-usb", "usr/local/sbin/sa02m-recovery",
+    return (rel.startswith(("opt/sa02m-radio/", "opt/sa02m-radio-", "opt/sa02m-wifi5/", "opt/sa02m-usb/",
+                        "opt/sa02m-export/", "opt/sa02m-matter-bridge/"))
+            or rel in ("opt/sa02m-export", "opt/sa02m-matter-bridge", "etc/tmpfiles.d/sa02m-pmg24.conf",
+                        "opt/sa02m-radio", "opt/sa02m-wifi5", "opt/sa02m-usb", "usr/local/sbin/sa02m-recovery",
                         "etc/udev/rules.d/80-sa02m-usb-ssh.rules")
             or rel in ("etc/udev/rules.d/78-sa02m-radio.rules", "etc/udev/rules.d/79-sa02m-wifi5.rules")
             or (rel.startswith("etc/systemd/") and
-                any(part.startswith(("sa02m-radio.", "sa02m-radio@", "sa02m-radio-", "sa02m-wifi5.", "sa02m-usb-ssh.")) for part in rel.split("/"))))
+                any(part.startswith(("sa02m-radio.", "sa02m-radio@", "sa02m-radio-", "sa02m-wifi5.", "sa02m-usb-ssh.", "sa02m-export.", "sa02m-matter-lan.")) for part in rel.split("/"))))
 
 
 def list_allowlisted_files(patterns: list[str], *, dirty: bool = False) -> list[str]:

@@ -16,7 +16,9 @@ UMask=0077
 ExecStart=/usr/bin/python3.12 -IB /opt/sa02m-radio/service.py
 # The hotplug manager retries with per-service backoff.
 Restart=no
-TimeoutStopSec=35
+# Let an accepted GBL transfer finish before shutting down.
+KillMode=mixed
+TimeoutStopSec=510
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

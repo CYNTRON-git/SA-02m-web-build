@@ -4,7 +4,7 @@ import hashlib
 import math
 import time
 
-from matter_link import Link, configuration, profile, require
+from matter_link import CHILD_ID, REACHABLE, Link, bridge_bindings, configuration, profile, require
 from network import Refusal
 
 # Only luminaires, never a random endpoint exposing OnOff (locks, actuators, plugs).
@@ -64,17 +64,39 @@ def device_type(items):
     return value if type(value) is int else None
 
 
+def child_type(items):
+    # The utility type Bridged Node (0x0013) can accompany the device type.
+    # Do not infer contact vs. water alarm polarity from an ambiguous list.
+    if type(items) is not list or not items:
+        return None
+    kinds = set()
+    for item in items:
+        code = item.get("0") if type(item) is dict else None
+        if type(code) is not int or not 0 < code < 2**32:
+            return None
+        if code != 0x0013:
+            kinds.add(code)
+    return kinds.pop() if len(kinds) == 1 else None
+
+
 class Point:
     def __init__(self, fabric, node, ep, rule, attrs):
-        stamp, write = rule
-        self.node, self.ep = node, ep
+        stamp, write = rule[:2]
+        self.node, self.ep, self.stamp = node, ep, stamp
+        self.child = rule[2] if len(rule) == 3 else None
+        self.epoch = 0
+        self.reachable = not self.child or attrs.get(f"{ep}/{REACHABLE}") is True
         signature = f"{fabric}/{node}/{ep}/{stamp}".encode()
+        if self.child:
+            signature += b"/bridged/" + self.child.encode("utf-8")
         self.id = "mt_" + hashlib.sha256(signature).hexdigest()[:16] + "_1"
-        self.vendor = label(attrs.get("0/40/1"))
-        self.model = label(attrs.get("0/40/3"))
-        self.name = label(attrs.get(f"{ep}/57/5") or attrs.get("0/40/5"))
+        prefix = f"{ep}/57" if self.child else "0/40"
+        self.vendor = label(attrs.get(prefix + "/1"))
+        self.model = label(attrs.get(prefix + "/3"))
+        self.name = label(attrs.get(f"{ep}/57/5") or attrs.get(prefix + "/5"))
         self.descriptor = f"{ep}/29/0"
-        self.kind = device_type(attrs.get(self.descriptor))
+        kind = child_type if self.child else device_type
+        self.kind = kind(attrs.get(self.descriptor))
         templates = dict(SENSORS)
         if self.kind == 0x0015:
             templates["69/0"] = "contact"
@@ -83,7 +105,7 @@ class Point:
         elif self.kind == 0x0076:
             # SmokeState only. COState and ExpressedState are different alarms.
             templates["92/1"] = "smoke"
-        if write and self.kind in LIGHTS and f"{ep}/6/0" in attrs:
+        if write and not self.child and self.kind in LIGHTS and f"{ep}/6/0" in attrs:
             templates["6/0"] = "power"
             if self.kind in DIMMERS:
                 templates["8/0"] = "brightness"
@@ -196,11 +218,18 @@ class Driver:
         attrs = data.get("attributes", {})
         require(type(attrs) is dict)
         retained = {}
+        bindings = bridge_bindings(attrs) if data.get("is_bridge") is True else {}
         for (n, ep), rule in self.rules.items():
-            if number != n or data.get("date_commissioned") != rule[0] or data.get("is_bridge") is not False:
+            if number != n or data.get("date_commissioned") != rule[0]:
+                continue
+            if len(rule) == 3:
+                if (data.get("is_bridge") is not True or bindings.get(rule[2]) != ep
+                        or type(attrs.get(f"{ep}/{REACHABLE}")) is not bool):
+                    continue
+            elif data.get("is_bridge") is not False:
                 continue
             p = Point(self.fabric, n, ep, rule, attrs)
-            if not p.paths:
+            if not p.paths or (p.child and p.kind is None):
                 continue
             previous = self.points.get(p.id)
             # Never let the reply of a pre-disconnect read revive this endpoint.
@@ -208,7 +237,9 @@ class Driver:
                 previous.model, previous.vendor, previous.name = p.model, p.vendor, p.name
                 p = previous
             p.available = data.get("available") is True
-            if not p.available:
+            p.reachable = not p.child or attrs.get(f"{ep}/{REACHABLE}") is True
+            if not p.available or not p.reachable:
+                p.epoch += 1
                 p.expire()
                 p.next_read = 0
             retained[p.id] = p
@@ -233,12 +264,54 @@ class Driver:
         elif kind == "node_removed":
             require(type(data) is int)
             self._remove(data)
+        elif kind == "node_event":
+            if (type(data) is not dict or data.get("cluster_id") != 57
+                    or data.get("event_id") != 3):
+                return
+            # ReachableChanged may arrive before the attribute subscription.
+            # Invalidate now. The event alone never proves that a sensor is back.
+            require(type(data.get("node_id")) is int and type(data.get("endpoint_id")) is int)
+            for p in self.points.values():
+                if p.child and p.node == data["node_id"] and p.ep == data["endpoint_id"]:
+                    p.expire()
+                    p.epoch += 1
+                    p.next_read = 0
+        elif kind in ("endpoint_added", "endpoint_removed"):
+            require(isinstance(data, dict) and type(data.get("node_id")) is int
+                    and type(data.get("endpoint_id")) is int)
+            for p in tuple(self.points.values()):
+                if p.child and p.node == data["node_id"]:
+                    # A new endpoint can duplicate a previously unique ID.
+                    p.expire()
+                    p.epoch += 1
+                    p.next_read = 0
+                    if kind == "endpoint_removed" and p.ep == data["endpoint_id"]:
+                        del self.points[p.id]
         elif kind == "attribute_updated":
             require(isinstance(data,list) and len(data)==3)
             number, path, value = data
             require(type(number) is int and type(path) is str)
             for p in self.points.values():
                 if p.node != number or not p.available:
+                    continue
+                if p.child:
+                    if ((path == f"{p.ep}/{CHILD_ID}" and value != p.child) or
+                            (path.endswith("/" + CHILD_ID) and path != f"{p.ep}/{CHILD_ID}"
+                             and value == p.child) or
+                            (path == p.descriptor and child_type(value) != p.kind)):
+                        p.expire()
+                        p.available = False
+                    elif path == f"{p.ep}/{REACHABLE}" or path in p.paths:
+                        # An OHF event carries no binding. Only a fresh joint read
+                        # can attribute a value to a dynamic endpoint.
+                        if path not in p.paths:
+                            p.reachable = value is True
+                        if path not in p.paths or engineering(p.paths[path], value) is None:
+                            p.expire()
+                            p.epoch += 1
+                        # Coalesce bursts and preserve the retry delay after an error.
+                        if p.retry == 5:
+                            p.next_read = 0
                     continue
                 if path == p.descriptor and device_type(value) != p.kind:
                     p.expire()
@@ -254,12 +327,33 @@ class Driver:
     async def _live_read(self, p, paths):
         self._valid()
         require(p.available and self.points.get(p.id) is p, "offline")
+        epoch = p.epoch
+        if p.child:
+            require(p.reachable, "offline")
+            meta = await self.link.call("get_node", {"node_id":p.node}, timeout=4)
+            self._valid()
+            require(p.available and self.points.get(p.id) is p and p.epoch == epoch, "offline")
+            require(type(meta) is dict and type(meta.get("node_id")) is int and meta["node_id"] == p.node
+                    and meta.get("date_commissioned") == p.stamp and meta.get("is_bridge") is True
+                    and meta.get("available") is True, "identity")
+            cached = meta.get("attributes")
+            require(type(cached) is dict and bridge_bindings(cached).get(p.child) == p.ep
+                    and child_type(cached.get(p.descriptor)) == p.kind, "identity")
+            require(cached.get(f"{p.ep}/{REACHABLE}") is True, "offline")
+            # Wildcard only the single identity attribute to find collisions with
+            # unassigned endpoints. No readings from those endpoints are requested.
+            paths = [*paths, p.descriptor, f"{p.ep}/{REACHABLE}", "*/" + CHILD_ID]
         result = await self.link.call("read", {"node_id":p.node, "attribute_paths":paths,
                                               "fabric_filtered":True}, timeout=4)
         self._valid()
-        require(p.available and self.points.get(p.id) is p, "offline")
+        require(p.available and self.points.get(p.id) is p and p.epoch == epoch, "offline")
         require(isinstance(result, dict) and isinstance(result.get("attributes"),dict), "failed")
-        return result["attributes"]
+        attrs = result["attributes"]
+        if p.child:
+            require(bridge_bindings(attrs).get(p.child) == p.ep and
+                    child_type(attrs.get(p.descriptor)) == p.kind, "identity")
+            require(attrs.get(f"{p.ep}/{REACHABLE}") is True, "offline")
+        return attrs
 
     async def _refresh(self, p):
         try:
@@ -269,8 +363,10 @@ class Driver:
             require(p.values, "failed")
             p.retry = 5
             p.next_read = time.monotonic() + 90
-        except BaseException:
+        except BaseException as exc:
             p.expire()
+            if p.child and isinstance(exc, Refusal) and str(exc) == "identity":
+                p.available = False
             p.next_read = time.monotonic() + p.retry
             p.retry = min(90, p.retry * 2)
             raise
@@ -278,7 +374,7 @@ class Driver:
             self.changed()
 
     async def _write(self, p, tag, value):
-        require(tag in ("power", "brightness") and tag in p.paths.values(), "denied")
+        require(not p.child and tag in ("power", "brightness") and tag in p.paths.values(), "denied")
         require(type(value) is int and 0 <= value <= (1 if tag == "power" else 100), "invalid")
         row = p.row()
         # OnOff must be fresh. CurrentLevel is nullable on first power-up:
@@ -326,7 +422,7 @@ class Driver:
             while True:
                 self._valid()
                 for p in tuple(self.points.values()):
-                    if p.available and p.next_read <= time.monotonic() and not self.lock.locked():
+                    if p.available and p.reachable and p.next_read <= time.monotonic() and not self.lock.locked():
                         async with self.lock:
                             try:
                                 await self._refresh(p)

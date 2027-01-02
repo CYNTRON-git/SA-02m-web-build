@@ -12,6 +12,15 @@
   },
   "tools": [
     {
+      "id": "radio-maintenance",
+      "checks": "Test Home publication, bridge IPC, GBL dependency packaging and protocol policy.",
+      "config": null,
+      "run": "python3 -IB -m unittest discover -s tests/export -q && python3 -IB -m unittest discover -s tools/radio-pmg24 -q && node --test tests/matter-bridge/model.test.mjs",
+      "beat": "build",
+      "covers": ["opt/sa02m-export/","opt/sa02m-matter-bridge/","opt/sa02m-alice/sa02m_alice/home/","tests/export/","tests/matter-bridge/","tools/radio-pmg24/","tools/radio-matter-bridge/","scripts/19-radio-tools.sh","etc/systemd/system/sa02m-export*"],
+      "init": "Linux Python 3.12 and Node 22. Full SDK pairing and ARM are separate."
+    },
+    {
       "id": "radio-unit",
       "checks": "Exercise USB arbitration, telemetry, protocol emulators, private BlueZ D-Bus and isolated ZBOSS startup.",
       "config": null,
@@ -84,7 +93,7 @@
       "id": "radio-browser",
       "checks": "Check Zigbee, extension hotplug, protected controllers and explicit Home draft integration in Chromium.",
       "config": null,
-      "run": "node scripts/dev/test-zigbee-browser.mjs && node scripts/dev/test-radio-protocols.mjs && PYTHON=\"${SA02M_HOMEKIT_TEST_PY:-python3}\" node scripts/dev/test-zigbee-home.mjs",
+      "run": "node scripts/dev/test-zigbee-browser.mjs && node scripts/dev/test-radio-protocols.mjs && node scripts/dev/test-radio-setup.mjs && PYTHON=\"${SA02M_HOMEKIT_TEST_PY:-python3}\" node scripts/dev/test-zigbee-home.mjs",
       "beat": "review",
       "covers": [
         "www/network_config/",
@@ -98,6 +107,10 @@
         "opt/sa02m-alice/",
         "scripts/dev/test-zigbee-*.mjs",
         "scripts/dev/test-radio-protocols.mjs",
+        "scripts/dev/test-radio-setup.mjs",
+        "www/network_config/cgi-bin/radio_setup.cgi",
+        "www/network_config/static/js/radio-setup.js",
+        "www/network_config/static/css/radio-setup.css",
         ".github/workflows/web-quality.yml",
         ".ai-dev/quality/checks/wireless.py"
       ],

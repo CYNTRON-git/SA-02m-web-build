@@ -145,12 +145,16 @@ install() {
         self.assertFalse(set(UNIT_PATHS) & set(selected))
 
     def test_application_update_leaves_radio_installation_to_its_bundle(self):
-        panel = ('www/network_config/cgi-bin/wifi5.cgi', 'www/network_config/cgi-bin/ethernet_bridge.cgi',
+        panel = ('www/network_config/cgi-bin/wifi5.cgi', 'www/network_config/cgi-bin/radio_setup.cgi',
+                 'www/network_config/static/js/radio-setup.js','www/network_config/static/css/radio-setup.css', 'www/network_config/cgi-bin/ethernet_bridge.cgi',
                  'www/network_config/static/js/ethernet-bridge.js','www/network_config/static/css/ethernet-bridge.css', 'www/network_config/static/js/wifi5.js',
                  'www/network_config/static/css/wifi5.css','www/network_config/cgi-bin/zigbee.cgi', 'www/network_config/static/js/radios.js',
                  'www/network_config/static/js/zigbee.js', 'www/network_config/static/css/zigbee.css',
                  'opt/sa02m-alice/sa02m_alice/config/zigbee.py')
-        bundle = ('usr/local/sbin/sa02m-recovery','opt/sa02m-usb/sa02m_usb.py','etc/systemd/system/sa02m-usb-ssh.service',
+        bundle = ('opt/sa02m-export/control.py', 'opt/sa02m-matter-bridge/bridge.mjs', 'etc/tmpfiles.d/sa02m-pmg24.conf',
+                  'etc/systemd/system/sa02m-export.service','etc/systemd/system/sa02m-export.socket',
+                  'etc/systemd/system/sa02m-matter-lan.service','etc/systemd/system/sa02m-radio-setup@.service',
+                  'etc/systemd/system/sa02m-radio-setup.socket','usr/local/sbin/sa02m-recovery','opt/sa02m-usb/sa02m_usb.py','etc/systemd/system/sa02m-usb-ssh.service',
                   'etc/udev/rules.d/80-sa02m-usb-ssh.rules','opt/sa02m-wifi5/etherlink.py',
                   'opt/sa02m-wifi5/service.py', 'opt/sa02m-wifi5/lease.py',
                   'etc/systemd/system/sa02m-wifi5.path','etc/systemd/system/sa02m-wifi5.service',

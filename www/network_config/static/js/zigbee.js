@@ -292,6 +292,7 @@
     }
     if (selected) select.value = selected.id;
     const adapter = data.selected ? selected : data.adapters.find(a => a.id === select.value);
+    window.saPmg24?.(data,adapter,!busy && !stale && !failed,()=>poll());
     const issue = (adapter && adapter.issue) || data.error;
     const inUse = data.selected || online || data.state === 'starting';
     const allowed = !busy && !stale;
@@ -301,7 +302,7 @@
     put(el('port'), adapter ? [adapter.port, adapter.driver, adapter.stack,
       data.channel ? uiT('Канал') + ' ' + data.channel : ''].filter(Boolean).join(' · ') : '');
     if (!failed) badge(el('state'), states[data.state], online ? 'ok' : data.state === 'error' ? 'warn' : 'unk');
-    el('issue').hidden = !issue && !!inUse;
+    el('issue').hidden = !issue;
     put(el('issue'), issue ? explain(issue) : uiT('Запуск подключает существующую сеть. Для новой сети потребуется подтверждение.'));
     el('start').hidden = online || data.state === 'starting' || issue === 'not_formed' || !!(adapter && adapter.issue);
     el('start').disabled = !allowed || !adapter || !!(data.selected && !selected);

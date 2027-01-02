@@ -40,14 +40,41 @@ def number(text, limit):
     return int(text)
 
 
+# Matter 1.6, Bridged Device Basic Information 0x0039. The UniqueID is
+# fixed for the device while an endpoint number can be reused by the bridge.
+CHILD_ID = "57/18"
+REACHABLE = "57/17"
+
+
+def valid_child_id(uid):
+    return (type(uid) is str and uid and uid == uid.strip() and uid.isprintable()
+            and len(uid.encode("utf-8")) <= 32)
+
+
+def bridge_bindings(attrs):
+    """Reject ambiguous child identities even on endpoints absent from our policy."""
+    bindings = {}
+    for path, uid in attrs.items():
+        if (type(path) is not str or not re.fullmatch(r"[1-9][0-9]{0,4}/57/18", path)
+                or not valid_child_id(uid)):
+            continue
+        ep = int(path.split("/")[0])
+        if ep < 65535:
+            bindings[uid] = ep if uid not in bindings else None
+    return bindings
+
+
 def policy(doc):
     require(type(doc) is dict and doc.keys() == {"compressed_fabric_id", "endpoints"})
     fabric = number(doc["compressed_fabric_id"], (1 << 64) - 1)
     entries = doc["endpoints"]
     require(type(entries) is list and len(entries) <= MAX_ENDPOINTS)
     rules = {}
+    children = set()
+    nodes = {}
+    fields = {"node", "endpoint", "commissioned", "write"}
     for entry in entries:
-        require(type(entry) is dict and entry.keys() == {"node", "endpoint", "commissioned", "write"})
+        require(type(entry) is dict and entry.keys() in (fields, fields | {"bridged_unique_id"}))
         node = number(entry["node"], MAX_UNICAST)
         endpoint, stamp, write = entry["endpoint"], entry["commissioned"], entry["write"]
         require(type(endpoint) is int and 1 <= endpoint < 65535 and type(write) is bool)
@@ -57,7 +84,15 @@ def policy(doc):
         except ValueError:
             raise Refusal("mismatch") from None
         require((node, endpoint) not in rules)
-        rules[node, endpoint] = (stamp, write)
+        bridged = "bridged_unique_id" in entry
+        require(nodes.setdefault(node, (stamp, bridged)) == (stamp, bridged))
+        if bridged:
+            uid = entry["bridged_unique_id"]
+            require(not write and valid_child_id(uid) and uid not in children)
+            children.add(uid)
+            rules[node, endpoint] = (stamp, False, uid)
+        else:
+            rules[node, endpoint] = (stamp, write)
     return fabric, rules
 
 

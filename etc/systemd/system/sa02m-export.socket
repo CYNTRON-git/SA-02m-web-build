@@ -1,0 +1,13 @@
+[Unit]
+Description=Local SA-02m Matter Bridge management API
+
+[Socket]
+ListenStream=/run/sa02m-export.sock
+SocketUser=root
+SocketGroup=www-data
+SocketMode=0660
+RemoveOnStop=yes
+Backlog=8
+
+[Install]
+WantedBy=sockets.target

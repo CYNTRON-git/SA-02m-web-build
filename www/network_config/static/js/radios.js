@@ -91,6 +91,7 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
     pane.classList.toggle('rf-other',key !== 'zigbee');
     el('panel').hidden = key === 'zigbee';
     for (const btn of menu.children) btn.setAttribute('aria-pressed', String(btn.dataset.radio === key));
+    if(key!=='thread') window.saThreadProfile?.(null);
     if (key !== 'zigbee') paint();
     else el('results').hidden = true;
   }
@@ -280,6 +281,7 @@ window.saRadioPanel = function ({send,explain,fields,format,node,put,badge,state
     const online = protocol.state === 'online';
     badge(el('state'), bad ? 'Нет данных' : states[protocol.state] || 'Нет данных',
       bad ? 'unk' : online ? 'ok' : protocol.error ? 'warn' : 'unk');
+    if(current==='thread')window.saThreadProfile?.(adapter,snapshot,enabled&&!bad);
     const issue = adapter?.issue || protocol.error;
     showMatter(online);
     const s2 = adapter?.backend === 'zwave-js' || protocol.backend === 'zwave-js';

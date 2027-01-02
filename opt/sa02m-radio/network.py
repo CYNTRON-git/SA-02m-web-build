@@ -33,6 +33,9 @@ def configuration(db, port, channel):
 
 
 def stable_port(adapter):
+    if adapter.get("multipan"):
+        from multipan import virtual_port
+        return virtual_port(adapter, scan())
     tty = Path("/dev") / adapter["port"]
     try:
         paths = []
@@ -106,6 +109,13 @@ class Network:
         db = directory / (adapter["id"] + ".db")
         path = stable_port(adapter)
         cfg = configuration(db, path, channel)
+        if adapter.get("name", "").lower() == "sonoff dongle plus mg24":
+            from maintenance import read_private, valid_version
+            selected = read_private(directory / (adapter["id"] + ".pmg"))
+            if selected is not None:
+                if not valid_version(selected) or selected["role"] != "ember":
+                    raise Refusal("mismatch")
+                cfg["device"]["baudrate"] = selected["baud"]
         self.app = await cls.new(cfg, start_radio=False)
         self.app.add_listener(self)
         if stable_port(adapter) != path:

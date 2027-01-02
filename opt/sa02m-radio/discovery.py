@@ -169,4 +169,5 @@ def scan(root=USB):
     for item in found:
         if counts[item["id"]] != 1:
             item["issue"] = "ambiguous"
-    return found
+    from multipan import project
+    return project(found)

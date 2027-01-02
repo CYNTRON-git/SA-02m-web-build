@@ -55,11 +55,30 @@ if [ ! -d "$stage" ]; then
     /usr/bin/python3.12 -I -m compileall -q "$temp"
     mv -T "$temp" "$stage"
 fi
+# Isolated tool dependencies must not override the Zigbee runtime.
+test -f "$source_dir/pmg24-vendor/pmg24-ready"
+extra_digest=$(sha256sum "$source_dir/pmg24-vendor/pmg24-ready")
+extra="/opt/sa02m-radio/.flasher.${extra_digest%% *}"
+if [ ! -d "$extra" ]; then
+    sa02m_check_code_source "$source_dir/pmg24-vendor"
+    tmp_extra=$(mktemp -d /opt/sa02m-radio/.flash-stage.XXXXXXXX)
+    cp -R "$source_dir/pmg24-vendor/." "$tmp_extra/"
+    chown -R root:root "$tmp_extra"
+    chmod -R u=rwX,go=rX "$tmp_extra"
+    mv -T "$tmp_extra" "$extra"
+fi
+ln -s "$extra" "$extra.link"
+mv -Tf "$extra.link" /opt/sa02m-radio/pmg24-vendor
 for src in "$source_dir"/*.py "$source_dir"/*.lock; do
     sa02m_atomic_install -m 0644 -o root -g root "$src" "/opt/sa02m-radio/${src##*/}"
 done
+chmod 0755 /opt/sa02m-radio/{multipanctl,matter_lan}.py
+install -d -m0755 /etc/tmpfiles.d
+sa02m_atomic_install -m 0644 -o root -g root "$base/etc/tmpfiles.d/sa02m-pmg24.conf" /etc/tmpfiles.d/sa02m-pmg24.conf
+if [ -z "${SA02M_ROOTFS_BUILD:-}" ]; then systemd-tmpfiles --create /etc/tmpfiles.d/sa02m-pmg24.conf; fi
 ln -s "$stage" "$stage.link"
 mv -Tf "$stage.link" /opt/sa02m-radio/vendor
+/usr/bin/python3.12 -IB /opt/sa02m-radio/pmg24_worker.py --verify
 for dest in /etc/udev/rules.d/78-sa02m-radio.rules /etc/systemd/system/sa02m-radio.{service,socket} \
     /etc/systemd/system/sa02m-radio-manager.{path,service}; do
     sa02m_atomic_install -m 0644 -o root -g root "$base$dest" "$dest"
@@ -104,3 +123,5 @@ fi
 if ! modinfo cp210x >/dev/null 2>&1; then
     echo 'Missing cp210x: install matching RT modules before plugging in the MG24' >&2
 fi
+
+bash "$base/scripts/19-radio-tools.sh"

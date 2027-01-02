@@ -111,6 +111,11 @@ def _peer(sock, path, exclusive):
     if uid != 0 or pid <= 1:
         raise Refusal("denied")
     args = (Path("/proc") / str(pid) / "cmdline").read_bytes().decode(errors="replace").split("\0")
+    if any(arg.startswith('spinel+cpc://') for arg in args):
+        from multipan import verify_peer
+        if not verify_peer(pid, args, path):
+            raise Refusal("mismatch")
+        return
     _verify_agent(args, path, exclusive)
 
 

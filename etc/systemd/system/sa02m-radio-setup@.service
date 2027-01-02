@@ -1,0 +1,23 @@
+[Unit]
+Description=Single SA-02m Thread or local IPv6 configuration request
+
+[Service]
+Type=exec
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+ExecStart=/usr/bin/python3.12 -IB /opt/sa02m-radio/setup_rpc.py
+User=root
+Group=root
+RuntimeMaxSec=18
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN CAP_DAC_OVERRIDE
+UMask=0077
+TasksMax=8
+MemoryMax=42M
+LimitCORE=0

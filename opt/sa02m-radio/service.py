@@ -340,7 +340,15 @@ async def client(radio, reader, writer):
         elif body == b"PRESENCE\n":
             reply = radio.presence()
         else:
-            reply = await radio.dispatch(json.loads(body.decode(), object_pairs_hook=unique))
+            req = json.loads(body.decode(), object_pairs_hook=unique)
+            if type(req) is dict and req.get("action") == "pmg24" and req.get("operation") == "stage":
+                size = req.get("size")
+                if type(size) is not int or not 0 < size <= 393216:
+                    raise ValueError("image")
+                payload = await asyncio.wait_for(reader.readexactly(size), 5)
+                reply = await radio.dispatch(req, payload)
+            else:
+                reply = await radio.dispatch(req)
         writer.write(encode(reply) + b"\n")
         await asyncio.wait_for(writer.drain(), 2)
     except (ValueError, RecursionError, OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):

@@ -1,0 +1,29 @@
+[Unit]
+Description=SA-02m selected Matter LAN IPv6 ownership
+After=network.target systemd-tmpfiles-setup.service nftables.service
+Before=sa02m-thread.service sa02m-export.service
+ConditionPathExists=/var/lib/sa02m-matter-lan/profile.json
+
+[Service]
+ExecStart=/usr/bin/python3.12 -IB /opt/sa02m-radio/matter_lan.py --restore
+StateDirectory=sa02m-matter-lan
+StateDirectoryMode=0700
+RuntimeDirectory=sa02m-matter-lan
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_NETLINK AF_UNIX AF_INET6 AF_INET
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+UMask=0077
+MemoryMax=44M
+TasksMax=6
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

@@ -53,13 +53,16 @@ class Handler(BaseHTTPRequestHandler):
     def _handle(self):
         dispatcher = self.server.dispatcher
         parsed = urlsplit(self.path)
-        if parsed.path in ("/internal/home/v1", "/internal/home/v1/rules/claim", "/internal/home/v1/rules/finish"):
+        if parsed.path in ("/internal/home/v1", "/internal/home/v1/matter", "/internal/home/v1/rules/claim", "/internal/home/v1/rules/finish"):
             if self.command != "POST" or not hasattr(socket, "SO_PEERCRED"):
                 raise APIError(403, "forbidden")
             _pid, uid, _gid = struct.unpack("3i", self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             if uid != 0:
                 raise APIError(403, "forbidden")
             body = self._body() or {}
+            if parsed.path == "/internal/home/v1/matter":
+                from .matter_export import handle
+                return handle(dispatcher, body)
             if parsed.path != "/internal/home/v1":
                 return dispatcher.rule_request(parsed.path.rsplit("/", 1)[1], body)
             if set(body) != {"method", "path", "query", "body"}:

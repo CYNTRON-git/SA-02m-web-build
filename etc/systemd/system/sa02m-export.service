@@ -1,0 +1,41 @@
+[Unit]
+Description=SA-02m Matter publishing supervisor
+Requires=sa02m-export.socket
+Wants=sa02m-home-api.service
+After=sa02m-export.socket network.target sa02m-home-api.service sa02m-matter-lan.service
+StartLimitBurst=5
+StartLimitIntervalSec=120
+
+[Service]
+Type=simple
+User=root
+StateDirectory=sa02m-export
+StateDirectoryMode=0711
+RuntimeDirectory=sa02m-export
+RuntimeDirectoryMode=0755
+UMask=0077
+ExecStart=/usr/bin/python3.12 -IB /opt/sa02m-export/control.py
+Restart=on-failure
+RestartSec=15
+KillMode=mixed
+TimeoutStopSec=32
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID
+MemoryHigh=123M
+MemoryMax=145M
+MemorySwapMax=0
+TasksMax=32
+Nice=8
+CPUQuota=95%
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

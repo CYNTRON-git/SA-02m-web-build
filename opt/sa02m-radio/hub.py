@@ -28,6 +28,8 @@ class Hub(Radio):
         self.usb = []
         super().__init__(runtime, directory, self.zigbee, factory)
         self.slots = {key: Slot(self, key, drivers) for key in MODULES}
+        from maintenance import Maintenance
+        self.maintenance = Maintenance(self)
 
     @staticmethod
     def write_config(path, conf):
@@ -51,6 +53,8 @@ class Hub(Radio):
         verified = zw.port if zw.online and zw.port in self.usb else None
         for item in self.usb:
             issue = item["issue"]
+            if not issue and self.maintenance.resource and item["resource"] == self.maintenance.resource:
+                issue = "busy"
             if not issue and claims.get(item["resource"], item["id"]) != item["id"]:
                 issue = "busy"
             if (not issue and item["variant"] == "station" and item["interface"] == 1
@@ -80,6 +84,8 @@ class Hub(Radio):
     def status(self):
         status = super().status()
         status["adapters"] = self.zigbee()
+        if any(item.get("variant") == "sonoff" for item in self.usb):
+            status["pmg24"] = self.maintenance.public()
         status["radios"] = [dict(row, backend=backend(row)) for row in self.inventory()
                             if row["protocol"] != "zigbee"]
         status["protocols"] = {k: s.status() for k, s in self.slots.items()}
@@ -113,11 +119,13 @@ class Hub(Radio):
         if self.bridge:
             self.bridge.publish(merged, online, pulse)
 
-    async def dispatch(self, req):
+    async def dispatch(self, req, payload=None):
         if not isinstance(req, dict):
             return {"ok": False, "error": "invalid"}
         self.refresh()
         self.adapters = self.zigbee()
+        if req.get("action") == "pmg24":
+            return self.maintenance.request(req, payload)
         if "protocol" in req:
             body = dict(req)
             key = body.pop("protocol")
@@ -149,6 +157,9 @@ class Hub(Radio):
         return await self.dispatch(req)
 
     async def shutdown(self):
+        self.maintenance.stopping = True
+        if self.maintenance.task and not self.maintenance.task.done():
+            await asyncio.shield(self.maintenance.task)
         async def stop(slot):
             async with slot.guard:
                 await slot.close()

@@ -314,6 +314,8 @@ class Bridge:
             return self.status()
         check(self.supported(),'unsupported')
         check(not wireless_busy,'busy')
+        check(not any(Path(p).exists() for p in ('/run/sa02m-matter-lan/state.json',
+              '/run/sa02m-export/active','/run/sa02m-thread/claim')), 'busy')
         check(not self.broken,'rollback')
         if op=='apply':
             check(self.state=='separate','busy')

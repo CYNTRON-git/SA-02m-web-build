@@ -1,0 +1,58 @@
+.rc-box {min-width:0;max-width:100%;overflow-wrap:anywhere;line-height:1.45;color:var(--text);}
+.rc-box[hidden],.rc-box [hidden],#tab-zigbee.rf-other #pmg-box {display:none!important;}
+#pmg-box,#ex-card {padding:14px 17px;margin-top:14px;}
+#ex-card {width:min(100%,810px);}
+.rc-box h3,.rc-box p {margin:0;}
+.rc-box summary {display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600;cursor:pointer;list-style:none;min-height:46px;}
+.rc-box summary::-webkit-details-marker {display:none;}
+.rc-box summary::after {content:"";border-right:2px solid;border-bottom:2px solid;width:7px;height:7px;margin-inline-start:auto;margin-right:5px;transform:rotate(45deg);flex:none;}
+.rc-box[open]>summary::after,.rc-box details[open]>summary::after {transform:rotate(225deg);}
+.rc-box .rc-row,.rc-box .rc-check {display:flex;align-items:center;flex-wrap:wrap;gap:9px;}
+.rc-box .rc-row:empty,.rc-box p:empty,.rc-box .rc-row:not(:has(>:not([hidden]))) {display:none;}
+.rc-box .rc-row,.rc-box p:not(:empty) {margin:9px 0;}
+.rc-box .rc-row>* {min-width:0;max-width:100%;}
+.rc-box .rc-head {justify-content:space-between;}
+.rc-box .rc-head h3 {font-size:18px;}
+.rc-box .rc-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:10px;}
+.rc-box .rc-grid label:not(.rc-check) {display:grid;min-width:0;gap:6px;}
+.rc-box select,.rc-box input[type=search] {background:var(--bg-input);border:1px solid var(--border-li);border-radius:9px;color:var(--text);padding:9px;min-width:0;max-width:100%;min-height:44px;font-size:15px;}
+.rc-box select {flex:1;}
+.rc-box .btn,.rc-box a,.rc-box .rc-check {min-height:44px;line-height:1.35;white-space:normal;align-items:center;justify-content:center;font-size:14px;}
+.rc-box a {display:inline-flex;color:var(--chip-cyan-fg);}
+#pmg-info,.rc-box p,.rc-box small,#ex-summary,#ex-total {font-size:14px;color:var(--text-sec);}
+.rc-box [data-error="true"] {color:var(--chip-red-fg);}
+.rc-box .rc-file {position:relative;display:inline-flex;overflow:hidden;}
+.rc-file input[type=file] {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;}
+.rc-file:has(:disabled) {opacity:.5;}
+.rc-box :focus-visible,.rc-box .rc-file:focus-within {outline:2px solid var(--chip-cyan-fg);outline-offset:2px;}
+.rc-box details {border-top:1px solid var(--border);margin-top:8px;}
+#ex-search {width:100%;margin:4px 0;}
+.rc-list {overflow:auto;max-height:min(45vh,400px);overscroll-behavior:contain;}
+.rc-list label {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;padding:10px 3px;min-height:52px;border-bottom:1px solid var(--border);cursor:pointer;}
+.rc-box input[type=checkbox] {width:20px;height:20px;accent-color:var(--btn-primary-bg);margin:0;}
+.rc-list label span {display:grid;font-size:15px;}
+.rc-list label small {font-size:13px;}
+.rc-list label i {font-style:normal;color:var(--text-sec);font-size:13px;}
+.rc-list label i[data-online=true] {color:var(--chip-green-fg);}
+.rc-list label:has(:checked) {background:var(--chip-cyan-bg);}
+.rc-pair {display:grid;place-items:center;gap:8px;}
+#ex-code {font:600 20px/1.4 monospace;letter-spacing:.04em;}
+#ex-qr {background:white;padding:12px;width:min(228px,100%);aspect-ratio:1;}
+#ex-card summary {justify-content:space-between;}
+@media(max-width:600px) {
+  #pmg-box,#ex-card {padding:12px;}
+  #pmg-box>summary {display:grid;grid-template-columns:minmax(0,1fr) 18px;gap:2px;}
+  #pmg-box>summary::after {grid-area:1/2/3/3;}
+  .rc-box .rc-row .btn {flex:1 1 auto;}
+  .rc-box select,.rc-box input[type=search] {font-size:16px;}
+  .rc-box .rc-row select {flex-basis:100%;}
+  .rc-box .rc-head #ex-state {margin-left:auto;}
+  #ex-card #ex-refresh {flex:0 1 auto;}
+  .rc-list label {grid-template-columns:auto minmax(0,1fr);}
+  .rc-list label i {grid-column:2;}
+}
+/* Generic toolbar icons use two-unit strokes, which would merge QR modules. */
+#ex-qr,#ex-qr path {stroke:none;stroke-width:0;}
+#ex-qr path {fill:#000;}
+#ex-card #ex-reset {color:var(--chip-red-fg);background:var(--chip-red-bg);border-color:currentColor;box-shadow:none;}
+#ex-card #ex-reset:hover {background:#a7162d;color:white;border-color:#a7162d;}

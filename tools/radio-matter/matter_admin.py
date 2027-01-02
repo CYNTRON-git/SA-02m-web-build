@@ -14,7 +14,7 @@ import warnings
 ROOT = Path("/opt/sa02m-radio")
 sys.path[:0] = [str(ROOT), str(ROOT / "vendor")]
 
-from matter_link import Link, Refusal, configuration, require
+from matter_link import Link, REACHABLE, Refusal, bridge_bindings, configuration, policy, require
 
 
 def read_code():
@@ -30,9 +30,33 @@ def read_code():
     return value
 
 
-async def manage(op):
+def child_templates(data, fabric):
+    # Output only explicit grant templates for read-only measurements. Bridge
+    # labels, setup codes, addresses and other remote fields are never relayed.
+    from matter import Point
+    require(type(data) is dict)
+    if data.get("is_bridge") is not True:
+        return []
+    attrs = data.get("attributes")
+    require(type(attrs) is dict and type(data.get("node_id")) is int)
+    result = []
+    for uid, ep in bridge_bindings(attrs).items():
+        if ep is None or type(attrs.get(f"{ep}/{REACHABLE}")) is not bool:
+            continue
+        row = dict(node=str(data["node_id"]), endpoint=ep, commissioned=data["date_commissioned"],
+                   bridged_unique_id=uid, write=False)
+        _, rules = policy(dict(compressed_fabric_id=str(fabric), endpoints=[row]))
+        point = Point(fabric, data["node_id"], ep, rules[data["node_id"], ep], attrs)
+        if point.kind is not None and point.paths:
+            result.append(row)
+    return result
+
+
+async def manage(op, bridged=False):
     require(os.geteuid() == 0, "denied")
-    fabric = configuration()[0] if op != "inspect" else None
+    if bridged:
+        require(op == "inspect" and os.getuid() == 0 and sys.stdout.isatty(), "denied")
+    fabric = configuration()[0] if op != "inspect" or bridged else None
     link = Link(lambda *_: None, lambda: None)
     try:
         await link.open(fabric)
@@ -47,6 +71,9 @@ async def manage(op):
         # A template for review only. The tool never grants an endpoint write access.
         endpoints = []
         for data in nodes:
+            if bridged:
+                endpoints.extend(child_templates(data, link.fabric))
+                continue
             if data.get("is_bridge") is not False:
                 continue
             for path in data["attributes"]:
@@ -62,7 +89,9 @@ if __name__ == "__main__":
     logging.disable(logging.CRITICAL)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=["inspect", "commission"])
+    parser.add_argument("--bridged", action="store_true", help="Inspect read-only child bindings on the configured fabric, root TTY only")
+    args = parser.parse_args()
     try:
-        asyncio.run(manage(parser.parse_args().operation))
+        asyncio.run(manage(args.operation, args.bridged))
     except (Refusal, OSError, ValueError, KeyError, ImportError, RuntimeError, EOFError, Warning):
         raise SystemExit("Matter operation unconfirmed. Inspect the controller before retrying.") from None
