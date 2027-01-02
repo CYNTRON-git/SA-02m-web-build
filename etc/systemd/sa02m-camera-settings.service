@@ -1,6 +1,7 @@
 [Unit]
 Description=SA-02m local camera settings
-After=local-fs.target
+Requires=sa02m-camera-probe.socket
+After=local-fs.target sa02m-camera-probe.socket
 ConditionPathExists=/etc/sa02m-cameras/allowed-hosts
 ConditionFileIsExecutable=/opt/sa02m-cameras/mediamtx
 
@@ -26,7 +27,7 @@ ProtectControlGroups=yes
 ReadWritePaths=/etc/sa02m-cameras /var/lib/sa02m-update
 RestrictAddressFamilies=AF_UNIX AF_INET
 IPAddressDeny=any
-IPAddressAllow=127.0.0.1/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+IPAddressAllow=127.0.0.1/32
 MemoryMax=48M
 MemorySwapMax=0
 CPUQuota=50%

@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
+import socket
 import socketserver
 import stat
 import subprocess
@@ -30,16 +31,31 @@ DISCOVER = "/api/cameras/v1/discover"
 GRANT_TTL = 300
 
 
+PROBE_SOCKET = "/run/sa02m-camera-probe.sock"
+
+
 def _probe(host):
-    # Parse camera-supplied data outside the privileged registry process.
-    # No cookies, credentials, environment overrides or inherited sockets.
-    reply = subprocess.run(
-        [sys.executable, "-IB", str(HERE / "discover.py")], input=host.encode("ascii"),
-        user="nobody", group="nogroup", extra_groups=[], env={}, cwd="/",
-        timeout=10, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    if len(reply.stdout) > configure.MAX_BYTES:
+    # The ARM panel service cannot switch UID. PID 1 starts an unprivileged,
+    # single-use worker. The root-only socket carries just a validated IPv4.
+    deadline = monotonic() + 12
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as worker:
+        worker.settimeout(2)
+        worker.connect(PROBE_SOCKET)
+        worker.sendall(host.encode("ascii"))
+        worker.shutdown(socket.SHUT_WR)
+        raw = bytearray()
+        while len(raw) <= configure.MAX_BYTES:
+            left = deadline - monotonic()
+            if left <= 0:
+                raise TimeoutError()
+            worker.settimeout(left)
+            part = worker.recv(4096)
+            if not part:
+                break
+            raw.extend(part)
+    if not raw or len(raw) > configure.MAX_BYTES:
         raise ValueError("invalid camera reply")
-    return json.loads(reply.stdout, object_pairs_hook=configure.unique_object)
+    return json.loads(raw, object_pairs_hook=configure.unique_object)
 
 
 class Discoveries:
@@ -67,7 +83,7 @@ class Discoveries:
         self.entries.pop((session, host), None)
         try:
             result = _probe(host)
-        except subprocess.TimeoutExpired:
+        except TimeoutError:
             raise Rejected(504, "timeout") from None
         if result["host"] != host or len(result["profiles"]) > discover.MAX_PATHS:
             raise Rejected(503, "unavailable")

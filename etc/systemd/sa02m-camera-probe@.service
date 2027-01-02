@@ -1,0 +1,33 @@
+[Unit]
+Description=Inspect one local camera without panel privileges
+PartOf=sa02m-camera-settings.service
+
+[Service]
+Type=exec
+DynamicUser=yes
+User=sa02m-camera-probe
+ExecStart=/usr/bin/python3 -IB /opt/sa02m-cameras/discover.py
+StandardInput=socket
+StandardOutput=inherit
+StandardError=null
+RuntimeMaxSec=10
+TimeoutStopSec=2
+UMask=0077
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=-/etc/sa02m-cameras -/run/sa02m-web-sessions -/run/sa02m-camera-settings
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+MemoryMax=32M
+MemorySwapMax=0
+CPUQuota=50%
+TasksMax=4
+LimitCORE=0

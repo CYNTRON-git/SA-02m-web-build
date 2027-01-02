@@ -1,0 +1,13 @@
+[Unit]
+Description=SA-02m private camera profile probe
+PartOf=sa02m-camera-settings.service
+StopWhenUnneeded=yes
+
+[Socket]
+ListenStream=/run/sa02m-camera-probe.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes

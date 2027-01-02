@@ -110,17 +110,37 @@ class CameraSettings(unittest.TestCase):
                 self.detect(400)
             probe.assert_not_called()
 
-    def test_worker_drops_privilege_and_is_bounded(self):
-        with mock.patch.object(settings.subprocess, "run") as worker:
-            worker.return_value.stdout = json.dumps(FOUND).encode()
+    def test_worker_socket_only_receives_address_and_has_a_reply_limit(self):
+        endpoint = str(self.root / "probe.sock")
+        received = []
+        with socket.socket(socket.AF_UNIX) as listener, mock.patch.object(settings, "PROBE_SOCKET", endpoint):
+            listener.bind(endpoint)
+            listener.listen()
+            listener.settimeout(3)
+            def respond():
+                for reply in (json.dumps(FOUND).encode(), b"a" * (configure.MAX_BYTES + 1)):
+                    with listener.accept()[0] as client:
+                        with client.makefile("rb") as stream:
+                            received.append(stream.read())
+                            client.sendall(reply)
+            thread = threading.Thread(target=respond, daemon=True)
+            thread.start()
             self.assertEqual(self.detect(), FOUND)
-            args, kwargs = worker.call_args
-            self.assertEqual(args[0][1:], ["-IB", str(settings.HERE / "discover.py")])
-            self.assertEqual(kwargs["input"], NEW["host"].encode())
-            self.assertEqual(kwargs["timeout"], 10)
-            self.assertEqual((kwargs["user"], kwargs["group"], kwargs["extra_groups"]),
-                             ("nobody", "nogroup", []))
-            self.assertEqual(kwargs["env"], {})
+            with self.assertRaises(ValueError):
+                settings._probe(NEW["host"])
+            thread.join(4)
+        self.assertEqual(received, [NEW["host"].encode()] * 2)
+
+    def test_probe_uses_unprivileged_socket_activation(self):
+        units = settings.HERE.parents[1] / "etc/systemd"
+        worker = (units / "sa02m-camera-probe@.service").read_text().splitlines()
+        sock = (units / "sa02m-camera-probe.socket").read_text().splitlines()
+        for line in ("DynamicUser=yes", "CapabilityBoundingSet=", "StandardInput=socket",
+                     "StandardOutput=inherit", "RuntimeMaxSec=10", "NoNewPrivileges=yes"):
+            self.assertIn(line, worker)
+        for line in ("Accept=yes", "SocketMode=0600", "SocketUser=root", "ListenStream=" + settings.PROBE_SOCKET):
+            self.assertIn(line, sock)
+        self.assertIn("Requires=sa02m-camera-probe.socket", (units / "sa02m-camera-settings.service").read_text())
 
     def test_explicit_empty_install_new_source_survives_restart_and_recovery(self):
         self.config = self.root / "empty"
@@ -193,7 +213,7 @@ class CameraSettings(unittest.TestCase):
                 mock.patch.object(settings, "monotonic", return_value=0) as now:
             self.detect()
             now.return_value = 3
-            probe.side_effect = subprocess.TimeoutExpired("discover", 10)
+            probe.side_effect = TimeoutError()
             self.assertEqual(self.detect(504), {"error": "timeout"})
             self.request(403, self.update([NEW]))
             now.return_value = 6
