@@ -151,7 +151,8 @@ install() {
                  'www/network_config/static/css/wifi5.css','www/network_config/cgi-bin/zigbee.cgi', 'www/network_config/static/js/radios.js',
                  'www/network_config/static/js/zigbee.js', 'www/network_config/static/css/zigbee.css',
                  'opt/sa02m-alice/sa02m_alice/config/zigbee.py')
-        bundle = ('opt/sa02m-export/control.py', 'opt/sa02m-matter-bridge/bridge.mjs', 'etc/tmpfiles.d/sa02m-pmg24.conf',
+        bundle = ('opt/sa02m-export/control.py', 'opt/sa02m-export/identity.py',
+                  'opt/sa02m-matter-bridge/attestation.mjs','opt/sa02m-matter-bridge/identity-policy.mjs', 'opt/sa02m-matter-bridge/bridge.mjs', 'etc/tmpfiles.d/sa02m-pmg24.conf',
                   'etc/systemd/system/sa02m-export.service','etc/systemd/system/sa02m-export.socket',
                   'etc/systemd/system/sa02m-matter-lan.service','etc/systemd/system/sa02m-radio-setup@.service',
                   'etc/systemd/system/sa02m-radio-setup.socket','usr/local/sbin/sa02m-recovery','opt/sa02m-usb/sa02m_usb.py','etc/systemd/system/sa02m-usb-ssh.service',

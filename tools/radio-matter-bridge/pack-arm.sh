@@ -20,7 +20,7 @@ dir="$(cd "$out" && pwd)/opt/sa02m-matter-bridge"
 mkdir -p "$dir"
 tar -xJf "$archive" -C "$dir" --strip-components=1 \
     node-v22.24.0-linux-armv7l/bin/node node-v22.24.0-linux-armv7l/LICENSE
-cp "$src"/{package.json,package-lock.json,bridge.mjs,model.mjs} "$dir/"
+cp "$src"/{package.json,package-lock.json,bridge.mjs,model.mjs,attestation.mjs,identity-policy.mjs} "$dir/"
 (
     cd "$dir"
     npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund

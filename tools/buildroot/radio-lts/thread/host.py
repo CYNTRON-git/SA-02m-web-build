@@ -107,4 +107,11 @@ def start():
 
 
 if __name__ == "__main__":
-    start()
+    if sys.argv[1:] == ["--cleanup"]:
+        require(os.geteuid() == 0)
+        sys.path.insert(0, "/opt/sa02m-radio")
+        from multipan_host import cleanup_after_kill
+        cleanup_after_kill()
+    else:
+        require(len(sys.argv) == 1)
+        start()

@@ -9,7 +9,7 @@ image=${MATTER_LAB_IMAGE:-cyntron-build:cloud-node22}
 mode=${3:-controller}
 case "$mode" in
     supervisor) test "${runtime##*/}" = sa02m-matter-bridge ;;
-    controller|stress) ;;
+    controller|stress|credentials|benchmark) ;;
     *) exit 2 ;;
 esac
 test -d "$deps/node_modules/matter-server" && test -d "$deps/linux/pyroute2"
@@ -22,7 +22,7 @@ if [[ $(uname) == Darwin ]]; then flags+=(--no-xattrs); fi
     tar "${flags[@]}" --exclude='*.map' --exclude='*/dist/cjs*' --exclude='*.ts' \
         -C "$deps" node_modules linux \
         -C "$root/opt/sa02m-radio" matter_link.py network.py zcl.py discovery.py \
-        -C "$root/tests/matter-bridge" controller.py stress.py supervisor.py
+        -C "$here" benchmark.py -C "$root/tests/matter-bridge" controller.py stress.py supervisor.py provider.mjs credentials.py
     if [[ $mode == supervisor ]]; then
         tar "${flags[@]}" --exclude='__pycache__' -C "$root" \
             opt/sa02m-{radio,export} opt/sa02m-alice/{sa02m_alice,tests/test_home_api.py} \
@@ -41,6 +41,12 @@ cd /lab
 umask 077
 tar --ignore-zeros -xf -
 export PYTHONPATH=/lab/linux
+if [ "$QA_MODE" = credentials ]; then
+    chmod 0755 /lab
+    chmod -R a+rX node_modules
+    chmod 0644 ./*.mjs
+    exec timeout 180s python3 -Bu credentials.py
+fi
 if [ "$QA_MODE" = supervisor ]; then
   chmod 0755 /lab opt
   chmod -R a+rX opt/sa02m-matter-bridge
@@ -54,6 +60,9 @@ else
 fi
 timeout 15s python3 -B "$testscript" setup
 sleep 2
+if [ "$QA_MODE" = benchmark ]; then
+  exec timeout 175s python3 -Bu benchmark.py /lab
+fi
 if [ "$QA_MODE" = stress ]; then
   timeout 140s python3 -Bu stress.py
   exit 0

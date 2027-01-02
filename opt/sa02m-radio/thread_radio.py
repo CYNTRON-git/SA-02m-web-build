@@ -17,6 +17,7 @@ import tty
 from network import Refusal, stable_port
 
 DAEMON_SOCKET = Path("/run/openthread-wpan0.sock")
+TUNNEL = Path("/run/sa02m-thread")
 COMMANDS = frozenset(("version", "state", "networkname", "channel", "panid",
                       "neighbor table", "discover", "ifconfig", "ifconfig up", "ifconfig down",
                       "dataset active -ns", "thread start", "thread stop"))
@@ -104,6 +105,44 @@ def _verify_agent(args, path, exclusive=False):
         raise Refusal("mismatch")
 
 
+def _ticket(path, owner=0):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise Refusal('denied') from None
+    with os.fdopen(fd,'rb') as f:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=owner or info.st_nlink!=1
+                or info.st_mode & 0o022 or info.st_size>32):
+            raise Refusal('denied')
+        return f.read(33)
+
+
+def _tunnel_ready(adapter, owner=0):
+    """Externally managed agents use the existing peer check without a local claim."""
+    root = TUNNEL
+    if not root.exists():
+        return None
+    claim = _ticket(root/'claim',owner)
+    if claim is None:
+        return None
+    if claim != adapter['id'].encode('ascii'):
+        raise Refusal('busy')
+    index = _ticket(root/'tunnel-ready',owner)
+    if index is None:
+        raise Refusal('dependencies')
+    if not re.fullmatch(rb'[1-9][0-9]{0,9}',index):
+        raise Refusal('identity')
+    try:
+        if socket.if_nametoindex('wpan0') == int(index):
+            return int(index)
+    except OSError:
+        pass
+    raise Refusal('dependencies')
+
+
 def _peer(sock, path, exclusive):
     if not hasattr(socket, "SO_PEERCRED"):
         raise Refusal("dependencies")
@@ -160,6 +199,7 @@ class Channel:
         if adapter["stack"] == "otrcp":
             if not DAEMON_SOCKET.exists():
                 raise Refusal("dependencies")
+            tunnel = _tunnel_ready(adapter)
             info = DAEMON_SOCKET.lstat()
             if not stat.S_ISSOCK(info.st_mode) or info.st_uid or info.st_mode & 2:
                 raise Refusal("denied")
@@ -168,6 +208,8 @@ class Channel:
             await asyncio.wait_for(asyncio.get_running_loop().sock_connect(
                 self.sock, str(DAEMON_SOCKET)), 2)
             _peer(self.sock, path, adapter["variant"] in ("station", "sonoff"))
+            if _tunnel_ready(adapter) != tunnel:
+                raise Refusal('dependencies')
             self.fd = self.sock.fileno()
             return
         if adapter["variant"] != "nordic":

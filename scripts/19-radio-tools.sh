@@ -18,6 +18,7 @@ sa02m_svc_capture sa02m-export.socket sa02m-radio-setup.socket sa02m-export.serv
 sa02m_install_code_dir /opt/sa02m-export
 sa02m_atomic_install -m 0644 -o root -g root "$base/opt/sa02m-export/control.py" /opt/sa02m-export/control.py
 sa02m_atomic_install -m 0750 -o root -g root "$base/opt/sa02m-export/pair.py" /opt/sa02m-export/pair.py
+sa02m_atomic_install -m 0750 -o root -g root "$base/opt/sa02m-export/identity.py" /opt/sa02m-export/identity.py
 sa02m_check_code_source "$base/opt/sa02m-export/vendor"
 qr_digest=$(sha256sum "$base/opt/sa02m-export/qr.lock")
 folder="/opt/sa02m-export/.qr.${qr_digest%% *}"

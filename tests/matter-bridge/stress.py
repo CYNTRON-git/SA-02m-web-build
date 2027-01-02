@@ -26,6 +26,30 @@ async def stress(sim):
     print("32 endpoints, cold start s", round(monotonic()-before, 3))
     timings = []
     assert len(set(first['endpoints'].values())) == 32
+    async def updates(count):
+        sim.rows.reverse()
+        result = await sim.command('sync', devices=sim.rows)
+        assert result['endpoints'] == first['endpoints']
+        assert result['updated'] == count, (count, result.get('updated'))
+
+    await updates(0)
+    sim.rows[1]['name']='Переименован'
+    await updates(1)
+    sim.rows[1]['online']=False
+    await updates(1)
+    await updates(0)
+    next(row for row in sim.rows if not row['online'])['online']=True
+    await updates(1)
+    changed = []
+    for tick in range(128):
+        n = 2 + tick % 5
+        for item in sim.rows[:n]:
+            item['values']['value'] += 0.25
+        start = monotonic()
+        await updates(n)
+        changed.append(1000*(monotonic()-start))
+    print("PASS sparse 32 endpoints, 2–6 changes, p50 / p95 / max ms",
+          *(round(sorted(changed)[i], 2) for i in (63, 121, -1)))
     for tick in range(128):
         for i, row in enumerate(sim.rows):
             row['online'] = (i+tick) % 5 != 0
@@ -43,6 +67,7 @@ async def stress(sim):
     await sim.command('sync', devices=[])
     restored = await sim.command('sync', devices=sim.rows)
     assert restored['endpoints'] == first['endpoints']
+    assert restored['updated']==32
     await sim.stop()
     assert (await sim.start())['endpoints'] == first['endpoints']
     await sim.stop()

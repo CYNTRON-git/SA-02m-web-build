@@ -265,3 +265,35 @@ class TransferChecks(unittest.IsolatedAsyncioTestCase):
         bound._xmodem_send_chunk_or_eot()
         Backend._xmodem_send_chunk_or_eot.assert_called_once()
         self.assertEqual(Backend._xmodem_abort.call_args.args[0].code, "changed")
+
+
+class FlashBoundary(unittest.TestCase):
+    def test_different_logical_radio_cannot_claim_a_known_uart(self):
+        dev = SimpleNamespace(st_mode=stat.S_IFCHR, st_ino=22, st_rdev=25)
+        with patch.object(pmg24.os, "lstat", return_value=dev), \
+                patch.object(discovery, "scan", return_value=[ROW]), \
+                self.assertRaisesRegex(pmg24.Error, "changed"):
+            pmg24._binding(ROW["port"], dict(ROW,id="0"*16))
+
+    def test_no_write_without_both_current_physical_and_firmware_identity(self):
+        target = dict(FIRMWARE, sha256="a"*64)
+        with patch.object(pmg24, "identify", return_value=target), \
+                patch.object(pmg24, "_invoke") as invoke:
+            for params in ({}, dict(before=BOOT), dict(identity=ROW)):
+                with self.subTest(params=params), self.assertRaisesRegex(pmg24.Error,"identity"):
+                    pmg24.flash(ROW["port"], b"fixture", target["sha256"], **params)
+            invoke.assert_not_called()
+
+    def test_worker_result_independently_verified(self):
+        target = dict(FIRMWARE, sha256="a"*64)
+        with patch.object(pmg24, "identify", return_value=target), \
+                patch.object(pmg24, "_binding", return_value={}), \
+                patch.object(pmg24, "_invoke") as invoke:
+            for result in (None, {}, dict(READBACK,role="ember"), dict(READBACK,version="2.4.40"),
+                           dict(READBACK,baud=115200), dict(READBACK,version="2.4")):
+                invoke.return_value = result
+                with self.subTest(result=result), self.assertRaisesRegex(pmg24.Error,"verify"):
+                    pmg24.flash(ROW["port"], b"fixture", target["sha256"], before=BOOT,identity=ROW)
+            invoke.return_value = dict(READBACK,other="not returned")
+            self.assertEqual(pmg24.flash(ROW["port"], b"fixture", target["sha256"],
+                                         before=BOOT,identity=ROW), READBACK)

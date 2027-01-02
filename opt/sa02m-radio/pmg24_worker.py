@@ -36,11 +36,7 @@ def _version(value):
     return ".".join(str(int(n)) for n in match[1].split("."))
 
 
-def _verified(reading, target):
-    if (reading["role"] != target["role"] or reading["baud"] != target["baud"]
-            or reading["version"].split(".")[:3] != target["version"].split(".")):
-        raise Error("verify")
-    return reading
+_verified = pmg24.verified
 
 
 def _same_tty(ticket):
@@ -252,6 +248,8 @@ async def run(header, image):
             raise Error("invalid")
         target = firmware = None
     else:
+        if before is None:
+            raise Error("identity")
         target, firmware = _parse(image, expected)
     _check(ticket)
     # Pin the tty inode without opening the serial driver here. Each upstream

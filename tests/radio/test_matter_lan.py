@@ -148,3 +148,43 @@ class Local(unittest.TestCase):
         with patch.object(m,"quiescent",side_effect=ValueError("busy")):
             self.assertEqual(self.call("enable")["error"],"busy")
         self.assertFalse(self.calls)
+
+
+    def test_link_loss_waits_without_replacing_firewall(self):
+        self.assertTrue(self.call("enable")["ok"])
+        carrier = m.SYS / "eth0" / "carrier"
+        m.ADDR.write_text("fe800000000000000000000000000001 02 40 20 80 eth0\n")
+        original = m.JOURNAL.read_bytes()
+        for i in range(20):
+            carrier.write_text(str(i%2))
+            self.assertTrue(m.reconcile())
+            status=m.status()
+            self.assertEqual(status["state"],"ready" if i%2 else "waiting")
+            self.assertEqual(status["address"],"fe80::1" if i%2 else "")
+            self.assertEqual(m.JOURNAL.read_bytes(),original)
+        self.assertEqual(sum(bool(script) for _,script in self.calls),1)
+
+    def test_recover_ipv6_only_with_original_rules(self):
+        self.assertTrue(self.call("enable")["ok"])
+        flag = m.CONF/"eth0/disable_ipv6"
+        flag.write_text("1")
+        self.assertTrue(m.reconcile())
+        self.assertEqual(m.number(flag),0)
+        previous = self.data[1]["chain"]["name"]
+        self.data[1]["chain"]["name"]="foreign"
+        with self.assertRaises(ValueError):
+            m.reconcile()
+        self.assertEqual(m.number(flag),1)
+        self.assertEqual(self.data[1]["chain"]["name"],"foreign")
+        self.data[1]["chain"]["name"]=previous
+        self.assertTrue(m.reconcile())
+        self.assertEqual(m.number(flag),0)
+
+    def test_corrupt_journal_preserves_foreign_state(self):
+        self.assertTrue(self.call("enable")["ok"])
+        info=m.load(m.JOURNAL)
+        for patching in (dict(prior=[]),dict(v=True),dict(index=0),dict(tag="different")):
+            m.private(m.JOURNAL, dict(info,**patching))
+            self.assertEqual(m.invoke(b'{"action":"status"}')["error"],"conflict")
+            self.assertEqual(self.call("disable")["error"],"conflict")
+        self.assertTrue(self.data and m.PROFILE.exists())

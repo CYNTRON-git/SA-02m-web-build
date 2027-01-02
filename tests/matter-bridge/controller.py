@@ -28,6 +28,7 @@ class Bridge:
         self.pending = {}
         self.actions = []
         self.confirm = True
+        self.defer = None
         self.rows = [dict(key=f"{i:024x}", kind=k, online=True, name=k, values=v)
                      for i, (k, v) in enumerate([
                          ("light", {"power": False}), ("dimmer", {"power": False, "brightness": 50}),
@@ -52,7 +53,11 @@ class Bridge:
                 row["values"].update(msg["values"])
                 if "brightness" in msg["values"]:
                     row["values"]["power"] = True
-            self.send(dict(op="ack", token=msg["token"], ok=self.confirm, values=row["values"]))
+            ack = dict(op="ack", token=msg["token"], ok=self.confirm, values=row["values"])
+            if self.defer is None:
+                self.send(ack)
+            else:
+                self.defer.set_result(ack)
 
     async def command(self, op, **kwargs):
         self.serial += 1
@@ -61,6 +66,8 @@ class Bridge:
         self.send(dict(id=self.serial, op=op, **kwargs))
         result = await asyncio.wait_for(future, timeout=18)
         assert result["ok"] is True, (op, result.get("error"))
+        assert result.get("attestation")=="test"
+        assert not set(result).intersection({"vendorId","productId","serialNumber","key","dac","pai","cd"})
         if op != "open":
             assert "code" not in result and "qr" not in result
         return result
@@ -87,6 +94,23 @@ async def main():
     from network import Refusal
 
     Path("/lab/bridge").mkdir(mode=0o700)
+    # A previously bound production store cannot quietly revert to the
+    # development profile, even when a caller bypasses the normal supervisor.
+    marker = Path("/lab/bridge/endpoint-ids.json")
+    state = dict(serial="a"*24,identity="b"*64,keys=[])
+    marker.write_text(json.dumps(state))
+    guard = await asyncio.create_subprocess_exec(
+        "node","bridge.mjs","--storage","/lab/bridge","--interface","eth0","--port","5541",
+        "--attestation","test",stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE)
+    guard.stdin.write(b'{"id":1,"op":"start","devices":[]}\n')
+    await guard.stdin.drain()
+    assert json.loads(await asyncio.wait_for(guard.stdout.readline(),18)) == dict(id=1,ok=False,error="attestation")
+    assert await asyncio.wait_for(guard.wait(),10) != 0
+    assert not await guard.stderr.read()
+    assert json.loads(marker.read_text()) == state
+    marker.unlink()
+    print("PASS production state blocks downgrade without changing recorded fabric")
     sim = Bridge()
     link = Link(lambda *_: None, lambda: None)
     try:
@@ -142,12 +166,25 @@ async def main():
             await link.call("device_command", args, timeout=9)
 
         assert await read(2, 6) is False
-        await write(2, "On")
+        assert (await sim.command("sync", devices=sim.rows))["updated"] == 0
+        sim.defer = asyncio.get_running_loop().create_future()
+        command = asyncio.create_task(write(2, "On"))
+        acknowledgement = await asyncio.wait_for(sim.defer, timeout=4)
+        # The source can report the new value before its receipt arrives.
+        # A busy endpoint must neither be applied nor seed the fast path.
+        assert (await sim.command("sync", devices=sim.rows))["updated"] == 0
+        sim.send(acknowledgement)
+        sim.defer = None
+        await command
         assert await read(2, 6) is True
+        assert (await sim.command("sync", devices=sim.rows))["updated"] == 1
+        assert (await sim.command("sync", devices=sim.rows))["updated"] == 0
+        print("PASS busy endpoint skipped, acknowledged readback resynced once")
         assert sim.actions == [{"power": True}]
         await write(3, "MoveToLevelWithOnOff", 203)
         assert await read(3, 6) is True and await read(3, 8) == 203
         assert sim.actions[-1] == {"brightness": 80}
+        assert (await sim.command("sync", devices=sim.rows))["updated"] == 1
         print("PASS remote power and brightness commands with readback")
         sim.confirm = False
         try:
@@ -158,6 +195,8 @@ async def main():
             raise AssertionError("unconfirmed write accepted")
         assert await read(4, 6) is True
         assert len(sim.actions) == 3
+        assert (await sim.command("sync", devices=sim.rows))["updated"] == 1
+        assert (await sim.command("sync", devices=sim.rows))["updated"] == 0
         print("PASS rejected command, no speculative state change")
         assert await read(5, 69) is False
         assert await read(6, 1026) == 2344
@@ -166,7 +205,7 @@ async def main():
         assert await read(10, 1024) == 20001
         sim.rows[0]["online"] = False
         sim.rows[4]["values"] = {"value": -1}
-        await sim.command("sync", devices=sim.rows)
+        assert (await sim.command("sync", devices=sim.rows))["updated"] == 2
         assert await read(6, 1026) == -100
         assert await read(2, 57, 17) is False
         try:
@@ -183,7 +222,9 @@ async def main():
         sim.rows.reverse()
         restarted = await sim.start()
         assert restarted["commissioned"] and restarted["endpoints"] == baseline["endpoints"]
+        assert (await sim.command("sync",devices=sim.rows))["updated"] == 0
         assert await read(6, 1026) == -100
+        assert await read(2, 57, 17) is False
         print("PASS fabric and endpoint identity after remove, add, restart and reorder")
         reopened = await sim.command("open", seconds=15)
         assert reopened["window"] and reopened["code"] != second["code"]

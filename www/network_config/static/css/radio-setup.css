@@ -56,3 +56,10 @@
 #ex-qr path {fill:#000;}
 #ex-card #ex-reset {color:var(--chip-red-fg);background:var(--chip-red-bg);border-color:currentColor;box-shadow:none;}
 #ex-card #ex-reset:hover {background:#a7162d;color:white;border-color:#a7162d;}
+#ex-card #ex-refresh {display:grid;place-items:center;width:44px;height:44px;flex:none;padding:0;}
+#ex-card #ex-certificate {font-size:14px;}
+#ex-card #ex-state {margin-inline-start:auto;max-width:100%;}
+@media(max-width:365px){
+  #ex-card h3 {font-size:16px;}
+  #ex-card #ex-state {margin-inline-start:0;}
+}

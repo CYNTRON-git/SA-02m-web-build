@@ -73,6 +73,7 @@ async def run():
             await link.open(None)
             assert not await link.call('start_listening')
             catalog=await c.submit({'action':'catalog'})
+            assert catalog.get('attestation')=='test'
             assert len(catalog['devices'])==1
             row=catalog['devices'][0]
             assert row['online'] and row['kind']=='light'

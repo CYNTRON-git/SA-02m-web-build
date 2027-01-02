@@ -88,7 +88,7 @@ def build(output, cache=None):
     qr = output / "opt/sa02m-export"
     (qr / "vendor").mkdir()
     install(((qr / "qr.lock").read_text().strip(), qr / "vendor"), cache)
-    for name in ("opt/sa02m-export/control.py", "scripts/19-radio-tools.sh", "opt/sa02m-export/pair.py",
+    for name in ("opt/sa02m-export/control.py", "scripts/19-radio-tools.sh", "opt/sa02m-export/pair.py", "opt/sa02m-export/identity.py",
                  "opt/sa02m-export/vendor/segno/__init__.py", "opt/sa02m-alice/sa02m_alice/home/matter_export.py",
                  "opt/sa02m-radio/setup_rpc.py", "opt/sa02m-radio/matter_lan.py", "opt/sa02m-radio/multipan.py",
                  "opt/sa02m-radio/multipan_host.py", "opt/sa02m-radio/multipan_bundle.py",

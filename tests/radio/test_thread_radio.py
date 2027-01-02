@@ -156,6 +156,34 @@ class RadioCLI(unittest.IsolatedAsyncioTestCase):
 
 
 class ThreadBoundary(unittest.IsolatedAsyncioTestCase):
+    def test_waits_for_the_same_locally_owned_tunnel(self):
+        owner=os.getuid()
+        adapter={'id':'a'*16}
+        with tempfile.TemporaryDirectory() as directory, patch.object(ot.socket,'if_nametoindex',return_value=12):
+            root=Path(directory)
+            with patch.object(ot,'TUNNEL',root):
+                self.assertIsNone(ot._tunnel_ready(adapter,owner))
+                (root/'claim').write_text(adapter['id'])
+                (root/'claim').chmod(0o640)
+                with self.assertRaisesRegex(Refusal,'dependencies'):
+                    ot._tunnel_ready(adapter,owner)
+                with self.assertRaisesRegex(Refusal,'busy'):
+                    ot._tunnel_ready({'id':'b'*16},owner)
+                ticket=root/'tunnel-ready'
+                ticket.write_text('12')
+                ticket.chmod(0o640)
+                self.assertEqual(ot._tunnel_ready(adapter,owner),12)
+                ticket.write_text('29')
+                with self.assertRaisesRegex(Refusal,'dependencies'):
+                    ot._tunnel_ready(adapter,owner)
+                ticket.write_text('0')
+                with self.assertRaisesRegex(Refusal,'identity'):
+                    ot._tunnel_ready(adapter,owner)
+                ticket.unlink()
+                ticket.symlink_to(root/'claim')
+                with self.assertRaisesRegex(Refusal,'denied'):
+                    ot._tunnel_ready(adapter,owner)
+
     def test_daemon_bound_to_one_radio(self):
         path = "/dev/serial/by-id/usb-Z-Station-if01-port0"
         url = "spinel+hdlc+uart://" + path + "?uart-baudrate=115200"

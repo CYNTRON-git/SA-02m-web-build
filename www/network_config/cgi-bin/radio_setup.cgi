@@ -41,7 +41,7 @@ def call():
         if len(raw)!=int(size):
             raise ValueError
         body=json.loads(raw,object_pairs_hook=unique)
-        actions={'bridge':('save','open','close','reset'),'lan':('enable','disable'),'thread':('configure','remove')}
+        actions={'bridge':('save','open','close','reset','cancel_start'),'lan':('enable','disable'),'thread':('configure','remove')}
         if type(body) is not dict or body.get('action') not in actions[query]:
             raise ValueError
         if body['action']=='open' and os.getenv("HTTPS")!='on':

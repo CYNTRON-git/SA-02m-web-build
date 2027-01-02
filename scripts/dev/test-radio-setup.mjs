@@ -79,7 +79,7 @@ async function run(width,lang,scheme='https'){
   const lan={ok:true,lan:'',state:'off',address:'',ports:[{lan:'eth0',state:'off'},{lan:'eth1',state:'off'},{lan:'br-sa',state:'missing'}]};
   const thread={ok:true,profile:null,active:false,multipan:true};
   const bridge={ok:true,revision:'1'.repeat(16),enabled:false,installed:true,lan:'eth0',count:0,keys:[],endpoints:{},
-    state:'off',commissioned:false,window:false,error:'',secure:scheme==='https'};
+    state:'off',attestation:'test',commissioned:false,window:false,error:'',secure:scheme==='https'};
   let fullCatalog=false,bridgeFault='',lateOpen=false,releaseOpen;
   const id=k=>page.locator('#'+k);
   const p=k=>id('pmg-'+k),t=k=>id('th-'+k),ex=k=>id('ex-'+k);
@@ -149,6 +149,9 @@ async function run(width,lang,scheme='https'){
           Object.assign(bridge,{enabled:body.enabled,keys:body.keys,lan:body.lan,count:body.keys.length,
             state:body.enabled?'online':'off',endpoints:Object.fromEntries(body.keys.map((k,i)=>[k,i+2])),
             revision:(Number.parseInt(bridge.revision[0],16)+1).toString(16).repeat(16)});
+        }else if(body.action==='cancel_start'){
+          assert.deepEqual(body,{action:'cancel_start',revision:bridge.revision});
+          Object.assign(bridge,{enabled:false,state:'off',cancellable:false,starting_seconds:0,revision:'d'.repeat(16)});
         }else if(body.action==='open'){
           if(scheme!=='https')return reply({ok:false,error:'https_required'});
           if(lateOpen)await new Promise(resolve=>{releaseOpen=resolve;});
@@ -322,6 +325,7 @@ async function run(width,lang,scheme='https'){
     assert.equal(await ex('devices').locator('svg').count(),0);
     await ex('search').fill('подвале');assert.equal(await ex('devices').locator('input').count(),1);
     await check(2).check();await ex('search').fill('');await check(1).check();
+    assert.match(await ex('identity').textContent(),/Тестовое|Test/);
     await geometry(ex('card'),'matter');
     if(extra){
       step='selection limit';
@@ -387,6 +391,19 @@ async function run(width,lang,scheme='https'){
       consent=false;await ex('reset').click();assert.equal(actions('reset').length,0);
       consent=true;await ex('reset').click();await until(()=>actions('reset').length===1,'reset request absent');
       assert.deepEqual(actions('reset')[0].body,{action:'reset',revision:bridge.revision});
+      step='provisioning and delayed start';
+      Object.assign(bridge,{attestation:'invalid',keys:[pad(1)]});
+      await enabled(ex('refresh'));await ex('refresh').click();
+      await until(async()=>/удостоверения|Invalid identity/i.test(await ex('identity').textContent()),'missing identity error');
+      assert.ok(await ex('switch').isDisabled());
+      Object.assign(bridge,{attestation:'production',state:'starting',enabled:true,starting_seconds:44,cancellable:true});
+      await ex('refresh').click();
+      await until(async()=>/44/.test(await ex('state').textContent()),'no startup duration');
+      assert.match(await ex('identity').textContent(),/Производственное|Production/);
+      await geometry(ex('card'),'startup');
+      await enabled(ex('switch'));await ex('switch').click();
+      await until(()=>actions('cancel_start').length===1,'cancellation missing');
+      await until(async()=>!/44/.test(await ex('state').textContent()),'startup not cancelled');
     }
     assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
     console.log('PASS setup',width,lang,scheme);

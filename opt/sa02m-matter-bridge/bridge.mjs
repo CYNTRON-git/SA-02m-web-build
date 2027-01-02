@@ -4,6 +4,8 @@ import {isAbsolute, join} from 'node:path';
 import {networkInterfaces} from 'node:os';
 import {randomBytes} from 'node:crypto';
 import {parseArgs} from 'node:util';
+import {matchIdentity} from './identity-policy.mjs';
+import {productIdentity} from './attestation.mjs';
 import {Commands, Gate, Refusal, check, measurement, level, percent, actors} from './model.mjs';
 import {ServerNode, Environment, Endpoint, Logger, LogLevel, Seconds, Crypto, Network} from '@matter/main';
 import {NodeJsNetwork} from '@matter/nodejs';
@@ -25,7 +27,20 @@ env.vars.set('ble.enable',false);
 const byEndpoint=new WeakMap();
 const devices=new Map();
 let server, aggregator, storage, registry, writing=false, stopping=false;
-let interfaceName, addressSet;
+let interfaceName, addressSet, product;
+function argumentsFor(checkOnly) {
+    try {
+        const options={attestation:{type:'string'},'credential-fd':{type:'string'}};
+        if (checkOnly) options['check-attestation']={type:'boolean'};
+        else Object.assign(options,{storage:{type:'string'},interface:{type:'string'},port:{type:'string'}});
+        const {tokens,values}=parseArgs({options,tokens:true});
+        check(tokens.length===Object.keys(values).length && tokens.every(t=>t.kind==='option'),'attestation');
+        if (checkOnly) check(values['check-attestation']===true && values.attestation==='production','attestation');
+        return values;
+    } catch {
+        throw new Refusal('attestation');
+    }
+}
 let pending=0, work=Promise.resolve();
 
 function send(message) {
@@ -43,6 +58,9 @@ async function forward(behavior, target) {
         throw new StatusResponseError('Unavailable', Status.Failure);
     const row=devices.get(device.key);
     if (!row || row.device!==device) throw new StatusResponseError('Removed',Status.Failure);
+    // The Matter transaction may still roll back after the device relays
+    // readback. Require one verified snapshot before skipping this key again.
+    row.applied=undefined;
     let report;
     try {
         report=await gate.write(device,target);
@@ -138,6 +156,7 @@ function loadRegistry() {
         const stat=lstatSync(path);
         check(stat.isFile() && stat.nlink===1 && stat.size<=524288,'storage');
         const result=JSON.parse(readFileSync(path,'utf8'));
+        matchIdentity(result,product.identity);
         check(/^[a-f0-9]{24}$/.test(result.serial) && Array.isArray(result.keys) &&
             result.keys.length<=4096,'storage');
         const seen=new Set();
@@ -147,6 +166,7 @@ function loadRegistry() {
         }
         return result;
     } catch(e) {
+        if (e instanceof Refusal && e.message==='attestation') throw e;
         if (e.code!=='ENOENT') throw new Refusal('storage');
         return {serial:randomBytes(12).toString('hex'),keys:[]};
     }
@@ -171,7 +191,7 @@ function assign(snapshot) {
         const tmp=path+'.'+randomBytes(6).toString('hex');
         const fd=openSync(tmp,'wx',0o600);
         try {
-            writeFileSync(fd,JSON.stringify({serial:registry.serial,keys}));
+            writeFileSync(fd,JSON.stringify({serial:registry.serial,identity:product.identity,keys}));
             fsyncSync(fd);
         } finally {closeSync(fd);}
         renameSync(tmp,path);
@@ -183,8 +203,19 @@ function assign(snapshot) {
     return numbers;
 }
 
+// Inputs are canonicalized by model.snapshot. Compare the three possible
+// scalar values without stringifying an entire 32-device catalogue.
+function sameReport(previous,d) {
+    return previous!==undefined && previous.key===d.key && previous.kind===d.kind &&
+        previous.name===d.name && previous.online===d.online &&
+        previous.values.power===d.values.power &&
+        previous.values.brightness===d.values.brightness &&
+        previous.values.value===d.values.value;
+}
+
 async function sync(snapshot) {
     const numbers=assign(snapshot);
+    let updated=0;
     writing=true;
     try {
         for (const [key,row] of devices) {
@@ -200,6 +231,7 @@ async function sync(snapshot) {
         for (const d of snapshot.values()) {
             let row=devices.get(d.key);
             if (gate.busy(d.key)) continue; // the next snapshot reconciles readback
+            if (sameReport(row?.applied,d)) continue;
             if (!row) {
                 const props=config(d);
                 Object.assign(props.bridgedDeviceBasicInformation,{serialNumber:d.key,uniqueId:d.key,
@@ -211,20 +243,26 @@ async function sync(snapshot) {
             }
             // Reapply live state after matter.js restores persisted attributes.
             await row.ep.set(config(d));
+            // Keep the last applied values independent of runtime liveness
+            // and command state. Neither is proof of an SDK commit.
+            row.applied={...d,values:{...d.values}};
+            ++updated;
             row.device=d;
             byEndpoint.set(row.ep,d);
         }
     } finally {writing=false;}
+    return updated;
 }
 
 function status() {
-    return {commissioned:server.lifecycle.isCommissioned,window:server.env.get(DeviceCommissioner).windowStatus!==0,
+    return {...product.summary,commissioned:server.lifecycle.isCommissioned,window:server.env.get(DeviceCommissioner).windowStatus!==0,
         count:devices.size,endpoints:Object.fromEntries(Array.from(devices,([key,r])=>[key,r.ep.number]))};
 }
 
 async function start(snapshot) {
     check(!server,'busy');
-    const args=parseArgs({options:{storage:{type:'string'},interface:{type:'string'},port:{type:'string'}}}).values;
+    const args=argumentsFor(false);
+    product=await productIdentity(args,env.get(Crypto),AggregatorEndpoint.deviceType);
     storage=args.storage;
     check(storage && isAbsolute(storage) && realpathSync(storage)===storage,'storage');
     const stat=lstatSync(storage);
@@ -240,11 +278,16 @@ async function start(snapshot) {
     env.vars.set('storage',{path:storage});
     env.vars.set('nodejs.network',false);
     env.set(Network,new DedicatedNetwork());
-    const model='SA-02m Bridge';
+    const model=product.basicInformation?.productName??'SA-02m Bridge';
     server=await ServerNode.create({id:'sa-'+registry.serial,
         network:{...addressSet,port,tcp:false,ble:false},
         commissioning:{enabled:false},productDescription:{name:model,deviceType:AggregatorEndpoint.deviceType},
-        basicInformation:{nodeLabel:model,productName:model,serialNumber:registry.serial,uniqueId:registry.serial}});
+        ...(product.certification?{operationalCredentials:{certification:product.certification}}:{}),
+        basicInformation:{nodeLabel:model,productName:model,serialNumber:registry.serial,uniqueId:registry.serial,
+            ...product.basicInformation}});
+    if (product.confirm) {
+        try {await product.confirm(server);} catch {throw new Refusal('attestation');}
+    }
     aggregator=new Endpoint(AggregatorEndpoint,{id:'aggregator',number:1});
     await server.add(aggregator);
     await sync(snapshot);
@@ -259,8 +302,7 @@ async function invoke(request) {
     switch (request.op) {
     case 'sync':
         check(JSON.stringify(addresses())===JSON.stringify(addressSet),'interface');
-        await sync(request.devices);
-        break;
+        return {updated:await sync(request.devices),...status()};
     case 'open': {
         check(devices.size>0,'empty');
         check(!commissioner.isAdministratorWindowOpen,'busy');
@@ -278,7 +320,7 @@ async function invoke(request) {
         break;
     case 'stop':
         await shutdown();
-        return {commissioned:false,window:false,count:0};
+        return {attestation:product.summary.attestation,commissioned:false,window:false,count:0};
     }
     return {...status(),...secret};
 }
@@ -287,7 +329,7 @@ async function shutdown() {
     if (stopping) return;
     stopping=true;
     for (const key of devices.keys()) gate.cancel(key);
-    if (server) await server.close();
+    try {if (server) await server.close();} finally {product?.dispose?.();}
 }
 function finish(code) {
     if (stopping) return;
@@ -315,20 +357,38 @@ function message(line) {
         else if (raw.op==='stop') process.stdout.write('',()=>process.exit(0));
     }).catch(()=>finish(1));
 }
-let buffer=Buffer.alloc(0);
-process.stdin.on('data',chunk=>{
-    buffer=Buffer.concat([buffer,chunk]);
-    for (;;) {
-        const n=buffer.indexOf(10);
-        if (n<0) break;
-        if (n>65535) return finish(2);
-        message(buffer.subarray(0,n).toString('utf8'));
-        buffer=buffer.subarray(n+1);
+async function preflight() {
+    let result,exitCode;
+    try {
+        const issued=await productIdentity(argumentsFor(true),env.get(Crypto),AggregatorEndpoint.deviceType);
+        result={ok:true,...issued.summary};
+        issued.dispose();
+        exitCode=0;
+    } catch {
+        result={ok:false,error:'attestation'};
+        exitCode=1;
     }
-    if (buffer.length>65535) finish(2);
-});
-process.stdin.on('end',()=>finish(0));
-process.stdout.on('error',()=>finish(1));
-for (const sig of ['SIGTERM','SIGINT']) process.on(sig,()=>finish(0));
-process.on('uncaughtException',()=>finish(1));
-process.on('unhandledRejection',()=>finish(1));
+    process.stdout.write(JSON.stringify(result)+'\n',()=>process.exit(exitCode));
+}
+if (process.argv.slice(2).some(a=>a==='--check-attestation'||a.startsWith('--check-attestation='))) {
+    await preflight();
+} else startPipe();
+function startPipe() {
+    let buffer=Buffer.alloc(0);
+    process.stdin.on('data',chunk=>{
+        buffer=Buffer.concat([buffer,chunk]);
+        for (;;) {
+            const n=buffer.indexOf(10);
+            if (n<0) break;
+            if (n>65535) return finish(2);
+            message(buffer.subarray(0,n).toString('utf8'));
+            buffer=buffer.subarray(n+1);
+        }
+        if (buffer.length>65535) finish(2);
+    });
+    process.stdin.on('end',()=>finish(0));
+    process.stdout.on('error',()=>finish(1));
+    for (const sig of ['SIGTERM','SIGINT']) process.on(sig,()=>finish(0));
+    process.on('uncaughtException',()=>finish(1));
+    process.on('unhandledRejection',()=>finish(1));
+}

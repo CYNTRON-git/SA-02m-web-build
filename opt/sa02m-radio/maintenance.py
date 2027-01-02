@@ -1,6 +1,7 @@
 """Single-flight PMG24 maintenance. A USB discovery never sends data to a radio."""
 import asyncio
 import fcntl
+import hashlib
 import os
 import stat
 import json
@@ -10,7 +11,7 @@ import time
 
 import pmg24
 from network import Refusal, configuration, controller, stable_port
-from service import atomic, require, unique
+from service import encode, require, unique
 
 LOCK = Path('/run/sa02m-pmg24.lock')
 WINDOW = 600
@@ -25,8 +26,79 @@ def physical(row):
 
 
 def store(path, data):
-    atomic(path, data, True)
-    require(json.loads(path.read_bytes(), object_pairs_hook=unique) == data, 'backup')
+    # Interrupted attempts must not leave a reusable approval or a partial file.
+    # A dedicated random temporary name avoids aliasing profile.tmp/backup.tmp.
+    try:
+        raw = encode(data)
+        require(0 < len(raw) <= 2**21, 'backup')
+        staged = path.with_name('.' + path.name + '.' + secrets.token_hex(12))
+        fd = os.open(staged, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            require(read_private(staged) == data, 'backup')
+            os.replace(staged, path)
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            staged.unlink(missing_ok=True)
+        require(read_private(path) == data, 'backup')
+    except (ValueError, TypeError, OSError, RecursionError):
+        raise Refusal('backup') from None
+
+
+async def serial_call(function, *args, **kwargs):
+    # Cancelling a coroutine does not stop a subprocess in an executor thread.
+    # Keep the physical reservation until that thread has actually finished.
+    task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not task.cancelled():
+            task.exception()
+        raise
+
+
+def digest(content):
+    return hashlib.sha256(json.dumps(content, sort_keys=True, allow_nan=False,
+                                     separators=(',', ':')).encode()).hexdigest()
+
+
+def snapshot(doc, uid):
+    # Keep pre-checksum backups readable. All newly created snapshots are sealed
+    # against accidental corruption; access control remains the private directory.
+    from zigpy.backups import NetworkBackup
+    try:
+        require(type(doc) is dict and doc.get('adapter') == uid and
+                type(doc.get('ready')) is bool and type(doc.get('saved')) is int and
+                0 < doc['saved'] < 2**40 and type(doc.get('data')) is dict, 'backup')
+        if 'sha256' in doc:
+            require(doc['sha256'] == digest(doc['data']), 'backup')
+        stored = NetworkBackup.from_dict(doc['data'])
+        require(stored.is_complete() and stored.node_info.nwk == 0 and
+                doc['data']['node_info']['logical_type'] == 'coordinator' and
+                all(child in stored.network_info.nwk_addresses for child in stored.network_info.children),
+                'backup')
+        return stored
+    except Exception:
+        raise Refusal('backup') from None
+
+
+def counter_safe(saved):
+    counter = saved.network_info.network_key.tx_counter
+    return isinstance(counter, int) and not isinstance(counter, bool) and 0 <= counter <= 0xffffffff-10000
 
 
 def valid_version(info):
@@ -51,7 +123,10 @@ def read_private(path):
                 and stat.S_IMODE(st.st_mode)==0o600 and 0 < st.st_size <= 2**21, 'backup')
         raw = f.read(st.st_size+1)
         require(len(raw)==st.st_size,'backup')
-        return json.loads(raw, object_pairs_hook=unique)
+        try:
+            return json.loads(raw, object_pairs_hook=unique)
+        except (ValueError, RecursionError):
+            raise Refusal('backup') from None
 
 
 async def zigbee(address, baud, filename, restore=False, empty_ok=False):
@@ -77,11 +152,11 @@ async def zigbee(address, baud, filename, restore=False, empty_ok=False):
         if restore:
             require(current is None, 'not_empty')
             doc = read_private(filename)
-            require(doc and doc.get('adapter') == address['id'] and doc.get('ready') is True, 'backup')
-            saved = NetworkBackup.from_dict(doc['data'])
+            saved = snapshot(doc, address['id'])
+            require(doc['ready'], 'backup')
             require(saved.is_complete() and saved.node_info.ieee == ieee and
                     saved.node_info.nwk == 0 and stable_port(address) == port, 'identity')
-            require(0 <= saved.network_info.network_key.tx_counter <= 0xffffffff-10000, 'backup')
+            require(counter_safe(saved), 'backup')
             # A lost response can mean the radio already programmed its counters.
             # Consume the permit before writing and retain the backup for diagnosis.
             # Bellows can try an EUI rewrite after resetting the NCP, even when
@@ -89,9 +164,20 @@ async def zigbee(address, baud, filename, restore=False, empty_ok=False):
             async def deny_eui_change(*args, **kwargs):
                 raise Refusal('identity')
 
+            async def preserve_eui():
+                # Bellows normally clears a custom IEEE during network reset.
+                # Retain it on this adapter and reject any changed radio.
+                require((await app._ezsp.getEui64())[0] == ieee, 'identity')
+
             app._ezsp.write_custom_eui64 = deny_eui_change
+            app._ezsp.reset_custom_eui64 = preserve_eui
             store(filename, dict(doc, ready=False))
-            await app.backups.restore_backup(saved, counter_increment=10000)
+            require(stable_port(address) == port, 'identity')
+            await preserve_eui()
+            # Keep a pristine reference: bellows can mutate the nested state
+            # passed to write_network_info while rebuilding network settings.
+            await app.backups.restore_backup(NetworkBackup.from_dict(json.loads(encode(doc['data']))),
+                                             counter_increment=10000)
             fresh = await app.backups.create_backup(load_devices=True)
             original, restored = saved.network_info, fresh.network_info
             saved_trust = original.stack_specific.get('ezsp', {}).get('hashed_tclk')
@@ -116,7 +202,18 @@ async def zigbee(address, baud, filename, restore=False, empty_ok=False):
         clone = NetworkBackup.from_dict(json.loads(json.dumps(content)))
         require(clone.is_complete() and current.is_compatible_with(clone), 'backup')
         require(stable_port(address) == port, 'identity')
-        store(filename, dict(adapter=address['id'], saved=int(time.time()), data=content, ready=True))
+        if empty_ok:
+            # A backup that can no longer advance its counter must not authorize
+            # erasing the coordinator. Manual backup remains useful for diagnosis.
+            require(counter_safe(clone), 'backup')
+        previous = read_private(filename)
+        if previous is not None:
+            old = snapshot(previous, address['id'])
+            require(old.node_info.ieee == ieee, 'identity')
+        record = dict(adapter=address['id'], saved=int(time.time()), data=content,
+                      ready=True, sha256=digest(content))
+        snapshot(record, address['id'])
+        store(filename, record)
         return True
     finally:
         await app.shutdown()
@@ -144,12 +241,10 @@ class Maintenance:
             try:
                 config, backup = self.files(row)
                 info, saved = read_private(config), read_private(backup)
-                if saved is not None:
-                    require(saved.get('adapter')==key and type(saved.get('saved')) is int
-                            and 0 < saved['saved'] < 2**40,'backup')
+                valid = snapshot(saved, key) if saved is not None else None
                 self.cache[key] = dict(firmware=info if valid_version(info) else None,
-                                       saved=saved.get('saved') if saved else None,
-                                       restorable=bool(saved and saved.get('ready') is True))
+                                       saved=saved['saved'] if saved else None,
+                                       restorable=bool(valid and saved['ready'] and counter_safe(valid)))
             except (ValueError, OSError, Refusal, AttributeError, RecursionError):
                 self.cache[key] = dict(firmware=None, saved=None, restorable=False, error='backup')
         return self.cache[key]
@@ -221,8 +316,12 @@ class Maintenance:
                 require(action in ('probe','backup') and set(req) == fields)
             if action in ('backup','restore'):
                 require(checked[2]['role'] == 'ember', 'unsupported')
-            lock = self.lock.open('rb')
+            lock = os.fdopen(os.open(self.lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb')
             try:
+                st = os.fstat(lock.fileno())
+                if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+                        and st.st_uid in (0, os.getuid()) and not st.st_mode & 0o022):
+                    raise OSError('untrusted lock')
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 lock.close()
@@ -243,7 +342,7 @@ class Maintenance:
         try:
             self.current(row)
             self.checked.pop(uid, None)
-            current = await asyncio.to_thread(pmg24.probe, row['port'], identity=row)
+            current = await serial_call(pmg24.probe, row['port'], identity=row)
             require(valid_version(current), 'unrecognized')
             self.current(row)
             if action != 'probe':
@@ -251,22 +350,31 @@ class Maintenance:
             if action in ('backup','restore') or (action == 'flash' and current['role']=='ember'):
                 self.job['state'] = 'restore' if action=='restore' else 'backup'
                 async with asyncio.timeout(75):
-                    await zigbee(row, current['baud'], backup, action=='restore', action=='flash')
+                    has_network = await zigbee(row, current['baud'], backup, action=='restore', action=='flash')
+                require(type(has_network) is bool and (has_network or action == 'flash'), 'backup')
+                if has_network:
+                    # Recheck after app.shutdown. Never write if the persisted backup
+                    # was changed, lost or marked unfit before the UART was freed.
+                    doc = read_private(backup)
+                    saved = snapshot(doc, uid)
+                    require(doc['ready'] and (action != 'flash' or counter_safe(saved)), 'backup')
             if action == 'flash':
                 self.current(row)
                 self.job['state'] = 'writing'
                 # A process restart never replays a write, even after an unplug.
                 store(profile, {'interrupted':True})
-                current = await asyncio.to_thread(pmg24.flash, row['port'], staged['data'],
-                                                  staged['image']['sha256'], before=current, identity=row)
-                require(valid_version(current) and current['role']==staged['image']['role']
-                        and current['baud']==staged['image']['baud'], 'verify')
+                current = await serial_call(pmg24.flash, row['port'], staged['data'],
+                                            staged['image']['sha256'], before=current, identity=row)
+                current = pmg24.verified(current, staged['image'])
             self.current(row)
             store(profile, current)
             self.checked[uid] = (row, time.monotonic()+WINDOW, current)
             self.job.update(state='done', result=action)
         except (Refusal,pmg24.Error) as exc:
             self.job.update(state='error',error=str(exc) if str(exc) in CODES|pmg24.ERRORS else 'failed')
+        except asyncio.CancelledError:
+            self.job.update(state='error', error='changed')
+            raise
         except TimeoutError:
             self.job.update(state='error',error='timeout')
         except Exception:

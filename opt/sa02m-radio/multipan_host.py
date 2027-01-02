@@ -11,6 +11,7 @@ import signal
 import socket
 import stat
 import subprocess
+import tempfile
 import time
 import tty
 
@@ -21,7 +22,8 @@ from multipan_bundle import LAYERS
 ROOT = Path(AGENT).parent
 OT_SOCKET = Path("/run/openthread-wpan0.sock")
 CPC_SOCKET = Path("/dev/shm/cpcd") / INSTANCE / "ctrl.cpcd.sock"
-MDNS_SOCKET = Path("/run/mdnsd")
+MDNS_SOCKET = Path("/var/run/mdnsd")
+SOCKET_OWNER = RUNTIME / "socket-owner.json"
 DATA = Path("/var/lib/thread")
 FILES = {name: sha for _, _, layer in LAYERS for _, name, sha in layer}
 PROGRAMS = {"otbr-agent", "mdnsd", "zigbeed", "cpcd"}
@@ -176,6 +178,125 @@ def publish(profile, radio, agent, endpoint):
     part.replace(READY)
 
 
+def owns_tun(pid, name):
+    # Linux TUN exposes the bound interface in this descriptor's fdinfo.
+    # No reliance on default interface names or command-line substrings.
+    for fd in (Path("/proc")/str(pid)/"fdinfo").iterdir():
+        try:
+            if any(line.split()==["iff:",name] for line in fd.read_text().splitlines()):
+                return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def tunnel_ipv6(proc, name="wpan0"):
+    require(name in ("wpan0","wpan1") and proc.poll() is None, "identity")
+    idx = socket.if_nametoindex(name)
+    def verify():
+        require(proc.poll() is None and owns_tun(proc.pid,name) and
+                socket.if_nametoindex(name)==idx,"identity")
+    verify()
+    root=Path("/proc/sys/net/ipv6/conf")/name
+    if (root/"disable_ipv6").read_text().strip()=="1":
+        # Never touch all/default. Only our daemon's new, ephemeral TUN.
+        directory=os.open(root,os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY)
+        try:
+            for setting,value in (("accept_ra","0"),("accept_redirects","0"),
+                                  ("autoconf","0"),("router_solicitations","0"),("disable_ipv6","0")):
+                verify()
+                with os.fdopen(os.open(setting,os.O_WRONLY|os.O_NOFOLLOW,dir_fd=directory),"w") as stream:
+                    stream.write(value+"\n")
+                verify()
+                require((root/setting).read_text().strip()==value,"conflict")
+        finally:
+            os.close(directory)
+    return idx
+
+
+def owned_socket(path, pid):
+    st=path.lstat()
+    require(stat.S_ISSOCK(st.st_mode) and st.st_uid==0,"identity")
+    # Confirm the exact UNIX listener belongs to the launched process.
+    rows = (line.split() for line in Path("/proc/net/unix").read_text(errors="replace").splitlines())
+    owners={row[6] for row in rows if len(row)==8 and row[7]==str(path) and row[3]=="00010000"}
+    require(len(owners)==1,"identity")
+    expected="socket:["+next(iter(owners))+"]"
+    for fd in (Path("/proc")/str(pid)/"fd").iterdir():
+        try:
+            if os.readlink(fd)==expected:
+                return st.st_dev,st.st_ino
+        except FileNotFoundError:
+            continue
+    raise ValueError("identity")
+
+
+def cleanup_sockets(owned):
+    for path,identity in owned.items():
+        try:
+            st=path.lstat()
+            if (stat.S_ISSOCK(st.st_mode) and not st.st_uid and
+                    (st.st_dev,st.st_ino)==identity and not any(
+                    line.split()[-1]==str(path) for line in Path("/proc/net/unix").read_text(errors="replace").splitlines()
+                    if line.strip())):
+                path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def register_socket(owned, path, child, pump):
+    # bind(2) publishes the inode before listen(2), and an accepted client
+    # adds another socket with the same name. Match the actual listener.
+    deadline = time.monotonic()+2
+    while True:
+        require(child.poll() is None, "dependencies")
+        try:
+            owned[path] = owned_socket(path,child.pid)
+            break
+        except (FileNotFoundError,ValueError):
+            if time.monotonic() >= deadline:
+                raise
+            pump(.05)
+    stage = SOCKET_OWNER.with_suffix(".new")
+    with stage.open("x") as file:
+        os.fchmod(file.fileno(),0o600)
+        json.dump({str(path):identity for path,identity in owned.items()},file)
+    stage.replace(SOCKET_OWNER)
+
+
+def cleanup_after_kill():
+    # systemd invokes this only after the service's process group has exited.
+    try:
+        saved=document(SOCKET_OWNER)
+    except FileNotFoundError:
+        return
+    require(saved and set(saved)<={str(OT_SOCKET),str(MDNS_SOCKET)}, "identity")
+    require(all(type(v) is list and len(v)==2 and all(type(n) is int and n>=0 for n in v)
+                for v in saved.values()),"identity")
+    cleanup_sockets({Path(path):tuple(identity) for path,identity in saved.items()})
+    SOCKET_OWNER.unlink(missing_ok=True)
+
+
+def publish_tunnel(index, group, folder=RUNTIME):
+    require(type(index) is int and index>0, "identity")
+    target=folder/"tunnel-ready"
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False, prefix=".tunnel.") as f:
+        part=Path(f.name)
+        try:
+            f.write(str(index).encode("ascii"))
+            f.flush()
+            # The service starts as root:sa02m-radio with a private umask.
+            # Never expose partially written or world-readable readiness.
+            if os.fstat(f.fileno()).st_gid != group:
+                os.fchown(f.fileno(),-1,group)
+            os.fchmod(f.fileno(),0o640)
+            os.fsync(f.fileno())
+            part.replace(target)
+        finally:
+            part.unlink(missing_ok=True)
+    return target
+
+
 def supervise(profile, radio, argv, scanner):
     from network import stable_port
     state = Path(argv[-2])
@@ -205,6 +326,9 @@ def supervise(profile, radio, argv, scanner):
 
     with ExitStack() as stack:
         children = []
+        sockets = {}
+        stack.callback(SOCKET_OWNER.unlink,missing_ok=True)
+        stack.callback(cleanup_sockets,sockets)
         check()
         require(not OT_SOCKET.exists() and not OT_SOCKET.is_symlink() and
                 not Path("/sys/class/net/wpan0").exists(), "busy")
@@ -227,12 +351,18 @@ def supervise(profile, radio, argv, scanner):
             check()
             children.append(spawn(stack, args, state, combined))
             wait_socket(endpoint, children, pump, check)
+            if endpoint in (OT_SOCKET,MDNS_SOCKET):
+                register_socket(sockets,endpoint,children[-1],pump)
+        tunnel_index=tunnel_ipv6(children[-1])
         if combined:
             os.chown(OT_SOCKET, 0, group, follow_symlinks=False)
             os.chmod(OT_SOCKET, 0o660)
             publish(profile, radio, children[-1], relay.names[1])
             stack.callback(READY.unlink, missing_ok=True)
+        started=publish_tunnel(tunnel_index,grp.getgrnam("sa02m-radio").gr_gid)
+        stack.callback(started.unlink,missing_ok=True)
         while not stopping:
             check()
             require(all(p.poll() is None for p in children), "dependencies")
+            require(socket.if_nametoindex("wpan0")==tunnel_index, "identity")
             pump(.25)

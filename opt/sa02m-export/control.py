@@ -16,7 +16,9 @@ import sys
 import time
 import uuid
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'sa02m-radio'))
+import identity
 from multipan import guard, validate_lan, unique
 sys.path.append(str(Path(__file__).resolve().parent / 'vendor'))
 
@@ -55,9 +57,14 @@ class HomeConnection(http.client.HTTPConnection):
 def home(body, timeout=6):
     with contextlib.closing(HomeConnection('localhost',timeout=timeout)) as c:
         path = '/internal/home/v1/matter' if 'op' in body else '/internal/home/v1'
-        c.request('POST',path,dumps(body),{'Content-Type':'application/json'})
-        response = c.getresponse()
-        data = response.read(READ_LIMIT+1)
+        try:
+            c.request('POST',path,dumps(body),{'Content-Type':'application/json'})
+            response = c.getresponse()
+            data = response.read(READ_LIMIT+1)
+        except (OSError,http.client.HTTPException):
+            # A peer may refuse before the request body arrives. No retry:
+            # on a write the outcome is then unknown.
+            raise Denied('home') from None
         check(len(data)<=READ_LIMIT and response.status in (200,202),'home')
         result = json.loads(data, object_pairs_hook=unique)
         check(result.get('ok') is True,'home')
@@ -116,9 +123,28 @@ def ready():
     return all((ENGINE/p).is_file() for p in ('bridge.mjs','model.mjs','bin/node','node_modules/@matter/main/package.json'))
 
 
+def launch_budget(available, current, maximum, anonymous):
+    # MemoryMax includes the already running Python owner. Count only this
+    # unit's charged anonymous pages, never file cache or another process.
+    if 0 < maximum <= 145*1024**2 and 0 < current < maximum:
+        available += max(0,min(current,anonymous,16*1024**2))
+    return available//1024**2
+
+
 def room():
     text = Path('/proc/meminfo').read_text()
-    return int(re.search(r'MemAvailable:\s*([0-9]+)',text)[1])//1024
+    available=int(re.search(r'MemAvailable:\s*([0-9]+)',text)[1])*1024
+    try:
+        path=Path('/proc/self/cgroup').read_text().strip().removeprefix('0::/').strip('/')
+        check(bool(re.fullmatch(r'system[.]slice/[A-Za-z0-9@_.-]+[.]service',path)))
+        group=Path('/sys/fs/cgroup')/path
+        own=Path('/proc/self/status').read_text()
+        private=int(re.search(r'RssAnon:\s*([0-9]+)',own)[1])*1024
+        stats=dict(line.split() for line in (group/'memory.stat').read_text().splitlines())
+        return launch_budget(available,int((group/'memory.current').read_text()),
+                             int((group/'memory.max').read_text()),min(private,int(stats['anon'])))
+    except (OSError,ValueError,KeyError,TypeError,Denied):
+        return available//1024**2
 
 
 def qr_image(payload):
@@ -134,7 +160,9 @@ def qr_image(payload):
 class Engine:
     def __init__(self, owner):
         self.owner = owner
+        self.mode = None
         self.proc = self.reader = self.pending = None
+        self.keys = set()
         self.seq = self.last_token = 0
         self.writes = set()
         self.io = asyncio.Lock()
@@ -146,12 +174,20 @@ class Engine:
         check(not storage.is_symlink() and not storage.stat().st_mode & 0o077,'storage')
         os.chown(storage,account.pw_uid,account.pw_gid)
         env = dict(HOME=str(storage),PATH='/usr/bin:/bin',LD_LIBRARY_PATH='/opt/sa02m-lts/lib')
-        self.proc = await asyncio.create_subprocess_exec(str(ENGINE/'bin/node'),
-            '--max-old-space-size=70','--max-semi-space-size=2',str(ENGINE/'bridge.mjs'),
-            '--storage',str(storage),'--interface',lan,'--port','5540',user=account.pw_uid,
-            group=account.pw_gid,extra_groups=[],env=env,cwd=storage,
-            stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL,
-            limit=16384)
+        try:
+            with identity.credentials() as (mode, descriptors):
+                self.mode = mode
+                options = ['--attestation',mode]
+                if descriptors:
+                    options.extend(['--credential-fd', str(descriptors[0])])
+                self.proc = await asyncio.create_subprocess_exec(str(ENGINE/'bin/node'),
+                    *identity.NODE_FLAGS,str(ENGINE/'bridge.mjs'), *options,
+                    '--storage',str(storage),'--interface',lan,'--port','5540',pass_fds=descriptors,user=account.pw_uid,
+                    group=account.pw_gid,extra_groups=[],env=env,cwd=storage,
+                    stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL,
+                    limit=16384)
+        except (identity.Invalid,OSError,ValueError):
+            raise Denied('attestation') from None
         self.reader = asyncio.create_task(self.receive())
 
     async def send(self, data):
@@ -165,10 +201,17 @@ class Engine:
             self.pending = asyncio.get_running_loop().create_future()
             try:
                 await self.send(dict(id=self.seq, op=op, **args))
-                result = await asyncio.wait_for(self.pending, 150 if op=='start' else 12)
+                # Endpoint registration on ARM takes substantially longer than
+                # updating a reading. Only a structural change gets this allowance.
+                keys = {d['key'] for d in args['devices']} if op in ('start','sync') else self.keys
+                changed = len(self.keys.symmetric_difference(keys))
+                limit = 220 if op=='start' else min(110,12+changed*3) if op=='sync' else 12
+                result = await asyncio.wait_for(self.pending,limit)
                 if result.get('ok') is not True:
                     raise Denied(result.get('error') if result.get('error') in
-                                 ('interface','storage','busy','limit','empty','inactive') else 'sdk')
+                                 ('interface','storage','busy','limit','empty','inactive','attestation') else 'sdk')
+                check(result.get('attestation') == self.mode,'attestation')
+                self.keys = keys
                 return result
             finally:
                 self.pending = None
@@ -238,26 +281,49 @@ class Controller:
         self.reload = asyncio.Event()
         self.changing = False
         self.pending = False
+        self.boot = None
+        self.begun = None
+        self.unseen = None
+        self.last_valid = 0
+        self.refresh_lock = asyncio.Lock()
+
+    @staticmethod
+    def authorization():
+        mode = identity.status()
+        check(mode in ('test','production'),'attestation')
+        return mode
 
     async def refresh(self):
-        data = await asyncio.to_thread(home,{'op':'snapshot'})
-        self.rows = {r['key']:r for r in data['devices']}
-        self.revision = data['revision']
-        self.stamp = time.monotonic()
+        async with self.refresh_lock:
+            data = await asyncio.to_thread(home,{'op':'snapshot'})
+            self.rows = {r['key']:r for r in data['devices']}
+            self.revision = data['revision']
+            self.stamp = time.monotonic()
 
-    def snapshot(self):
-        return [self.rows[k] for k in self.cfg['keys'] if k in self.rows]
+    def snapshot(self, *, offline=False):
+        records = [self.rows[k] for k in self.cfg['keys'] if k in self.rows]
+        if offline:
+            return [dict(row,online=False,values={}) for row in records]
+        return records
 
     def report(self, catalog=False):
         items = [dict(key=k,kind=r['kind'],name=r['name'],online=r['online'])
                  for k,r in self.rows.items()] if catalog else None
+        elapsed=int(time.monotonic()-self.begun) if self.begun is not None else 0
+        # Until a new sync completes, a revoked endpoint is no longer part of this list.
+        exposed={k:v for k,v in self.meta.get('endpoints',{}).items() if k in self.cfg['keys']}
         return dict(ok=True, **self.cfg, state=self.state,error=self.error,installed=ready(),
+                    attestation=identity.status(),starting_seconds=max(0,elapsed),cancellable=self.boot is not None,
                     commissioned=self.meta.get('commissioned',False),window=self.meta.get('window',False),
-                    count=self.meta.get('count',0),endpoints=self.meta.get('endpoints',{}),
+                    count=len(exposed),endpoints=exposed,
                     **({'devices':items} if catalog else {}))
 
     async def write(self, engine, msg):
         key, target = msg['key'],msg['values']
+        check(self.engine is not None and self.engine is engine,'denied')
+        mode=self.authorization()
+        if isinstance(engine.mode,str):
+            check(engine.mode==mode,'attestation')
         check(self.state=='online' and self.engine is engine and not self.pending and not self.changing
               and self.cfg['enabled'] and key in self.cfg['keys'] and time.monotonic()-self.stamp<12,'denied')
         row = self.rows.get(key)
@@ -275,6 +341,7 @@ class Controller:
     async def stop(self):
         engine,self.engine = self.engine,None
         self.meta = {}
+        self.unseen = self.begun = None
         if engine:
             await engine.close()
         self.active.unlink(missing_ok=True)
@@ -289,6 +356,18 @@ class Controller:
                 if time.monotonic()-self.stamp>4 or not self.stamp:
                     await self.refresh()
             return self.report(True)
+        if self.boot is not None and msg.get('action')=='cancel_start':
+            check(set(msg)=={'action','revision'} and msg['revision']==self.cfg['revision'],'changed')
+            check(self.cfg['enabled'] and self.state=='starting','busy')
+            # Persist before cancellation. SIGTERM, reboot or a second request cannot
+            # restart an engine whose boot the user explicitly cancelled.
+            with guard():
+                new = dict(self.cfg,enabled=False,revision=secrets.token_hex(8))
+                save(self.path,new)
+                self.cfg = new
+            self.boot.cancel()
+            self.reload.set()
+            return self.report()
         check(not self.lock.locked() and not self.pending,'busy')
         async with self.lock:
             check(not self.pending,'busy')
@@ -304,6 +383,7 @@ class Controller:
             check(msg.keys()=={'action','enabled','keys','lan','revision'})
             cfg = validate({k:v for k,v in msg.items() if k!='action'})
             if cfg['enabled']:
+                self.authorization()
                 check(ready(),'dependencies')
                 await self.refresh()
                 check(all(k in self.rows for k in cfg['keys']),'changed')
@@ -335,6 +415,8 @@ class Controller:
             save(self.path,self.cfg)
             return self.report()
         check(msg['action'] in ('open','close'))
+        if msg['action']=='open':
+            self.authorization()
         check(self.engine and self.state=='online','offline')
         try:
             return await self.window(msg['action'])
@@ -370,6 +452,21 @@ class Controller:
         self.meta=dict(count=len(points),endpoints=points,window=reply.get('window') is True,
                        commissioned=reply.get('commissioned') is True)
 
+    async def unavailable(self):
+        # A slow Home snapshot must not drop an existing fabric. Immediately
+        # invalidate all readings and reject commands during a short interruption.
+        if not self.engine or not self.last_valid or time.monotonic()-self.last_valid>=90:
+            raise Denied('home')
+        self.state,self.error='error','home'
+        self.stamp=0
+        if self.meta.get('window'):
+            await self.window('close')
+        if self.unseen is None:
+            self.unseen=time.monotonic()
+            self.metadata(await self.engine.request('sync',devices=self.snapshot(offline=True)))
+        self.retry=time.monotonic()+min(15,self.delay)
+        self.delay=min(15,self.delay*2)
+
     async def tick(self):
         if not self.cfg['enabled'] or time.monotonic()<self.retry:
             return
@@ -377,25 +474,77 @@ class Controller:
             if not self.cfg['enabled'] or self.pending:
                 return
             try:
+                mode=self.authorization()
                 validate_lan(self.cfg['lan'])
-                await self.refresh()
+                if self.engine and isinstance(self.engine.mode,str):
+                    check(self.engine.mode==mode,'attestation')
+                try:
+                    await self.refresh()
+                except (OSError,Denied,TimeoutError,http.client.HTTPException):
+                    await self.unavailable()
+                    return
                 if not self.engine:
                     check(ready(),'dependencies')
                     check(room()>=160,'memory')
-                    self.state='starting'
-                    self.active.touch()
+                    self.state,self.error='starting',''
+                    self.begun=time.monotonic()
+                    with guard():
+                        validate_lan(self.cfg['lan'])
+                        self.active.touch()
                     self.engine = Engine(self)
                     await self.engine.launch(self.cfg['lan'],self.storage)
-                    op='start'
+                    # Long ARM startup: never present the launch-time values as live.
+                    self.boot=asyncio.create_task(self.engine.request('start',devices=self.snapshot(offline=True)))
+                    try:
+                        result=await self.boot
+                        # cancel_start may win while the completed task's wakeup
+                        # is still in the event loop. Never sync a revoked boot.
+                        if not self.cfg['enabled']:
+                            await self.stop()
+                            return
+                        self.metadata(result)
+                    except asyncio.CancelledError:
+                        if self.cfg['enabled']:
+                            raise
+                        await self.stop()
+                        return
+                    finally:
+                        self.boot=None
+                        self.begun=None
+                    validate_lan(self.cfg['lan'])
+                    check(self.authorization()==mode,'attestation')
+                    await self.refresh()
+                items=self.snapshot()
+                if self.state=='starting' and self.begun is None and self.last_valid:
+                    self.begun=time.monotonic()
+                    self.boot=asyncio.create_task(self.engine.request('sync',devices=items))
+                    try:
+                        reply=await self.boot
+                    except asyncio.CancelledError:
+                        if self.cfg['enabled']:
+                            raise
+                        await self.stop()
+                        return
+                    finally:
+                        self.boot=None
+                        self.begun=None
+                    if not self.cfg['enabled']:
+                        await self.stop()
+                        return
+                    if time.monotonic()-self.stamp>4:
+                        await self.refresh()
+                        reply=await self.engine.request('sync',devices=self.snapshot())
                 else:
-                    op='sync'
-                reply=await self.engine.request(op, devices=self.snapshot())
+                    reply=await self.engine.request('sync',devices=items)
                 self.metadata(reply)
+                self.unseen=None
+                self.last_valid=time.monotonic()
                 self.state,self.error,self.retry,self.delay='online','',0,4
             except Exception as exc:
                 await self.stop()
                 self.state='error'
-                self.error=str(exc) if isinstance(exc,Denied) else 'unavailable'
+                self.error=(str(exc) if isinstance(exc,Denied) else
+                            'timeout' if isinstance(exc,TimeoutError) else 'unavailable')
                 self.retry=time.monotonic()+self.delay
                 self.delay=min(120,self.delay*2)
 
@@ -407,8 +556,13 @@ async def serve():
     slots=asyncio.Semaphore(4)
     stop=asyncio.Event()
     loop=asyncio.get_running_loop()
+    def shutdown():
+        stop.set()
+        ctrl.reload.set()
+        if ctrl.boot:
+            ctrl.boot.cancel()
     for sig in (signal.SIGTERM,signal.SIGINT):
-        loop.add_signal_handler(sig,stop.set)
+        loop.add_signal_handler(sig,shutdown)
     idle=time.monotonic()+12
     async def client(reader,writer):
         nonlocal idle
@@ -435,7 +589,13 @@ async def serve():
         async with server:
             while not stop.is_set():
                 ctrl.reload.clear()
-                await ctrl.tick()
+                try:
+                    await ctrl.tick()
+                except asyncio.CancelledError:
+                    if not stop.is_set():
+                        raise
+                if stop.is_set():
+                    break
                 if not ctrl.cfg['enabled'] and time.monotonic()>=idle:
                     break
                 try:

@@ -58,14 +58,14 @@ def sync_dir(directory):
 def load(path):
     try:
         obj = document(path)
-        require(obj["lan"] in LAN and obj["v"] == 1, "conflict")
+        require(obj["lan"] in LAN and type(obj["v"]) is int and obj["v"] == 1, "conflict")
         if path == PROFILE:
             require(set(obj) == {"v","lan"}, "conflict")
         else:
             require(set(obj) == {"v","lan","index","tag","prior","filter"} and
                     type(obj["index"]) is int and obj["index"] > 0 and
                     re.fullmatch("m[0-9a-f]{16}", obj["tag"]) and
-                    obj["prior"].keys() == set(SETTINGS) and
+                    type(obj["prior"]) is dict and obj["prior"].keys() == set(SETTINGS) and
                     all(type(value) is int and -1 <= value <= 2147483647 for value in obj["prior"].values())
                     and re.fullmatch("([0-9a-f]{64})?", obj["filter"]), "conflict")
         return obj
@@ -125,6 +125,14 @@ def port(lan, owned):
         return "conflict", ""
     if any(not ip.is_link_local or flags & 8 for ip, flags in data):
         return "conflict", ""
+    # A link-local address may outlive carrier. Leave the profile and the
+    # filter armed so cable loss never causes a radio restart or a stale IP.
+    carrier = SYS / lan / "carrier"
+    try:
+        if carrier.exists() and number(carrier) != 1:
+            return "waiting", ""
+    except OSError:  # carrier reports EINVAL on an administratively down port
+        return "waiting", ""
     stable = [ip for ip, flags in data if not flags & 0x40]
     return ("ready", str(stable[0])) if len(stable) == 1 else ("waiting", "")
 
@@ -153,7 +161,9 @@ def inspect(journal):
     if raw is None:
         return None
     require(journal is not None, "conflict")
-    items = [entry for entry in json.loads(raw)["nftables"] if "metainfo" not in entry]
+    entries = json.loads(raw,object_pairs_hook=unique)["nftables"]
+    require(type(entries) is list and all(type(e) is dict and len(e)==1 for e in entries), "conflict")
+    items = [entry for entry in entries if "metainfo" not in entry]
     require(len(items) == 6 and [next(iter(it)) for it in items] ==
             ["table", "chain", "rule", "rule", "rule", "rule"], "conflict")
     handle = items[0]["table"]["handle"]
@@ -223,7 +233,7 @@ def quiescent():
             st = os.fstat(f.fileno())
             require(stat.S_ISREG(st.st_mode) and st.st_size < 1024*1024, "conflict")
             cfg = json.loads(f.read(1024*1024), object_pairs_hook=unique)
-            require(cfg.get("enabled") is False, "busy")
+            require(type(cfg) is dict and cfg.get("enabled") is False, "busy")
     except FileNotFoundError:
         pass
 
@@ -300,9 +310,24 @@ def reconcile():
         lan = desired["lan"]
         if owner:
             require(owner["lan"] == lan, "conflict")
-            if (topology(lan) == "available" and index(lan) == owner["index"] and
-                    owner["filter"] and inspect(owner)):
-                return True
+            if topology(lan) == "available" and index(lan) == owner["index"] and owner["filter"]:
+                try:
+                    fingerprint = inspect(owner)
+                except BUS_ERRORS + (subprocess.SubprocessError,):
+                    # Configuration drift is not authority to delete a foreign
+                    # firewall. Withdraw only the address that this unit owns.
+                    data = ip6(lan)
+                    if (len(data) <= 1 and all(ip.is_link_local for ip, _ in data)
+                            and number(CONF / lan / "disable_ipv6") == 0
+                            and not any(number(CONF / lan / key) for key in SETTINGS)):
+                        write(owner,"disable_ipv6",1)
+                    raise
+                if fingerprint:
+                    require(not any(number(CONF / lan / key) for key in SETTINGS), "conflict")
+                    if number(CONF / lan / "disable_ipv6"):
+                        require(not ip6(lan), "conflict")
+                        write(owner,"disable_ipv6",0)
+                    return True
             revert(owner)
         if topology(lan) == "available":
             activate(lan)

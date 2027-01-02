@@ -107,7 +107,7 @@ def _binding(port, identity=None):
         row = candidates[0]
         if identity is not None and (not isinstance(identity, dict)
                                      or any(row[k] != identity.get(k)
-                                            for k in ("resource", "generation", "port"))):
+                                            for k in ("id", "resource", "generation", "port"))):
             raise Error("changed")
         return dict(path=port, id=row["id"], generation=row["generation"], resource=row["resource"],
                     inode=dev.st_ino, rdev=dev.st_rdev)
@@ -122,6 +122,18 @@ def _reading(row):
             or not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){1,3}", row["version"])):
         raise Error("unrecognized")
     return {k: row[k] for k in ("role", "version", "baud")}
+
+
+def verified(reading, target):
+    """Only a fresh readback with the catalog's complete version can commit."""
+    try:
+        result = _reading(reading)
+    except Error:
+        raise Error("verify") from None
+    if (result["role"] != target["role"] or result["baud"] != target["baud"]
+            or result["version"].split(".")[:3] != target["version"].split(".")):
+        raise Error("verify")
+    return result
 
 
 def _invoke(ticket, expected=None, image=b"", before=None):
@@ -162,5 +174,7 @@ def flash(port, path_or_bytes, expected, *, before=None, identity=None):
     target = identify(image)
     if type(expected) is not str or expected != target["sha256"]:
         raise Error("image")
-    current = _reading(before) if before is not None else None
-    return _invoke(_binding(port, identity), expected, image, current)
+    if before is None or identity is None:
+        raise Error("identity")
+    current = _reading(before)
+    return verified(_invoke(_binding(port, identity), expected, image, current), target)

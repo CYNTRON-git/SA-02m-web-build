@@ -45,7 +45,7 @@ def verify(root):
                 for file in files(root) if file.as_posix() != "SHA256SUMS"]
     if expected != checks:
         raise RuntimeError("The input staging tree changed")
-    for name in ("bridge.mjs", "model.mjs", "package-lock.json", "package.json"):
+    for name in ("bridge.mjs", "model.mjs", "attestation.mjs", "identity-policy.mjs", "package-lock.json", "package.json"):
         if digest(root/ENTRY/name) != digest(HERE.parents[1]/ENTRY/name):
             raise RuntimeError("Build pack-arm again for the current sources")
     return root/ENTRY
@@ -82,6 +82,8 @@ def build(src, dest, meta):
 def metadata(src, dest):
     for name in files(src):
         if name.name in ("node","package.json","package-lock.json","model.mjs") or \
+                (name.as_posix().startswith("node_modules/@matter/dcl-data/") and
+                 name.name in {"manifest.json","paa-roots.jsonl","cd-signers.jsonl"}) or \
                 name.name.upper().startswith(("LICENSE","NOTICE","COPYING")):
             (dest/name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src/name, dest/name)

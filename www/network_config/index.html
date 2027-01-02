@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="static/css/main.css?v=1.0.8.15&r=radio15">
   <link rel="stylesheet" href="static/css/ethernet-bridge.css?v=1.0.8.15&r=net3">
   <link rel="stylesheet" href="static/css/wifi5.css?v=1.0.8.15&r=net3">
-  <link rel="stylesheet" href="static/css/radio-setup.css?v=1.0.8.15&r=mg1">
+  <link rel="stylesheet" href="static/css/radio-setup.css?v=1.0.8.15&r=mg2">
   <link rel="stylesheet" href="static/css/zigbee.css?v=1.0.8.15&r=radio2">
   <link rel="stylesheet" href="static/css/wb-widgets.css?v=1.0.8.15&r=gears3">
   <script>try{var _lt=localStorage.getItem('sa02m-theme')==='light';if(_lt)document.documentElement.setAttribute('data-theme','light');var _m=document.getElementById('theme-color-meta');if(_m)_m.setAttribute('content',_lt?'#ececf3':'#161618');}catch(e){}</script>
@@ -1147,10 +1147,17 @@
         <section id="ex-card" class="widget rc-box" aria-labelledby="ex-label" hidden>
           <div class="rc-row rc-head">
             <h3 id="ex-label">Matter Bridge</h3><span id="ex-state" class="badge" role="status"></span>
-            <button type="button" class="btn" id="ex-refresh">Обновить</button>
+            <button type="button" class="btn" id="ex-refresh" aria-label="Обновить" title="Обновить">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 11a8 8 0 1 0-2.4 6.7M20 4v7h-7"/>
+              </svg>
+            </button>
           </div>
           <div class="rc-row rc-head">
             <span id="ex-summary"></span><button type="button" class="btn" id="ex-switch">Включить</button>
+          </div>
+          <div id="ex-certificate" class="rc-row rc-head" hidden>
+            <span>Удостоверение Matter</span><span id="ex-identity" class="badge"></span>
           </div>
           <details id="ex-setup">
             <summary>Устройства и сеть</summary>
@@ -2241,7 +2248,7 @@
   </div>
 </div>
 
-<script src="static/js/i18n.js?v=1.0.8.15&r=mg1"></script>
+<script src="static/js/i18n.js?v=1.0.8.15&r=mg2"></script>
 <script src="static/js/app.js?v=1.0.8.15&r=multi1"></script>
 <script src="static/js/app/status.js?v=1.0.8.15&r=mplcdeploy1"></script>
 <script src="static/js/app/hw.js?v=1.0.8.15&r=usbclock2"></script>
@@ -2265,7 +2272,7 @@
 <script src="static/js/cloud.js?v=1.0.8.15&r=audit39a"></script>
 <script src="static/js/app/alice.js?v=1.0.8.15&r=alicepoll2"></script>
 <script src="static/js/app/smarthome.js?v=1.0.8.15&r=net3"></script>
-<script src="static/js/radio-setup.js?v=1.0.8.15&r=mg1"></script>
+<script src="static/js/radio-setup.js?v=1.0.8.15&r=mg2"></script>
 <script src="static/js/radios.js?v=1.0.8.15&r=mg1"></script>
 <script src="static/js/zigbee.js?v=1.0.8.15&r=mg1"></script>
 <script src="static/js/app/homekit.js?v=1.0.8.15&r=syssub1"></script>

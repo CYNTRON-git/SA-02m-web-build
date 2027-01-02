@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import math
 
 
 def private_network():
@@ -78,8 +79,14 @@ async def probe(runtime, opt):
         (sys_net / "eth0/device").mkdir(parents=True)
         control.validate_lan = functools.partial(control.validate_lan, sys_net=sys_net)
         control.validate_lan("eth0")
+        # Never pass the board's installed manufacturing record to a simulator.
+        control.identity.CONFIG = private / 'identity'
+        control.identity.STATE = path
+        control.identity.ACTIVE = private / 'active'
+        assert control.identity.status()=='test'
         assert control.ready()
         c = control.Controller(path, private)
+        print('ARM launch budget MiB',control.room(),flush=True)
         try:
             start = time.monotonic()
             snap = await c.submit({"action": "catalog"})
@@ -100,12 +107,55 @@ async def probe(runtime, opt):
             print("PASS dropped privileges", next(item for item in info if item.startswith("VmRSS:")))
             response = await c.submit(dict(action="open",revision=result["revision"]))
             assert response["window"] and len(response["code"]) >= 11
+            assert response["attestation"]=="test" and response["qr"] and "privateKey" not in response
             assert "code" not in c.report() and "qr" not in c.report()
             assert not (await c.submit(dict(action="close",revision=result["revision"])))["window"]
             print("PASS private pairing window and close, no secrets in status")
             rows[0].update(online=False,values={})
             await c.tick()
             assert c.state == "online" and c.report()["count"] == 1
+            # Keep all inputs on the synthetic Home dispatcher and require a
+            # complete 32-point projection with no hardware commands.
+            variants = {"light":{"power":False},"dimmer":{"brightness":66,"power":True},
+                        "outlet":{"power":True},"contact":{"value":True},"leak":{"value":False},
+                        "motion":{"value":True},"humidity":{"value":42.2},
+                        "temperature":{"value":19.75},"illuminance":{"value":150}}
+            for i in range(1,32):
+                kind=list(variants)[i%len(variants)]
+                rows.append(dict(key=f"{i:024x}", name=f"Fixture {i}",kind=kind,online=True,values=variants[kind].copy()))
+            result=await c.submit(dict(action="save",enabled=True,keys=[r["key"] for r in rows],
+                                       lan="eth0",revision=result["revision"]))
+            before=time.monotonic()
+            await c.tick()
+            assert c.state=="online" and c.report()["count"]==32, c.error
+            print('32 endpoints registered',round(time.monotonic()-before,2),'s')
+            endpoints=c.report()["endpoints"]
+            assert len(set(endpoints.values()))==32 and endpoints[key]==2
+            elapsed=[]
+            for n in range(128):
+                rows.reverse()
+                for i,point in enumerate(rows):
+                    if point["kind"]=="temperature":
+                        point["values"]["value"]=15+((n+i)%125)*0.1
+                    if point["kind"]=="humidity":
+                        point["online"]=((n+i)%8)!=0
+                        point["values"]["value"]=30+((n+i)%60)
+                before=time.monotonic()
+                await c.tick()
+                elapsed.append(round((time.monotonic()-before)*1000,2))
+                assert c.state=="online" and c.report()["endpoints"]==endpoints
+            print('ARM_4096_UPDATES milliseconds p50 p95 max', *(sorted(elapsed)[math.ceil(len(elapsed)*i)-1]
+                  for i in (.50,.95,1)))
+            print('32 endpoints',next(l for l in Path(f"/proc/{c.engine.proc.pid}/status").read_text().splitlines() if l.startswith("VmRSS:")))
+            active=c.engine.proc.pid
+            control.home=lambda *_: (_ for _ in ()).throw(OSError("offline"))
+            await c.tick()
+            assert c.state=="error" and c.engine.proc.pid==active
+            control.home=fixture
+            c.retry=0
+            await c.tick()
+            assert c.state=="online" and c.engine.proc.pid==active and c.report()["endpoints"]==endpoints
+            print('PASS transient Home loss, same bridge process')
             off = await c.submit(dict(action="save",enabled=False,keys=[],lan="eth0",
                                       revision=result["revision"]))
             assert off["state"] == "off" and not c.active.exists() and c.storage.is_dir()

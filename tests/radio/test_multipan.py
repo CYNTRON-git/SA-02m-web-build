@@ -183,3 +183,60 @@ class Supervision(unittest.TestCase):
             with self.assertRaises(ValueError):
                 host.wait_socket(Path(folder)/"missing",[],Mock(),Mock(),timeout=0)
             self.assertFalse(host.verified(Path(folder)))
+
+
+class LocalOwnership(unittest.TestCase):
+    def test_atomic_marker_and_mode(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            marker=host.publish_tunnel(11,os.getegid(),root)
+            self.assertEqual(marker.read_text(),"11")
+            self.assertEqual(marker.stat().st_mode&0o777,0o640)
+            self.assertEqual(marker.stat().st_gid,os.getegid())
+            inode=marker.stat().st_ino
+            with patch.object(Path,"replace",side_effect=OSError),self.assertRaises(OSError):
+                host.publish_tunnel(12,os.getegid(),root)
+            self.assertEqual(list(root.iterdir()),[marker])
+            self.assertEqual(marker.stat().st_ino,inode)
+            self.assertEqual(marker.read_text(),"11")
+
+    def test_tunnel_requires_live_owner_and_unmodified_index(self):
+        process=Mock(pid=212)
+        process.poll.return_value=None
+        for index,owned in (([9,14],True),([9,9],False)):
+            with patch.object(host.socket,"if_nametoindex",side_effect=index), \
+                    patch.object(host,"owns_tun",return_value=owned), \
+                    patch.object(host.os,"open") as opening,self.assertRaises(ValueError):
+                host.tunnel_ipv6(process)
+            opening.assert_not_called()
+        with self.assertRaises(ValueError):
+            host.tunnel_ipv6(process,"eth0")
+
+    def test_cleanup_rejects_unrelated_paths(self):
+        for doc in ({"/run/foreign":[1,2]}, {str(host.OT_SOCKET):[-1,3]}, {str(host.OT_SOCKET):[True,1]}):
+            with patch.object(host,"document",return_value=doc),patch.object(host,"cleanup_sockets") as drop, \
+                    self.assertRaises(ValueError):
+                host.cleanup_after_kill()
+            drop.assert_not_called()
+
+    def test_cleanup_never_removes_listener_or_replacement(self):
+        import stat
+        info=Mock(st_dev=9,st_ino=33,st_uid=0,st_mode=stat.S_IFSOCK)
+        active="0: 2 0 00010000 0001 01 76 /run/openthread-wpan0.sock"
+        for inode,data,remove in ((33,active,False),(34,"",False),(33,"",True)):
+            with patch.object(Path,"lstat",return_value=info),patch.object(Path,"read_text",return_value=data), \
+                    patch.object(Path,"unlink") as delete:
+                host.cleanup_sockets({host.OT_SOCKET:(9,inode)})
+                self.assertEqual(delete.called,remove)
+
+    def test_listener_match_ignores_simultaneous_client(self):
+        import stat
+        path=host.MDNS_SOCKET
+        info=Mock(st_dev=9,st_ino=33,st_uid=0,st_mode=stat.S_IFSOCK)
+        details=f"0: 2 0 00010000 0001 01 76 {path}\n0: 2 0 00000000 0001 03 77 {path}"
+        with patch.object(Path,"lstat",return_value=info),patch.object(Path,"read_text",return_value=details), \
+                patch.object(Path,"iterdir",return_value=[Path("/proc/500/fd/1")]), \
+                patch.object(os,"readlink",return_value="socket:[76]"):
+            self.assertEqual(host.owned_socket(path,500),(9,33))
+            with patch.object(os,"readlink",return_value="socket:[77]"),self.assertRaises(ValueError):
+                host.owned_socket(path,501)

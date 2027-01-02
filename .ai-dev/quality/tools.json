@@ -15,7 +15,7 @@
       "id": "radio-maintenance",
       "checks": "Test Home publication, bridge IPC, GBL dependency packaging and protocol policy.",
       "config": null,
-      "run": "python3 -IB -m unittest discover -s tests/export -q && python3 -IB -m unittest discover -s tools/radio-pmg24 -q && node --test tests/matter-bridge/model.test.mjs",
+      "run": "python3 -IB -m unittest discover -s tests/export -q && python3 -IB -m unittest discover -s tools/radio-pmg24 -q && node --test tests/matter-bridge/model.test.mjs tests/matter-bridge/attestation.test.mjs",
       "beat": "build",
       "covers": ["opt/sa02m-export/","opt/sa02m-matter-bridge/","opt/sa02m-alice/sa02m_alice/home/","tests/export/","tests/matter-bridge/","tools/radio-pmg24/","tools/radio-matter-bridge/","scripts/19-radio-tools.sh","etc/systemd/system/sa02m-export*"],
       "init": "Linux Python 3.12 and Node 22. Full SDK pairing and ARM are separate."

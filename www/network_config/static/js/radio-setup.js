@@ -15,7 +15,7 @@
     verify:'Проверка не пройдена',write:'Ошибка записи',probe:'Определите прошивку',
     bootloader:'Загрузчик недоступен',not_empty:'На адаптере есть сеть',home:'Дом недоступен',
     https_required:'Требуется HTTPS',interface:'Нет связи по IPv6',storage:'Ошибка хранилища',
-    limit:'Достигнут лимит',denied:'Доступ запрещён',invalid:'Ошибка параметров'};
+    attestation:'Ошибка удостоверения',limit:'Достигнут лимит',denied:'Доступ запрещён',invalid:'Ошибка параметров'};
   const tr=(lookup,key,fallback)=>uiT(Object.prototype.hasOwnProperty.call(lookup,key)?lookup[key]:fallback);
   const error=code=>tr(errors,code,'Ошибка операции');
   const has=id=>/^[a-f0-9]{16}$/.test(id);
@@ -225,11 +225,16 @@
     const next=netStates[lan?.state]?lan.state:'off';
     const port=m('lan').value;
     const attached=lan?.ports?.find(x=>x.lan===port);
-    m('switch').disabled=conflict||busy||(!cfg.enabled&&(!cfg.installed||!choice.size||!port));
-    put(m('switch'),uiT(cfg.enabled?'Отключить':'Включить'));
+    const cancelling=cfg.state==='starting'&&cfg.enabled&&cfg.cancellable===true;
+    const broken=cfg.attestation==='invalid';
+    m('switch').disabled=conflict||(busy&&!cancelling)||writing||(!cfg.enabled&&(!cfg.installed||!choice.size||!port||broken));
+    put(m('switch'),uiT(cancelling?'Отменить запуск':cfg.enabled?'Отключить':'Включить'));
+    m('certificate').hidden=!cfg.attestation;
+    put(m('identity'),tr({production:'Производственное',test:'Тестовое',invalid:'Ошибка удостоверения'},cfg.attestation,'Нет данных'));
+    m('identity').className='badge badge-'+(broken?'warn':cfg.attestation==='production'?'ok':'unk');
     m('link').hidden=!active||cfg.window;
     m('close').hidden=!cfg.window;
-    m('link').disabled=busy||!cfg.count||editing;
+    m('link').disabled=busy||!cfg.count||editing||broken;
     m('close').disabled=writing;
     m('refresh').disabled=m('undo').disabled=writing;
     m('save').disabled=conflict||busy||!editing||!port||(!choice.size&&cfg.enabled)||choice.size>32;
@@ -239,9 +244,11 @@
     put(m('ipv6'),uiT(lan?.lan?'Отключить IPv6':'Включить IPv6'));
     put(m('net'),['IPv6',tr(netStates,lan?.lan?next:attached?.state,'Нет данных'),lan?.address].filter(Boolean).join(' · '));
     put(m('total'),uiT('Выбрано')+' '+choice.size+' / 32');
-    put(m('summary'),[cfg.enabled?cfg.count+' / '+cfg.keys.length:uiT('Выбрано')+' '+choice.size,
+    put(m('summary'),[active&&!editing&&cfg.count<=cfg.keys.length?cfg.count+' / '+cfg.keys.length:uiT('Выбрано')+' '+choice.size,
       portNames[editing?port:cfg.lan],cfg.commissioned?uiT('Сопряжено'):''].filter(Boolean).join(' · '));
-    put(m('state'),cfg.installed?tr(states,cfg.state,'Нет данных'):error('dependencies'));
+    const age=cfg.state==='starting'&&Number.isSafeInteger(cfg.starting_seconds)&&cfg.starting_seconds>0
+      ? ' · '+cfg.starting_seconds+' '+uiT('сек.'):'';
+    put(m('state'),cfg.installed?tr(states,cfg.state,'Нет данных')+age:error('dependencies'));
     m('state').className='badge badge-'+(active?'ok':cfg.error?'warn':'unk');
     for(const c of m('devices').querySelectorAll('input'))c.disabled=busy||(!c.checked&&choice.size>=32);
   }
@@ -282,7 +289,7 @@
   }
   function schedule(){
     clearTimeout(timer);
-    if(sActive()&&!writing&&cfg?.enabled)timer=setTimeout(()=>load(false),cfg.state==='starting'?2400:7000);
+    if(sActive()&&!writing&&(cfg?.enabled||cfg?.state==='starting'))timer=setTimeout(()=>load(false),cfg.state==='starting'?2400:7000);
   }
   async function load(full){
     if(!sActive()||writing)return;
@@ -311,7 +318,7 @@
         lan=result;
         if(lan.lan&&lan.state==='waiting')setTimeout(()=>{if(gen===token)load(true);},2600);
       }else{
-        if(body.action==='save'){editing=false;hideCode();}
+        if(['save','cancel_start'].includes(body.action)){editing=false;hideCode();}
         update(result);
         if(body.action==='open')pairing(result);
       }
@@ -327,7 +334,8 @@
   m('search').oninput=()=>{if(cfg)renderList();};
   m('lan').onchange=()=>{editing=true;controls();};
   m('save').onclick=()=>save(cfg.enabled);
-  m('switch').onclick=()=>save(!cfg.enabled);
+  m('switch').onclick=()=>cfg.cancellable&&cfg.state==='starting'
+    ? act('bridge',{action:'cancel_start',revision:cfg.revision}):save(!cfg.enabled);
   m('refresh').onclick=()=>load(m('setup').open);
   m('undo').onclick=()=>{editing=conflict=false;report(m('msg'));choice=new Set(cfg.keys);ports(m('lan'),lan,cfg.lan);renderList();};
   m('ipv6').onclick=()=>act('lan',{action:lan.lan?'disable':'enable',lan:m('lan').value});

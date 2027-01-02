@@ -15,6 +15,11 @@
   const attrOriginal = new WeakMap();
 
   const DICT = {
+    'Тестовое': 'Test',
+    'Производственное': 'Production',
+    'Ошибка удостоверения': 'Invalid identity',
+    'Удостоверение Matter': 'Matter identity',
+    'Отменить запуск': 'Cancel startup',
     'QR-код Matter': 'Matter QR code',
     'Включить IPv6': 'Enable IPv6',
     'Внешняя настройка': 'Externally configured',
