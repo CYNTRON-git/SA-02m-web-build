@@ -46,7 +46,9 @@ def install(task, cache):
             with zipfile.ZipFile(wheel) as archive:
                 # The optional coloredlogs site hook is never installed or executed.
                 members = [path for path in archive.namelist()
-                           if not (name.startswith("coloredlogs-") and path == "coloredlogs.pth")]
+                           if not (name.startswith("coloredlogs-") and path == "coloredlogs.pth")
+                           and not (name == "segno-1.6.6-py3-none-any.whl"
+                                    and path == "segno-1.6.6.data/data/share/man/man1/segno.1")]
                 if any(".data/" in path or path.endswith(".pth") for path in members):
                     raise ValueError("requires installation scheme review")
                 archive.extractall(destination, members)
