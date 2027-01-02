@@ -1,0 +1,57 @@
+/* Reuse the panel dialog layout, including the scrolling body on short screens. */
+#camera-dialog {
+  width: min(760px, 94vw);
+  margin: auto;
+  padding: 0;
+  color: var(--text);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+#camera-dialog:not([open]), #camera-dialog [hidden] { display: none; }
+#camera-dialog::backdrop { background: var(--bg); opacity: .74; }
+#camera-dialog .btn, #camera-select { min-height: var(--tap); }
+#camera-dialog .modal-close-x { width: var(--tap); }
+#camera-dialog .field { margin-bottom: 12px; }
+#camera-dialog .mqtt-modal-foot { align-items: center; flex-wrap: wrap; }
+.camera-frame {
+  display: grid;
+  place-items: center;
+  height: min(52vh, 65vw, 520px);
+  height: min(52dvh, 65vw, 520px);
+  background: var(--bg-input);
+  color: var(--text-sec);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.camera-frame > * { grid-area: 1 / 1; }
+#camera-video {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  object-fit: contain;
+}
+#camera-dialog:not([data-playing]) video { opacity: 0; }
+#camera-dialog[data-playing] .camera-frame svg { visibility: hidden; }
+#camera-status { flex: 1 1 180px; font-size: .95rem; color: var(--text-sec); }
+#camera-dialog[data-playing] #camera-status::before {
+  content: "";
+  display: inline-block;
+  margin-right: 8px;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--badge-ok-fg);
+}
+@media (max-width: 540px) {
+  #camera-status { flex-basis: 100%; }
+  #camera-dialog .mqtt-modal-foot .btn { flex: 1; }
+}
+@media (max-height: 470px) and (orientation: landscape) {
+  #camera-dialog .mqtt-modal-head, #camera-dialog .mqtt-modal-foot { padding: 4px 12px; }
+  #camera-dialog .mqtt-modal-body { padding: 6px 12px; }
+  #camera-dialog .field { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+  #camera-select { min-width: 0; }
+  #camera-dialog .field label { margin-bottom: 0; }
+  .camera-frame { height: max(100px, calc(100dvh - 210px)); }
+}

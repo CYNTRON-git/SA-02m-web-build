@@ -1,0 +1,43 @@
+[Unit]
+Description=SA-02m on-demand camera relay
+After=network.target
+ConditionPathExists=/etc/sa02m-cameras/mediamtx.yml
+ConditionFileIsExecutable=/opt/sa02m-cameras/mediamtx
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+DynamicUser=yes
+LoadCredential=mediamtx.yml:/etc/sa02m-cameras/mediamtx.yml
+ExecStart=/opt/sa02m-cameras/mediamtx ${CREDENTIALS_DIRECTORY}/mediamtx.yml
+Environment=GOMAXPROCS=2 GOMEMLIMIT=32MiB
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=8
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+SocketBindDeny=any
+SocketBindAllow=ipv4:tcp:986
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+MemoryMax=48M
+MemorySwapMax=0
+CPUQuota=50%
+TasksMax=24
+LimitCORE=0
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target

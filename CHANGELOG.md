@@ -5,6 +5,10 @@
 
 ---
 
+### Unreleased — optional local camera pilot
+
+- **Home.** View a configured H.264 camera over authenticated LAN-only HLS. The optional relay shares one on-demand RTSP reader per profile. See [setup, limits and rollback](docs/contracts/home-cameras.md). The pilot does not change the firmware version.
+
 ## 1.0.8.15 - USB radios, Wiren Board devices and Home controls (December 2026)
 
 - **USB and Home.** Detect supported SONOFF, Nordic, ASUS and Z-Wave.Me adapters. Show the radio panel on discovery and start the installed radio service on USB events. Assign one owner per interface and require confirmation before opening a network. Expose verified channels to Home and Rules through separate MQTT command queues.

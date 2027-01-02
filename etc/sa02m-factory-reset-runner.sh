@@ -59,11 +59,15 @@ AU_UNIT=sa02m-audio.service
 AU_DIR=/etc/sa02m-audio
 AU_CONF=$AU_DIR/sa02m-audio.conf
 AU_TOKEN_NAME=upload.token
+# Remove the optional nginx route before the files it includes.
+CAMERA_DIR=/etc/sa02m-cameras
+CAMERA_UNIT=sa02m-cameras.service
+CAMERA_FILES=(routes.v1.conf catalog.json mediamtx.yml nginx.inc gate.inc)
 # Units phase 1 of erase_owner_state found ACTIVE before it stopped them — the
 # ones a rollback starts again (restart_stopped_units).
 RESTART_UNITS=()
 # The subset stopped only for the erase: started again on success too
-# (resume_quiesced_units). HomeKit / Home Connect stay off on success (Q-F).
+# (resume_quiesced_units). HomeKit, Home Connect and cameras stay off on success.
 RESUME_UNITS=()
 # Every unit stopped only for the erase, active before or not — phase 3
 # re-checks each is still down before it reports the erase done.
@@ -1414,6 +1418,30 @@ quiesce_audio() {
   unit_stopped "$AU_UNIT" || fail E_APPLY "audio recorder did not stop — nothing was erased"
 }
 
+# The relay must be stopped before any owner state goes. A rollback may
+# restart it, but a successful reset leaves no credentials to load.
+quiesce_cameras() {
+  local file
+  [ ! -L "$CAMERA_DIR" ] && [ -d "$CAMERA_DIR" ] || fail E_APPLY "Unsafe camera directory"
+  fr_safe check-dir "$CAMERA_DIR" >/dev/null || fail E_APPLY "Untrusted camera directory"
+  for file in "${CAMERA_FILES[@]}"; do
+    erasable_name "$CAMERA_DIR/$file" || fail E_APPLY "Invalid camera file — nothing was erased"
+  done
+  remember_if_active "$CAMERA_UNIT"
+  QUIESCED_UNITS+=("$CAMERA_UNIT")
+  reset_control 20 systemctl stop "$CAMERA_UNIT" >/dev/null 2>&1 || true
+  unit_stopped "$CAMERA_UNIT" || fail E_APPLY "Camera relay did not stop — nothing was erased"
+}
+
+erase_camera_registry() {
+  local file
+  [ ! -L "$CAMERA_DIR" ] && [ -d "$CAMERA_DIR" ] || fail E_APPLY "Unsafe camera directory"
+  for file in "${CAMERA_FILES[@]}"; do
+    fr_safe remove-name "$CAMERA_DIR" "$file" >/dev/null || fail E_APPLY "Camera configuration not erased"
+    [ ! -e "$CAMERA_DIR/$file" ] && [ ! -L "$CAMERA_DIR/$file" ] || fail E_APPLY "Camera file remains"
+  done
+}
+
 rules_erased() {
   [ ! -e "$RULES_DIR/logic_state.json" ] && [ ! -L "$RULES_DIR/logic_state.json" ] \
     && [ ! -e "$RULES_DIR/http-allow.json" ] && [ ! -L "$RULES_DIR/http-allow.json" ] \
@@ -1520,6 +1548,7 @@ resume_quiesced_units() {
     case "$u" in
       "$RULES_UNIT") erase_rules_history ;;
       "$AU_UNIT") erase_audio_upload ;;
+      "$CAMERA_UNIT") erase_camera_registry ;;
     esac
   done
   for u in "${RESUME_UNITS[@]}"; do
@@ -1536,17 +1565,20 @@ resume_quiesced_units() {
 # erase calls means every installed unit whose state goes is down. HomeKit is
 # quiesced first so a bridge that will not stop leaves Home Connect running.
 erase_owner_state() {
-  local hk=0 hc=0 ru=0 au=0
+  local hk=0 hc=0 ru=0 au=0 ca=0
   if homekit_installed; then hk=1; else log "homekit: bridge not installed — nothing to erase"; fi
   if homeconnect_installed; then hc=1; else log "homeconnect: client not installed — nothing to erase"; fi
   if rules_installed; then ru=1; else log "rules: scenario engine not installed — nothing to erase"; fi
   if audio_installed; then au=1; else log "audio: recorder not installed — nothing to erase"; fi
+  if [ -e "$CAMERA_DIR" ] || [ -L "$CAMERA_DIR" ]; then ca=1; fi
   if [ "$hk" = 1 ]; then quiesce_homekit; fi
   if [ "$hc" = 1 ]; then quiesce_homeconnect; fi
   if [ "$ru" = 1 ]; then quiesce_rules; fi
   if [ "$au" = 1 ]; then quiesce_audio; fi
+  if [ "$ca" = 1 ]; then quiesce_cameras; fi
   # One line per call: commenting a call out (comment-mutation-proof) must
   # leave a script that still parses — an empty `then` is a syntax error.
+  if [ "$ca" = 1 ]; then erase_camera_registry; fi
   if [ "$hk" = 1 ]; then wipe_homekit_pairings; fi
   if [ "$hc" = 1 ]; then wipe_homeconnect_signin; fi
   if [ "$ru" = 1 ]; then erase_rules_history; fi

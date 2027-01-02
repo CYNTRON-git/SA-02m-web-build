@@ -406,6 +406,7 @@ function systemStopIntegrations() {
   if (window.agentApiTabDestroy) window.agentApiTabDestroy();
   if (window.audioTabDestroy) window.audioTabDestroy();
   if (window.aliceTabDestroy) window.aliceTabDestroy();
+  if (window.cameraTabDestroy) window.cameraTabDestroy();
 }
 
 function systemShowSub(key) {

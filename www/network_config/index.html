@@ -11,9 +11,10 @@
   <link rel="stylesheet" href="static/css/main.css?v=1.0.8.15&r=radio15">
   <link rel="stylesheet" href="static/css/ethernet-bridge.css?v=1.0.8.15&r=net3">
   <link rel="stylesheet" href="static/css/wifi5.css?v=1.0.8.15&r=net3">
-  <link rel="stylesheet" href="static/css/radio-setup.css?v=1.0.8.15&r=mg2">
+  <link rel="stylesheet" href="static/css/radio-setup.css?v=1.0.8.15&r=cam1-mg2">
   <link rel="stylesheet" href="static/css/zigbee.css?v=1.0.8.15&r=radio2">
   <link rel="stylesheet" href="static/css/wb-widgets.css?v=1.0.8.15&r=gears3">
+  <link rel="stylesheet" href="static/css/cameras.css?v=1.0.8.15&r=cam1">
   <script>try{var _lt=localStorage.getItem('sa02m-theme')==='light';if(_lt)document.documentElement.setAttribute('data-theme','light');var _m=document.getElementById('theme-color-meta');if(_m)_m.setAttribute('content',_lt?'#ececf3':'#161618');}catch(e){}</script>
 </head>
 <body>
@@ -1021,6 +1022,7 @@
                 <p class="field-hint text-sm" id="sh-counts">—</p>
                 <div class="btn-row">
                   <button type="button" class="btn btn-sm" id="sh-btn-manage" onclick="shOpenModal()" aria-haspopup="dialog" aria-controls="sh-modal" data-i18n="Комнаты и устройства">Комнаты и устройства</button>
+                  <button type="button" class="btn btn-sm" id="sh-btn-cameras" aria-haspopup="dialog" aria-controls="camera-dialog" data-i18n="Камеры">Камеры</button>
                 </div>
               </div>
             </div>
@@ -2063,6 +2065,31 @@
   <symbol id="i-siren" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 19v-6a5 5 0 0 1 10 0v6M4 19h16M12 4v2M5.5 7.5l1.4 1.4M18.5 7.5l-1.4 1.4"/></symbol>
   <symbol id="i-generic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12h8M12 8v8"/></symbol>
 </svg>
+<!-- Outside the polling-owned Home catalogue. No media URL before Play. -->
+<dialog id="camera-dialog" class="mqtt-modal-dialog" aria-labelledby="camera-title">
+  <div class="mqtt-modal-head">
+    <h3 id="camera-title" data-i18n="Камеры">Камеры</h3>
+    <button type="button" class="btn btn-sm modal-close-x" id="camera-close" aria-label="Закрыть" title="Закрыть">✕</button>
+  </div>
+  <div class="mqtt-modal-body">
+    <div class="field">
+      <label for="camera-select" data-i18n="Видеокамера">Видеокамера</label>
+      <select id="camera-select" disabled></select>
+    </div>
+    <div class="camera-frame">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="42" height="42" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+        <rect x="2" y="5" width="13" height="14" rx="3"/><path d="M15 10l7-4v12l-7-4z"/>
+      </svg>
+      <video id="camera-video" muted playsinline preload="none" disablepictureinpicture disableremoteplayback x-webkit-airplay="deny" aria-label="Видеокамера"></video>
+    </div>
+  </div>
+  <div class="mqtt-modal-foot">
+    <p id="camera-status" role="status" aria-live="polite"></p>
+    <button type="button" class="btn btn-sm" id="camera-fullscreen" hidden data-i18n="На весь экран">На весь экран</button>
+    <button type="button" class="btn btn-sm btn-primary" id="camera-toggle" disabled data-i18n="Смотреть">Смотреть</button>
+  </div>
+</dialog>
+
 <!-- Умный дом — rooms / devices / bindings; opened from #sh-card and the
      «Умный дом» link on #alice-card. -->
 <div id="sh-modal" class="mqtt-modal-overlay" hidden onclick="shModalBackdrop(event)">
@@ -2248,8 +2275,8 @@
   </div>
 </div>
 
-<script src="static/js/i18n.js?v=1.0.8.15&r=mg2"></script>
-<script src="static/js/app.js?v=1.0.8.15&r=multi1"></script>
+<script src="static/js/i18n.js?v=1.0.8.15&r=cam1-mg2"></script>
+<script src="static/js/app.js?v=1.0.8.15&r=cam1"></script>
 <script src="static/js/app/status.js?v=1.0.8.15&r=mplcdeploy1"></script>
 <script src="static/js/app/hw.js?v=1.0.8.15&r=usbclock2"></script>
 <script src="static/js/app/rs485.js?v=1.0.8.15&r=presence83"></script>
@@ -2272,7 +2299,8 @@
 <script src="static/js/cloud.js?v=1.0.8.15&r=audit39a"></script>
 <script src="static/js/app/alice.js?v=1.0.8.15&r=alicepoll2"></script>
 <script src="static/js/app/smarthome.js?v=1.0.8.15&r=net3"></script>
-<script src="static/js/radio-setup.js?v=1.0.8.15&r=mg2"></script>
+<script src="static/js/app/cameras.js?v=1.0.8.15&r=cam1"></script>
+<script src="static/js/radio-setup.js?v=1.0.8.15&r=cam1-mg2"></script>
 <script src="static/js/radios.js?v=1.0.8.15&r=mg1"></script>
 <script src="static/js/zigbee.js?v=1.0.8.15&r=mg1"></script>
 <script src="static/js/app/homekit.js?v=1.0.8.15&r=syssub1"></script>
